@@ -41,6 +41,7 @@ VivaStudio 是"核心只内置 SQLite，其他引擎走进程插件"的轻量客
 - **多结果集 tab**：脚本执行的每个结果集都保留（`db.go:runScriptViews`），结果区按 tab 切换（`app.go:selectResult` / `page.go`）；单结果集保持原样不出 tab。
 - **表设计器可执行**：DDL 预览下方新增"执行 DDL"，两段式确认（`designer_ui.go`）；语句切分 `designerStatements`（剔除注释、分号切分尊重单引号字面量），经 `designApply` effect 在后台逐条执行，成功后刷新结构与目录，失败即停并报错。
 - **多格式导入**：CSV 之外新增 XLSX / JSON / XML（`importfmt.go`：共享字符串、inlineStr、超 Z 列引用、JSON 对象数组/数组的数组/`{"rows":…}`、XML row/col 与命名列），按扩展名自动分发 `parseImportFile`；导入对话框与工具栏按钮改为"导入数据"。
+- **参数化查询**：语句含 `:name` 参数时执行前弹参数对话框（记住上次值），值按文本**绑定**（`rewriteSQLParams` 改写为 `?` + 按语句顺序收集参数，经 `execOneArgs` 走 Execute/ExecuteIn），绝不拼接 SQL；`@var/$var/?` 与 PG 的 `::` 保持原样（`params.go` / `params_ui.go`）。
 
 ## 构建（Windows）
 

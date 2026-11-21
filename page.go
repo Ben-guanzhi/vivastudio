@@ -93,6 +93,7 @@ func (m *model) page(c ui.C) {
 	})
 
 	m.confirmDialog(c)
+	m.paramDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)

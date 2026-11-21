@@ -99,7 +99,10 @@ type queryKey struct {
 	conn    *dbConn
 	sql     string
 	explain bool
-	gen     int
+	// params carries the named-parameter values ("name\x00value" joined with
+	// \x01) when the statement uses :name parameters; "" runs unbound.
+	params string
+	gen    int
 }
 
 // browseKey names one table-data page read.
@@ -166,9 +169,9 @@ type designApplyOutcome struct {
 
 // planKey names one structured-plan run. explain wraps the first statement.
 type planKey struct {
-	conn  *dbConn
-	sql   string
-	gen   int
+	conn *dbConn
+	sql  string
+	gen  int
 }
 
 // planOutcome carries the parsed tree plus the raw text fallback.
@@ -253,16 +256,16 @@ type model struct {
 	schemaErr string
 
 	// query pane
-	query         ui.Field
-	sqlView       components.CodeEditor // GPU 语法高亮的只读 SQL 视图
-	highlightSQL  bool                 // 是否显示语法高亮视图
-	result        *resultView
+	query        ui.Field
+	sqlView      components.CodeEditor // GPU 语法高亮的只读 SQL 视图
+	highlightSQL bool                  // 是否显示语法高亮视图
+	result       *resultView
 	// results is every result set the last script produced; result is the
 	// active one (results[resultIdx]). A script that runs several SELECTs
 	// fills this, and the results pane shows a tab per set (DBeaver's
 	// multi-result behavior).
-	results   []*resultView
-	resultIdx int
+	results       []*resultView
+	resultIdx     int
 	filter        string     // grid filter (lower-cased on read; "" = all rows)
 	filteredRows  [][]string // the filter's view, re-derived where the field is declared
 	messages      []messageLine
@@ -339,6 +342,13 @@ type model struct {
 	completeOpts []string
 	completeWord string // the prefix the popup replaces
 
+	// named parameters (:name): the prompt dialog's rows, the session's
+	// remembered values, and the statement waiting for its values.
+	paramOpen       bool
+	paramRows       []paramRow
+	paramValues     map[string]string
+	paramPendingSQL string
+
 	// data pane
 	browseSchema string
 	browseTable  string
@@ -388,17 +398,17 @@ type model struct {
 	browseGrid ui.TableState
 
 	// structure pane
-	detailTable    string
-	detail         *tableDetail
-	detailErr      string
-	detailLoading  bool
-	detailSubTab   detailTab // 属性/索引/外键/触发器/DDL 分离
-	detailGrid1    ui.TableState
+	detailTable   string
+	detail        *tableDetail
+	detailErr     string
+	detailLoading bool
+	detailSubTab  detailTab // 属性/索引/外键/触发器/DDL 分离
+	detailGrid1   ui.TableState
 
 	// table designer MVP: editable column drafts + live DDL preview.
-	designOpen    bool
-	designSchema  string
-	designTable   string
+	designOpen     bool
+	designSchema   string
+	designTable    string
 	designCols     []colDraft // the editable column rows (name/type/default)
 	designErr      string
 	designDDL      string
@@ -500,9 +510,9 @@ type model struct {
 
 	// script/project manager (P2-15): named SQL scripts stored on disk.
 	scripts       []sqlScript
-	scriptActive  string  // currently open script name ("" = none)
-	scriptText    string  // the open script's buffer
-	scriptNewName string  // name field for save-as
+	scriptActive  string // currently open script name ("" = none)
+	scriptText    string // the open script's buffer
+	scriptNewName string // name field for save-as
 	scriptErr     string
 	scriptList    ui.ListState
 
@@ -635,14 +645,15 @@ func newModel() *model {
 		setLanguage(s)
 	}
 	m := &model{
-		profiles:   loadProfiles(),
-		editing:    connProfile{Kind: builtInKind},
-		editIndex:  -1,
-		settings:   loadSettings(),
-		conns:      map[string]*dbConn{},
-		pluginErrs: plugins.load(),
-		history:    newHistory(dir),
-		vFks:       loadVirtualFKs(),
+		profiles:    loadProfiles(),
+		editing:     connProfile{Kind: builtInKind},
+		editIndex:   -1,
+		settings:    loadSettings(),
+		conns:       map[string]*dbConn{},
+		pluginErrs:  plugins.load(),
+		history:     newHistory(dir),
+		paramValues: map[string]string{},
+		vFks:        loadVirtualFKs(),
 	}
 	// The window's initial arrangement: a 240px navigator, an editor that
 	// takes a third of the workbench. Ratio keeps it across a resize.
@@ -700,6 +711,12 @@ func newModel() *model {
 				views = append(views, view)
 			}
 			return execOutcome{Views: views}, err
+		}
+		if k.params != "" {
+			// Named parameters: bind, never splice. Each statement rewrites
+			// its own :name tokens and carries its own argument order.
+			views, msgs, err := k.conn.runScriptParams(ctx, k.sql, decodeParamValues(k.params))
+			return execOutcome{Views: views, Messages: msgs}, err
 		}
 		views, msgs, err := k.conn.runScriptViews(ctx, k.sql)
 		return execOutcome{Views: views, Messages: msgs}, err
@@ -1774,18 +1791,74 @@ func (m *model) runCurrentStatement() {
 }
 
 // executeNow runs the script without re-checking the guard (the confirm
-// dialog's confirmed path comes here too).
+// dialog's confirmed path comes here too). A statement with `:name`
+// parameters prompts for their values first; the run then binds them.
 func (m *model) executeNow(sql string) {
+	if m.activeConn() == nil {
+		return
+	}
+	if names := sqlParamNames(sql); len(names) > 0 {
+		m.paramPendingSQL = sql
+		m.paramRows = m.paramRowsFor(names)
+		m.paramOpen = true
+		m.requestRepaint()
+		return
+	}
+	m.startRun(sql, "")
+}
+
+// paramRowsFor builds one dialog row per parameter, pre-filling each with the
+// value remembered from the session's last run (still editable).
+func (m *model) paramRowsFor(names []string) []paramRow {
+	rows := make([]paramRow, len(names))
+	for i, name := range names {
+		rows[i] = paramRow{Name: name, Value: m.paramValues[name]}
+	}
+	return rows
+}
+
+// startRun arms the exec effect for one run; params is the encoded named-
+// parameter payload ("" when the statement has none).
+func (m *model) startRun(sql, params string) {
 	conn := m.activeConn()
 	if conn == nil {
 		return
 	}
 	m.gen++
-	m.qKey = queryKey{conn: conn, sql: sql, gen: m.gen}
+	m.qKey = queryKey{conn: conn, sql: sql, params: params, gen: m.gen}
 	m.running = true
 	m.runErr = ""
 	m.lastExecutedSQL = sql
 	m.queryHistoryRecording = true
+	m.requestRepaint()
+}
+
+// submitParams binds the dialog's values (remembering them for the session)
+// and runs the pending statement.
+func (m *model) submitParams() {
+	if len(m.paramRows) == 0 || m.paramPendingSQL == "" {
+		m.paramOpen = false
+		return
+	}
+	values := map[string]string{}
+	if m.paramValues == nil {
+		m.paramValues = map[string]string{}
+	}
+	for _, r := range m.paramRows {
+		values[r.Name] = r.Value
+		m.paramValues[r.Name] = r.Value
+	}
+	sql := m.paramPendingSQL
+	m.paramPendingSQL = ""
+	m.paramOpen = false
+	m.startRun(sql, encodeParamValues(m.paramRows))
+}
+
+// cancelParams closes the prompt without running: a half-confirmed parameter
+// run must never execute with stale values.
+func (m *model) cancelParams() {
+	m.paramOpen = false
+	m.paramPendingSQL = ""
 	m.requestRepaint()
 }
 

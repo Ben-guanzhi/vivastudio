@@ -282,11 +282,10 @@ func (c *dbConn) runScript(ctx context.Context, sqlText string) (*resultView, []
 	return last, messages, err
 }
 
-// runScriptViews is runScript that keeps EVERY statement's result set (not just
-// the last): a five-statement script yields up to five grids, which the UI
-// shows as result tabs. Statements without columns (DML/DDL) still report a
-// message line but produce no grid.
-func (c *dbConn) runScriptViews(ctx context.Context, sqlText string) ([]*resultView, []messageLine, error) {
+// runScriptWith is the script loop both entry points share: it splits the
+// text, runs each statement through exec (the caller picks plain or bound
+// execution), collects every result set and reports one message per statement.
+func (c *dbConn) runScriptWith(ctx context.Context, sqlText string, exec func(context.Context, string) (*resultView, error)) ([]*resultView, []messageLine, error) {
 	var messages []messageLine
 	var views []*resultView
 	stmts := splitStatements(sqlText)
@@ -300,7 +299,7 @@ func (c *dbConn) runScriptViews(ctx context.Context, sqlText string) ([]*resultV
 			return views, messages, ctx.Err()
 		}
 		oneStart := time.Now()
-		res, err := c.execOne(ctx, stmt)
+		res, err := exec(ctx, stmt)
 		switch {
 		case err != nil:
 			messages = append(messages, messageLine{
@@ -325,15 +324,34 @@ func (c *dbConn) runScriptViews(ctx context.Context, sqlText string) ([]*resultV
 	return views, messages, nil
 }
 
-// execOne runs one statement through the kernel under both cancellation
-// scopes (the caller's ctx and the connection's scope). A scope a previous
-// Cancel aborted is re-armed here: cancel is per-statement, not per-connection
-// — the next statement must run.
+// runScriptViews is runScript that keeps EVERY statement's result set (not just
+// the last): a five-statement script yields up to five grids, which the UI
+// shows as result tabs. Statements without columns (DML/DDL) still report a
+// message line but produce no grid.
+func (c *dbConn) runScriptViews(ctx context.Context, sqlText string) ([]*resultView, []messageLine, error) {
+	return c.runScriptWith(ctx, sqlText, c.execOne)
+}
+
+// runScriptParams executes a script whose `:name` parameters are bound from
+// values (never spliced into the text). Each statement rewrites its own
+// parameters to positional `?` placeholders and carries its own argument list,
+// in that statement's appearance order.
+func (c *dbConn) runScriptParams(ctx context.Context, sqlText string, values map[string]string) ([]*resultView, []messageLine, error) {
+	return c.runScriptWith(ctx, sqlText, func(ctx context.Context, stmt string) (*resultView, error) {
+		bound, args := rewriteSQLParams(stmt, values)
+		return c.execOneArgs(ctx, bound, args...)
+	})
+}
+
+// execOneArgs runs one statement through the kernel under both cancellation
+// scopes (the caller's ctx and the connection's scope), with bound parameters.
+// A scope a previous Cancel aborted is re-armed here: cancel is per-statement,
+// not per-connection — the next statement must run.
 //
 // A broken-connection error marks the connection dead: every later statement
 // would fail the same way, so the status line says so and the header offers
 // one-click reconnect instead of a wall of identical errors.
-func (c *dbConn) execOne(ctx context.Context, sql string) (*resultView, error) {
+func (c *dbConn) execOneArgs(ctx context.Context, sql string, args ...dbcore.Value) (*resultView, error) {
 	c.mu.Lock()
 	scope := c.ctx
 	c.mu.Unlock()
@@ -377,12 +395,12 @@ func (c *dbConn) execOne(ctx context.Context, sql string) (*resultView, error) {
 	var err error
 	if tx != nil {
 		if txd, ok := c.Driver.(dbcore.SQLTxDriver); ok {
-			res, err = txd.ExecuteIn(tx, merged, sql)
+			res, err = txd.ExecuteIn(tx, merged, sql, args...)
 		} else {
 			err = errors.New("此引擎不支持手动事务")
 		}
 	} else {
-		res, err = sqlD.Execute(merged, sql)
+		res, err = sqlD.Execute(merged, sql, args...)
 	}
 	if err != nil {
 		if dberror.IsConnectionBroken(err) || isDeadConn(err) {
@@ -395,37 +413,15 @@ func (c *dbConn) execOne(ctx context.Context, sql string) (*resultView, error) {
 	return viewOf(res), nil
 }
 
-// execParams runs one parameterized statement through the SQL driver, under
-// the connection's cancellation scope. Used by the full-text search, which
-// binds the search term as a Value instead of splicing it into SQL.
+// execOne runs one unparameterized statement (the editor path's default).
+func (c *dbConn) execOne(ctx context.Context, sql string) (*resultView, error) {
+	return c.execOneArgs(ctx, sql)
+}
+
+// execParams runs one parameterized statement under the connection's scope
+// (the full-text search binds the term as a Value, never as SQL text).
 func (c *dbConn) execParams(ctx context.Context, sql string, args ...dbcore.Value) (*resultView, error) {
-	c.mu.Lock()
-	scope := c.ctx
-	c.mu.Unlock()
-	if scope == nil || scope.Err() != nil {
-		c.resetScope()
-		c.mu.Lock()
-		scope = c.ctx
-		c.mu.Unlock()
-	}
-	sqlD, ok := c.Driver.AsSQL()
-	if !ok {
-		return nil, fmt.Errorf("%s 当前连接没有 SQL 能力", c.Profile.Kind)
-	}
-	merged, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(scope, cancel)
-	defer stop()
-	res, err := sqlD.Execute(merged, sql, args...)
-	if err != nil {
-		if dberror.IsConnectionBroken(err) || isDeadConn(err) {
-			c.mu.Lock()
-			c.dead = true
-			c.mu.Unlock()
-		}
-		return nil, err
-	}
-	return viewOf(res), nil
+	return c.execOneArgs(ctx, sql, args...)
 }
 
 // isDeadConn catches the shapes the kernel's classifier cannot name: a
