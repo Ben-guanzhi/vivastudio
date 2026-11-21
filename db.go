@@ -1,0 +1,1390 @@
+package main
+
+// db.go — the runtime database layer.
+//
+// Engines: SQLite in-process (the kernel's sqlite driver, the reference
+// dialect); every other engine over a plugin process (plugindriver, one
+// process per engine, reference-counted). Both surfaces are dbcore.SQLDriver,
+// so everything below is engine-blind.
+//
+// Connections: one dbConn per open tab/connection, each with its own
+// cancellation scope and its own transaction mirror (SessionTx). A new
+// connect no longer replaces the old one.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/Ben-guanzhi/dbcore"
+	"github.com/Ben-guanzhi/dbcore/dberror"
+	"github.com/Ben-guanzhi/dbcore/plugindriver"
+	_ "github.com/Ben-guanzhi/dbcore/sqlite"
+	"github.com/Ben-guanzhi/dbcore/sqltext"
+)
+
+// messageLine is one line of the run's message panel: statements that returned
+// no result set report here (affected rows, errors, duration).
+type messageLine struct {
+	Kind    string // "ok" | "error" | "info"
+	Text    string
+	Elapsed time.Duration
+}
+
+// schemaNode is one schema's table list, read on demand (catalog cache in the
+// model, refreshed explicitly — no TTL staleness guessing).
+type schemaNode struct {
+	Name   string
+	Tables []tableNode
+	// Sequences/Routines are the schema-level extra objects, loaded lazily
+	// on the schema's first expansion (an effect, like the tables' columns).
+	// ExtraLoaded separates "not fetched yet" from "fetched, none here" —
+	// an engine without the concept fetches once (ErrNotSupported) and the
+	// tree then never asks again.
+	Sequences   []dbcore.SequenceInfo
+	Routines    []dbcore.RoutineInfo
+	ExtraLoaded bool
+}
+
+type tableNode struct {
+	Schema string
+	Name   string
+	Type   string
+	Rows   int64
+	// RowsText is the pre-formatted row estimate (humanRows computed once at
+	// catalog load, not once per frame per visible table).
+	RowsText string
+	// Columns is set when the tree has expanded this table: the navigator
+	// loads columns lazily (DBeaver's tree asks the server on first open),
+	// not during the catalog pass — a 200-table catalog would be 200 column
+	// queries before the window paints.
+	Columns []dbcore.ColumnInfo
+	// Indexes/Foreigns/Triggers ride the same lazy fetch as the columns
+	// (one expansion, one round trip): the table branch shows them as
+	// groups, DBeaver's navigator shape.
+	Indexes  []dbcore.IndexInfo
+	Foreigns []dbcore.ForeignKeyInfo
+	Triggers []dbcore.TriggerInfo
+}
+
+// resultView is a plain-text snapshot of a query result for the grid: the
+// impedance-mismatch boundary. dbcore.Value keeps exact decimals and 64-bit
+// ints; the conversion happens once on the window thread via Value.String,
+// never through float coercion. Rows append over time when streaming.
+type resultView struct {
+	Columns  []string
+	Rows     [][]string
+	Affected int64
+	Trunc    bool
+	Note     string
+	Elapsed  time.Duration
+	// TotalEst carries the server's COUNT when the browse asked for it (the
+	// kernel's TotalFound): the pager shows "共约 N 页" instead of guessing
+	// by page fullness. Zero when the count was skipped or refused.
+	TotalEst int64
+}
+
+// rowCap bounds a materialized result so a stray SELECT * cannot exhaust
+// memory. Streaming keeps reading for export past this; the grid view stops.
+const rowCap = 5000
+
+// dbConn is one open connection with its cancellation scope, transaction
+// mirror and plugin handle (when it lives on one).
+type dbConn struct {
+	Profile connProfile
+	Driver  dbcore.Driver
+	// plugin fields: set when the driver is a bound plugin connection; Close
+	// releases the shared process's reference.
+	pluginPath string
+	pluginArgs []string
+	pluginConn *plugindriver.Conn
+	// pluginHost/pluginID address this connection inside the shared plugin
+	// process: the extra-metadata methods (triggers, routines, sequences)
+	// ride the raw Call path, which the bound Conn view does not expose.
+	pluginHost *plugindriver.ConnDriver
+	pluginID   string
+	// tunnel is the SSH local forward this connection rides (nil = direct).
+	tunnel *sshTunnel
+
+	mu   sync.Mutex
+	ctx  context.Context
+	cf   context.CancelFunc
+	dead bool // a statement failed with a broken-connection error
+
+	// Manual-transaction state (DBeaver's manual commit mode). Exactly one
+	// engine shape is live at a time: SQLite holds a *sql.Tx from the
+	// kernel's SQLTxDriver (statements route through it in execOne); a
+	// plugin connection flags manualTx — its BeginTx/Execute/Commit all ride
+	// the same wire connection, so plain Execute is already inside the
+	// transaction.
+	txmu     sync.Mutex
+	sqliteTx *sql.Tx
+	manualTx bool
+	// manualMode is the connection's commit mode (DBeaver's toggle): when
+	// true, the first statement opens a transaction that only an explicit
+	// commit/rollback ends. execOne opens it in the effect goroutine.
+	manualMode bool
+}
+
+// openConnection dials in the caller's goroutine (an Effect), never on the
+// window thread. SQLite opens in-process; other engines start or reuse the
+// engine's plugin process and open a connection on it. When the profile asks
+// for SSH, the tunnel comes up first and the engine dials its local end.
+func openConnection(ctx context.Context, p connProfile, password, sshPassword string) (*dbConn, error) {
+	if p.Kind == builtInKind {
+		return openBuiltin(ctx, p, password)
+	}
+	spec, ok := pluginFor(p.Kind)
+	if !ok {
+		return nil, fmt.Errorf("%s 没有插件：设置 %s=/path/to/plugin[;arg] 后重启", engineLabel(p.Kind), engineEnvKey(p.Kind))
+	}
+	return openPlugin(ctx, p, password, sshPassword, spec)
+}
+
+// openBuiltin dials the in-process SQLite driver.
+func openBuiltin(ctx context.Context, p connProfile, password string) (*dbConn, error) {
+	spec := specFor(p, password)
+	spec.ConnectTimeout = 10 * time.Second
+	if spec.Kind == dbcore.KindSQLite && spec.File == "" && strings.TrimSpace(spec.File) == "" {
+		return nil, errors.New("choose a database file (or use :memory:)")
+	}
+	d, err := dbcore.Open(ctx, spec, dbcore.DefaultPoolConfig())
+	if err != nil {
+		return nil, err
+	}
+	if err := d.Ping(ctx); err != nil {
+		_ = d.Close()
+		return nil, err
+	}
+	c := &dbConn{Profile: p, Driver: d}
+	c.resetScope()
+	return c, nil
+}
+
+// openPlugin starts (or joins) the engine's plugin process and opens one
+// connection on it. The process is shared per engine, so a second connection
+// of the same engine does not spawn a second child. When the profile asks for
+// SSH, the tunnel comes up first: the plugin then dials the tunnel's local
+// end, and the tunnel closes with the connection.
+func openPlugin(ctx context.Context, p connProfile, password, sshPassword string, spec pluginSpec) (*dbConn, error) {
+	var tunnel *sshTunnel
+	if p.SSHEnabled {
+		t, err := startSSHTunnel(ctx, sshConfigOf(p, sshPassword))
+		if err != nil {
+			return nil, err
+		}
+		tunnel = t
+		// Redirect the engine at the tunnel's local end: the wire address
+		// the bastion forwards to is the profile's own host/port (kept in
+		// Profile for display; the redirect lives only in this copy).
+		p.Host, p.Port = tunnel.localAddr, mustPortOf(tunnel.localAddr)
+	}
+	host, err := pluginHosts.acquireHost(ctx, spec.Path, spec.Args)
+	if err != nil {
+		if tunnel != nil {
+			tunnel.Close()
+		}
+		return nil, fmt.Errorf("启动插件 %s：%w", spec.Path, err)
+	}
+	connID, _, err := host.Open(ctx, plugindriverConnectParams(p, password))
+	if err != nil {
+		pluginHosts.releaseHost(spec.Path, spec.Args)
+		if tunnel != nil {
+			tunnel.Close()
+		}
+		return nil, err
+	}
+	bound := host.Bind(connID, p.Database)
+	connView, _ := bound.AsSQL() // Bind hands back the *Conn view as SQLDriver
+	pc, isConn := connView.(*plugindriver.Conn)
+	c := &dbConn{
+		Profile:    p,
+		Driver:     bound,
+		pluginPath: spec.Path,
+		pluginArgs: spec.Args,
+		pluginHost: host,
+		pluginID:   connID,
+		tunnel:     tunnel,
+	}
+	if isConn {
+		c.pluginConn = pc
+	}
+	c.resetScope()
+	return c, nil
+}
+
+// mustPortOf reads the port out of a "host:port" address the tunnel just
+// reported. The listener always answers a numeric port; a parse failure is a
+// programming error, so the zero is unreachable in practice.
+func mustPortOf(addr string) int {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	v, _ := strconv.Atoi(port)
+	return v
+}
+
+// resetScope starts a fresh cancellation scope for the connection's next
+// statement.
+func (c *dbConn) resetScope() {
+	c.mu.Lock()
+	c.ctx, c.cf = context.WithCancel(context.Background())
+	c.mu.Unlock()
+}
+
+// cancel aborts the statement currently running for this connection.
+func (c *dbConn) cancel() {
+	c.mu.Lock()
+	cf := c.cf
+	c.mu.Unlock()
+	if cf != nil {
+		cf()
+	}
+}
+
+func (c *dbConn) Close() {
+	c.cancel()
+	c.rollbackManualTxQuietly()
+	if c.pluginConn != nil {
+		_ = c.pluginConn.Close()
+		if c.pluginPath != "" {
+			pluginHosts.releaseHost(c.pluginPath, c.pluginArgs)
+		}
+	}
+	if c.tunnel != nil {
+		c.tunnel.Close()
+	}
+	if c.Driver != nil {
+		_ = c.Driver.Close()
+	}
+}
+
+// runScript splits the editor's text into statements (strings and comments
+// protected), runs them in order, and returns the last result set plus every
+// message line. This is what makes a 5-statement script show 5 outcomes
+// instead of only the last one.
+func (c *dbConn) runScript(ctx context.Context, sqlText string) (*resultView, []messageLine, error) {
+	views, messages, err := c.runScriptViews(ctx, sqlText)
+	var last *resultView
+	if len(views) > 0 {
+		last = views[len(views)-1]
+	}
+	return last, messages, err
+}
+
+// runScriptViews is runScript that keeps EVERY statement's result set (not just
+// the last): a five-statement script yields up to five grids, which the UI
+// shows as result tabs. Statements without columns (DML/DDL) still report a
+// message line but produce no grid.
+func (c *dbConn) runScriptViews(ctx context.Context, sqlText string) ([]*resultView, []messageLine, error) {
+	var messages []messageLine
+	var views []*resultView
+	stmts := splitStatements(sqlText)
+	if len(stmts) == 0 {
+		return nil, nil, errors.New("没有可执行的语句")
+	}
+	start := time.Now()
+	for i, stmt := range stmts {
+		if ctx.Err() != nil {
+			messages = append(messages, messageLine{Kind: "error", Text: "已取消", Elapsed: time.Since(start)})
+			return views, messages, ctx.Err()
+		}
+		oneStart := time.Now()
+		res, err := c.execOne(ctx, stmt)
+		switch {
+		case err != nil:
+			messages = append(messages, messageLine{
+				Kind: "error", Text: fmt.Sprintf("#%d %v", i+1, err), Elapsed: time.Since(oneStart),
+			})
+			return views, messages, err
+		case len(res.Columns) == 0:
+			messages = append(messages, messageLine{
+				Kind:    "ok",
+				Text:    fmt.Sprintf("#%d OK，%d 行受影响", i+1, res.Affected),
+				Elapsed: time.Since(oneStart),
+			})
+		default:
+			messages = append(messages, messageLine{
+				Kind:    "ok",
+				Text:    fmt.Sprintf("#%d %d 行", i+1, len(res.Rows)),
+				Elapsed: time.Since(oneStart),
+			})
+			views = append(views, res)
+		}
+	}
+	return views, messages, nil
+}
+
+// execOne runs one statement through the kernel under both cancellation
+// scopes (the caller's ctx and the connection's scope). A scope a previous
+// Cancel aborted is re-armed here: cancel is per-statement, not per-connection
+// — the next statement must run.
+//
+// A broken-connection error marks the connection dead: every later statement
+// would fail the same way, so the status line says so and the header offers
+// one-click reconnect instead of a wall of identical errors.
+func (c *dbConn) execOne(ctx context.Context, sql string) (*resultView, error) {
+	c.mu.Lock()
+	scope := c.ctx
+	c.mu.Unlock()
+	if scope == nil || scope.Err() != nil {
+		// A never-scoped or aborted connection re-arms here: cancel is
+		// per-statement, not per-connection.
+		c.resetScope()
+		c.mu.Lock()
+		scope = c.ctx
+		c.mu.Unlock()
+	}
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, fmt.Errorf("%s 当前连接没有 SQL 能力", c.Profile.Kind)
+	}
+	merged, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(scope, cancel)
+	defer stop()
+	// Manual commit mode: the first statement opens the transaction (here,
+	// in the effect goroutine — a network Begin must not ride the window
+	// thread). The Begin uses a background context, NOT the merged one: a
+	// *sql.Tx whose context is canceled is rolled back by database/sql, and
+	// merged ends with this statement — the transaction must outlive it.
+	// Best-effort: a failed Begin surfaces on the statement itself.
+	c.txmu.Lock()
+	manual := c.manualMode
+	c.txmu.Unlock()
+	if manual && !c.InManualTx() {
+		if err := c.BeginManualTx(context.WithoutCancel(ctx)); err != nil {
+			return nil, fmt.Errorf("开启事务失败：%w", err)
+		}
+	}
+	// The manual transaction routes the statement through the held *sql.Tx
+	// (SQLite's pool would otherwise run it outside the transaction — see
+	// BeginManualTx). Plugin connections ride their own wire, already inside.
+	c.txmu.Lock()
+	tx := c.sqliteTx
+	c.txmu.Unlock()
+	var res *dbcore.QueryResult
+	var err error
+	if tx != nil {
+		if txd, ok := c.Driver.(dbcore.SQLTxDriver); ok {
+			res, err = txd.ExecuteIn(tx, merged, sql)
+		} else {
+			err = errors.New("此引擎不支持手动事务")
+		}
+	} else {
+		res, err = sqlD.Execute(merged, sql)
+	}
+	if err != nil {
+		if dberror.IsConnectionBroken(err) || isDeadConn(err) {
+			c.mu.Lock()
+			c.dead = true
+			c.mu.Unlock()
+		}
+		return nil, err
+	}
+	return viewOf(res), nil
+}
+
+// execParams runs one parameterized statement through the SQL driver, under
+// the connection's cancellation scope. Used by the full-text search, which
+// binds the search term as a Value instead of splicing it into SQL.
+func (c *dbConn) execParams(ctx context.Context, sql string, args ...dbcore.Value) (*resultView, error) {
+	c.mu.Lock()
+	scope := c.ctx
+	c.mu.Unlock()
+	if scope == nil || scope.Err() != nil {
+		c.resetScope()
+		c.mu.Lock()
+		scope = c.ctx
+		c.mu.Unlock()
+	}
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, fmt.Errorf("%s 当前连接没有 SQL 能力", c.Profile.Kind)
+	}
+	merged, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(scope, cancel)
+	defer stop()
+	res, err := sqlD.Execute(merged, sql, args...)
+	if err != nil {
+		if dberror.IsConnectionBroken(err) || isDeadConn(err) {
+			c.mu.Lock()
+			c.dead = true
+			c.mu.Unlock()
+		}
+		return nil, err
+	}
+	return viewOf(res), nil
+}
+
+// isDeadConn catches the shapes the kernel's classifier cannot name: a
+// driver or plugin answering "connection closed / bad connection / broken
+// pipe" in its own words. Checking text is the honest fallback — an
+// unclassified dead connection is how one failure becomes ten.
+func isDeadConn(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, marker := range []string{
+		"connection closed", "broken pipe", "bad connection", "driver: bad connection",
+		"connection refused", "no route to host", "EOF", "插件进程已退出",
+	} {
+		if strings.Contains(strings.ToLower(msg), marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// Dead reports whether a statement failed with a broken-connection error.
+// The status line and the header's reconnect button read this.
+func (c *dbConn) Dead() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dead
+}
+
+// streamQuery runs one read statement, appending rows to the grid until the
+// cap or the caller stops it, and returns how many rows arrived. The stream
+// rides the kernel's StreamQuerier when the driver has one (SQLite and
+// session-shaped plugins do).
+func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultView, bool)) (*resultView, error) {
+	c.mu.Lock()
+	scope := c.ctx
+	c.mu.Unlock()
+	if scope.Err() != nil {
+		c.resetScope()
+		c.mu.Lock()
+		scope = c.ctx
+		c.mu.Unlock()
+	}
+	merged, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(scope, cancel)
+	defer stop()
+
+	sq, ok := c.Driver.(dbcore.StreamQuerier)
+	if !ok {
+		// No streaming: materialize under the cap like a plain run.
+		res, err := c.execOne(ctx, sql)
+		if err != nil {
+			return nil, err
+		}
+		emit(res, true)
+		return res, nil
+	}
+	v := &resultView{}
+	start := time.Now()
+	final, err := sq.QueryStream(merged, sql, 500, func(b dbcore.StreamBatch) (bool, error) {
+		if v.Columns == nil {
+			for _, col := range b.Columns {
+				name := col.Name
+				if name == "" {
+					name = "?"
+				}
+				v.Columns = append(v.Columns, name)
+			}
+		}
+		for _, row := range b.Rows {
+			if len(v.Rows) >= rowCap {
+				v.Trunc = true
+				return false, nil // stop the stream at the cap
+			}
+			cells := make([]string, len(row))
+			for j, cell := range row {
+				cells[j] = cell.String()
+			}
+			v.Rows = append(v.Rows, cells)
+		}
+		emit(v, false)
+		return true, nil
+	})
+	v.Elapsed = time.Since(start)
+	if err != nil {
+		return v, err
+	}
+	if final != nil && final.AffectedRows > 0 {
+		v.Affected = final.AffectedRows
+	}
+	if len(v.Columns) == 0 {
+		v.Note = "OK"
+	}
+	emit(v, true)
+	return v, nil
+}
+
+// Manual transactions (DBeaver's commit mode) — the dbConn owns one. The two
+// engine shapes differ:
+//
+//   - A plugin connection is ONE wire connection: BeginTx marks it, every
+//     plain Execute rides inside the transaction, CommitTx/RollbackTx ends
+//     it. Nothing else to route.
+//   - SQLite's driver is a pool (database/sql): its Execute would land on
+//     whatever connection is free, outside the transaction. So Begin holds
+//     the *sql.Tx and execOne routes every statement through ExecuteIn while
+//     it is open — the exact hazard the old "no transaction panel" comment
+//     warned about, now closed by construction.
+//
+// A manual transaction that is abandoned (disconnect, new connect) rolls
+// back: holding locks across a UI state change is how a demo becomes an
+// outage.
+func (c *dbConn) BeginManualTx(ctx context.Context) error {
+	c.txmu.Lock()
+	defer c.txmu.Unlock()
+	if c.sqliteTx != nil || c.manualTx {
+		return nil // already open; idempotent like DBeaver's mode switch
+	}
+	if c.pluginConn != nil {
+		if err := c.pluginConn.BeginTx(ctx); err != nil {
+			return err
+		}
+		c.manualTx = true
+		return nil
+	}
+	txd, ok := c.Driver.(dbcore.SQLTxDriver)
+	if !ok {
+		return errors.New("此引擎不支持手动事务")
+	}
+	tx, err := txd.Begin(ctx, dbcore.TxMode{})
+	if err != nil {
+		return err
+	}
+	c.sqliteTx = tx
+	return nil
+}
+
+func (c *dbConn) CommitManualTx(ctx context.Context) error {
+	c.txmu.Lock()
+	tx, manual := c.sqliteTx, c.manualTx
+	c.sqliteTx, c.manualTx = nil, false
+	c.txmu.Unlock()
+	switch {
+	case tx != nil:
+		return tx.Commit()
+	case manual && c.pluginConn != nil:
+		return c.pluginConn.CommitTx(ctx)
+	}
+	return nil
+}
+
+func (c *dbConn) RollbackManualTx(ctx context.Context) error {
+	c.txmu.Lock()
+	tx, manual := c.sqliteTx, c.manualTx
+	c.sqliteTx, c.manualTx = nil, false
+	c.txmu.Unlock()
+	switch {
+	case tx != nil:
+		return tx.Rollback()
+	case manual && c.pluginConn != nil:
+		return c.pluginConn.RollbackTx(ctx)
+	}
+	return nil
+}
+
+// InManualTx reports whether a manual transaction is open. The status bar
+// and the commit/rollback buttons read it.
+func (c *dbConn) InManualTx() bool {
+	c.txmu.Lock()
+	defer c.txmu.Unlock()
+	return c.sqliteTx != nil || c.manualTx
+}
+
+// rollbackManualTxQuietly is the disconnect path: a transaction that outlives
+// its UI rolls back best-effort, never blocking the close.
+func (c *dbConn) rollbackManualTxQuietly() {
+	if c.InManualTx() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = c.RollbackManualTx(ctx)
+	}
+}
+
+// ---- CSV import ----
+//
+// The import is one transaction: parse, create-if-absent, insert in chunks,
+// commit — or roll back and leave the table exactly as it was. Chunked
+// multi-row INSERTs keep each statement small; the transaction keeps the
+// whole run atomic, which is what makes a failed import merely an error.
+
+// parseCSVFile reads one CSV file: the optional header row, then the data
+// rows. A UTF-8 BOM is tolerated (the same rule the profile store applies);
+// short rows are padded to the header's width so a ragged file imports
+// instead of dying on row 8,000.
+func parseCSVFile(path string, header bool) (rows [][]string, headers []string, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	text := strings.TrimPrefix(string(data), "\ufeff")
+	reader := csv.NewReader(strings.NewReader(text))
+	// Variable-width records: a ragged file imports (rows pad below) instead
+	// of dying on the first row that dares to have a different shape.
+	reader.FieldsPerRecord = -1
+	records, err := reader.ReadAll()
+	if err != nil {
+		return nil, nil, fmt.Errorf("CSV 解析失败：%w", err)
+	}
+	if len(records) == 0 {
+		return nil, nil, errors.New("文件是空的")
+	}
+	width := 0
+	for _, r := range records {
+		if len(r) > width {
+			width = len(r)
+		}
+	}
+	if header {
+		headers = padRow(records[0], width)
+		records = records[1:]
+	} else {
+		for i := 0; i < width; i++ {
+			headers = append(headers, fmt.Sprintf("col%d", i+1))
+		}
+	}
+	for _, r := range records {
+		rows = append(rows, padRow(r, width))
+	}
+	return rows, headers, nil
+}
+
+func padRow(row []string, width int) []string {
+	if len(row) >= width {
+		return row
+	}
+	out := make([]string, width)
+	copy(out, row)
+	return out
+}
+
+// tableColumns reports one table's columns through the kernel catalog;
+// exists is false when the table is not in the list (the import then creates
+// it).
+func (c *dbConn) tableColumns(ctx context.Context, schema, table string) ([]dbcore.ColumnInfo, bool) {
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, false
+	}
+	tables, err := sqlD.ListTables(ctx, schema)
+	if err != nil {
+		return nil, false
+	}
+	for _, t := range tables {
+		if strings.EqualFold(t.Name, table) {
+			cols, err := sqlD.ListColumns(ctx, schema, table)
+			if err != nil {
+				return nil, true
+			}
+			return cols, true
+		}
+	}
+	return nil, false
+}
+
+// textColumnsOf builds the column shapes a freshly created import table has:
+// every column TEXT (the CSV's own typing comes later, if ever).
+func textColumnsOf(headers []string) []dbcore.ColumnInfo {
+	out := make([]dbcore.ColumnInfo, len(headers))
+	for i, h := range headers {
+		out[i] = dbcore.ColumnInfo{Name: h, Type: "TEXT"}
+	}
+	return out
+}
+
+// createTableForImport creates the target table with every column TEXT. The
+// header names are sanitized into identifiers (a CSV header like "金额（元）"
+// still becomes a legal, quoted column name).
+func (c *dbConn) createTableForImport(ctx context.Context, table string, headers []string) error {
+	cols := make([]string, len(headers))
+	for i, h := range headers {
+		cols[i] = dbcore.QuoteDoubleIdent(importColumnName(h, i)) + " TEXT"
+	}
+	stmt := "CREATE TABLE " + dbcore.QuoteDoubleIdent(table) + " (" + strings.Join(cols, ", ") + ")"
+	_, err := c.execOne(ctx, stmt)
+	return err
+}
+
+// importColumnName sanitizes one CSV header into a column name: empty or
+// duplicate names get a positional suffix, control characters are dropped.
+func importColumnName(h string, i int) string {
+	var b strings.Builder
+	for _, r := range h {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('_')
+		}
+	}
+	name := strings.Trim(b.String(), "_")
+	if name == "" {
+		name = fmt.Sprintf("col%d", i+1)
+	}
+	return name
+}
+
+// importChunkRows is how many data rows one multi-row INSERT carries. A
+// chunk of 200 keeps the statement (and its undo log) small for a file of
+// any size.
+const importChunkRows = 200
+
+// insertCSVRows inserts the parsed rows in chunks of multi-row INSERTs,
+// mapping CSV columns onto the table's columns by NAME (a CSV whose columns
+// are a subset or a permutation of the table's still lands correctly).
+// headers is the CSV's own column-name row (positional names when the file
+// had no header).
+func (c *dbConn) insertCSVRows(ctx context.Context, table string, cols []dbcore.ColumnInfo, headers []string, rows [][]string) (int, error) {
+	colIndex := map[string]int{}
+	for i, col := range cols {
+		colIndex[strings.ToLower(col.Name)] = i
+	}
+	colTypes := map[string]string{}
+	for _, col := range cols {
+		colTypes[strings.ToLower(col.Name)] = col.Type
+	}
+	// The CSV's usable columns: those the table actually has.
+	var names []string
+	var positions []int
+	for i, h := range headers {
+		name := importColumnName(h, i)
+		if _, ok := colIndex[strings.ToLower(name)]; ok {
+			names = append(names, name)
+			positions = append(positions, i)
+		}
+	}
+	if len(names) == 0 {
+		return 0, errors.New("CSV 列与表列没有交集，无法按列名匹配")
+	}
+	inserted := 0
+	for start := 0; start < len(rows); start += importChunkRows {
+		end := start + importChunkRows
+		if end > len(rows) {
+			end = len(rows)
+		}
+		var values []string
+		for _, row := range rows[start:end] {
+			cells := make([]string, len(positions))
+			for j, p := range positions {
+				text := ""
+				if p < len(row) {
+					text = row[p]
+				}
+				cells[j] = csvCellLiteral(text, colTypes[strings.ToLower(names[j])])
+			}
+			values = append(values, "("+strings.Join(cells, ", ")+")")
+		}
+		stmt := "INSERT INTO " + dbcore.QuoteDoubleIdent(table) +
+			" (" + strings.Join(names, ", ") + ") VALUES " + strings.Join(values, ", ")
+		if _, err := c.execOne(ctx, stmt); err != nil {
+			return inserted, fmt.Errorf("第 %d 行附近：%w", start+1, err)
+		}
+		inserted += end - start
+	}
+	return inserted, nil
+}
+
+// csvCellLiteral renders one CSV cell as a SQL literal: an empty field is
+// NULL (a CSV cannot distinguish empty from null, and NULL is the useful
+// reading), a numeric text on a numeric column stays bare, the rest are
+// quoted strings.
+func csvCellLiteral(text, colType string) string {
+	if text == "" || text == NULLMark {
+		return "NULL"
+	}
+	return sqlLiteral(text, colType)
+}
+
+// ---- extra metadata: triggers, routines, sequences, definitions ----
+//
+// Two carriers, one surface: the built-in drivers answer through the kernel's
+// capability interfaces (AsTriggerLister / AsExtraMetadata); a plugin
+// connection rides the same named methods over the raw Call path (the plugin
+// implements them with the same kernel interfaces on its side). An engine
+// without the concept answers ErrNotSupported, and the tree hides the
+// section — "not applicable" stays distinguishable from "failed".
+
+// pluginMeta is the wire shape of the viva.* metadata methods.
+type pluginMeta struct {
+	ConnID string `json:"connID"`
+	Schema string `json:"schema,omitempty"`
+	Name   string `json:"name,omitempty"`
+}
+
+func (c *dbConn) listTriggers(ctx context.Context, schema, table string) ([]dbcore.TriggerInfo, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.TriggerInfo
+		err := c.pluginHost.Call(ctx, "viva.triggers", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
+		return out, err
+	}
+	if tl, ok := dbcore.AsTriggerLister(c.Driver); ok {
+		return tl.Triggers(ctx, schema, table)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
+func (c *dbConn) triggerDefinition(ctx context.Context, schema, trigger string) (string, error) {
+	if c.pluginHost != nil {
+		var out string
+		err := c.pluginHost.Call(ctx, "viva.triggerdef", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: trigger}, &out)
+		return out, err
+	}
+	if tl, ok := dbcore.AsTriggerLister(c.Driver); ok {
+		return tl.TriggerDefinition(ctx, schema, trigger)
+	}
+	return "", dbcore.ErrNotSupported
+}
+
+func (c *dbConn) listRoutines(ctx context.Context, schema string) ([]dbcore.RoutineInfo, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.RoutineInfo
+		err := c.pluginHost.Call(ctx, "viva.routines", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		return out, err
+	}
+	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
+		return em.Routines(ctx, schema)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
+func (c *dbConn) routineDefinition(ctx context.Context, schema, name string) (string, error) {
+	if c.pluginHost != nil {
+		var out string
+		err := c.pluginHost.Call(ctx, "viva.routinedef", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: name}, &out)
+		return out, err
+	}
+	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
+		return em.RoutineDefinition(ctx, schema, name)
+	}
+	return "", dbcore.ErrNotSupported
+}
+
+func (c *dbConn) listSequences(ctx context.Context, schema string) ([]dbcore.SequenceInfo, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.SequenceInfo
+		err := c.pluginHost.Call(ctx, "viva.sequences", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		return out, err
+	}
+	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
+		return em.Sequences(ctx, schema)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
+func (c *dbConn) viewDefinition(ctx context.Context, schema, view string) (string, error) {
+	if c.pluginHost != nil {
+		var out string
+		err := c.pluginHost.Call(ctx, "viva.viewdef", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: view}, &out)
+		return out, err
+	}
+	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
+		return em.ViewDefinition(ctx, schema, view)
+	}
+	return "", dbcore.ErrNotSupported
+}
+
+// catalog reads schemas and tables in one pass (the sidebar's tree).
+func (c *dbConn) listSchemas(ctx context.Context) ([]schemaNode, error) {
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, errors.New("KV engine: no relational catalog")
+	}
+	schemas, err := sqlD.ListSchemas(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// A plugin connection addresses one scope (the database it opened); its
+	// ListTables answers the same default-scope list for every schema name.
+	// Asking once and assigning to the first schema keeps the tree honest —
+	// a per-schema loop would repeat the list under every schema.
+	_, isPlugin := c.Driver.(*plugindriver.Conn)
+	var out []schemaNode
+	for i, s := range schemas {
+		node := schemaNode{Name: s.Name}
+		if isPlugin && i > 0 {
+			out = append(out, node)
+			continue
+		}
+		tables, err := sqlD.ListTables(ctx, s.Name)
+		if err == nil {
+			for _, t := range tables {
+				node.Tables = append(node.Tables, tableNode{
+					Schema: t.Schema, Name: t.Name, Type: t.Type, Rows: t.Rows,
+					RowsText: humanRows(t.Rows),
+				})
+			}
+		}
+		out = append(out, node)
+	}
+	return out, nil
+}
+
+// tableDetail is the structure panel's payload: one table's columns, indexes,
+// foreign keys, triggers and DDL, read in one go.
+type tableDetail struct {
+	Columns  []dbcore.ColumnInfo
+	Indexes  []dbcore.IndexInfo
+	Foreigns []dbcore.ForeignKeyInfo
+	Triggers []dbcore.TriggerInfo
+	DDL      string
+}
+
+// describeTable reads one table's structure. Missing capability (a plugin
+// without indexes) degrades to what the engine does report, never an error
+// dialog for half a panel.
+func (c *dbConn) describeTable(ctx context.Context, schema, table string) (*tableDetail, error) {
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, errors.New("KV engine: no catalog")
+	}
+	d := &tableDetail{}
+	if cols, err := sqlD.ListColumns(ctx, schema, table); err == nil {
+		d.Columns = cols
+	} else {
+		return nil, err
+	}
+	if idxs, err := sqlD.ListIndexes(ctx, schema, table); err == nil {
+		d.Indexes = idxs
+	}
+	if fks, err := sqlD.ListForeignKeys(ctx, schema, table); err == nil {
+		d.Foreigns = fks
+	}
+	if trs, err := c.listTriggers(ctx, schema, table); err == nil {
+		d.Triggers = trs
+	}
+	if ddl, err := sqlD.CreateTableSQL(ctx, schema, table); err == nil {
+		d.DDL = ddl
+	}
+	return d, nil
+}
+
+// browseRows pages one table's rows through the kernel's BrowseRows. When the
+// sort is one key over a column, the request opts into keyset continuation
+// (After) once the page > 1: deep OFFSET pages rescan everything before them,
+// where the keyset seeks. The kernel falls back to OFFSET for multi-key or
+// no-PK shapes.
+func (c *dbConn) browseRows(ctx context.Context, schema, table string, page, pageSize int, sort *dbSort, after []afterValue, filters []dbcore.FilterExpr) (*resultView, error) {
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, errors.New("KV engine: no row browsing")
+	}
+	c.mu.Lock()
+	scope := c.ctx
+	c.mu.Unlock()
+	if scope.Err() != nil {
+		c.resetScope()
+		c.mu.Lock()
+		scope = c.ctx
+		c.mu.Unlock()
+	}
+	req := &dbcore.TableRowsRequest{Page: page, PageSize: pageSize}
+	if sort != nil {
+		req.Sort = []dbcore.SortKey{{Column: sort.Col, Desc: sort.Desc}}
+		if page > 1 && len(after) > 0 {
+			req.After = decodeAfter(after)
+		}
+	}
+	// Column filters ride to the server: the WHERE lands in the kernel's
+	// browse query (DBeaver's column filter), so paging stays honest — page 2
+	// continues the filtered set, not the unfiltered one.
+	req.Filter = filters
+	merged, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(scope, cancel)
+	defer stop()
+	res, err := sqlD.BrowseRows(merged, schema, table, req)
+	if err != nil {
+		return nil, err
+	}
+	v := viewOf(&dbcore.QueryResult{Columns: res.Columns, Rows: res.Rows})
+	v.Note = fmt.Sprintf("page %d", page)
+	if res.TotalFound {
+		v.Note = fmt.Sprintf("page %d · %d rows total", page, res.Total)
+		v.TotalEst = int64(res.Total)
+	}
+	return v, nil
+}
+
+// explain wraps the current statement in the engine's plan statement
+// (sqltext.ExplainQuery knows every dialect's shape: EXPLAIN QUERY PLAN for
+// SQLite, EXPLAIN for PG/MySQL, SET SHOWPLAN_XML for MSSQL, EXPLAIN PLAN FOR
+// + DBMS_XPLAN for Oracle). Single-statement only: a plan of a script is
+// ambiguous, so the caller passes one statement.
+func (c *dbConn) explain(ctx context.Context, stmt string) (*resultView, error) {
+	plan, err := sqltext.ExplainQuery(c.Profile.Kind, stmt)
+	if err != nil {
+		return nil, err
+	}
+	return c.execOne(ctx, plan.Query)
+}
+
+// explainStructured runs the engine's structured-plan recipe and returns the
+// raw payload plus its format. Unlike explain (a human-readable text grid),
+// this is what the graphical plan parser consumes: JSON for PG/MySQL, a four-
+// column row set for SQLite, XML for SQL Server. Prepare/Cleanup bracket the
+// query on the same connection for engines that need session state.
+func (c *dbConn) explainStructured(ctx context.Context, stmt string) (string, sqltext.ExplainPlanFormat, bool, error) {
+	plan, format, ok, err := sqltext.ExplainPlanStructured(c.Profile.Kind, stmt)
+	if err != nil {
+		return "", "", false, err
+	}
+	if !ok {
+		return "", "", false, nil
+	}
+	if plan.Prepare != "" {
+		if _, err := c.execOne(ctx, plan.Prepare); err != nil {
+			return "", "", false, err
+		}
+		defer func() { _, _ = c.execOne(context.WithoutCancel(ctx), plan.Cleanup) }()
+	}
+	res, err := c.execOne(ctx, plan.Query)
+	if err != nil {
+		return "", "", false, err
+	}
+	if format == sqltext.FormatJSON {
+		// A JSON plan comes back as one row / one column (or a jsonb cell).
+		var b strings.Builder
+		for _, row := range res.Rows {
+			for _, cell := range row {
+				b.WriteString(cell)
+			}
+		}
+		return b.String(), format, true, nil
+	}
+	// Row/XML formats: render the grid to plain text lines. For SQLite the
+	// four columns are id|parent|notused|detail, which the UI turns into a tree.
+	var b strings.Builder
+	for _, row := range res.Rows {
+		b.WriteString(strings.Join(row, "|"))
+		b.WriteByte('\n')
+	}
+	return b.String(), format, true, nil
+}
+
+// viewOf converts a kernel result into the display grid under the row cap.
+func viewOf(res *dbcore.QueryResult) *resultView {
+	v := &resultView{Affected: res.AffectedRows, Trunc: res.Truncated}
+	for _, col := range res.Columns {
+		name := col.Name
+		if name == "" {
+			name = "?"
+		}
+		v.Columns = append(v.Columns, name)
+	}
+	if len(v.Columns) == 0 {
+		v.Note = fmt.Sprintf("OK, %d row(s) affected", res.AffectedRows)
+		return v
+	}
+	for i, row := range res.Rows {
+		if i >= rowCap {
+			v.Trunc = true
+			break
+		}
+		cells := make([]string, len(v.Columns))
+		for j := range v.Columns {
+			if j < len(row) {
+				cells[j], _ = cellText(row[j])
+			}
+		}
+		v.Rows = append(v.Rows, cells)
+	}
+	if v.Trunc {
+		v.Note = fmt.Sprintf("first %d rows shown", rowCap)
+	}
+	return v
+}
+
+// NULLMark is how a NULL cell renders in the grid: distinct from the literal
+// string "NULL", so a copy out of the grid can round-trip the difference.
+const NULLMark = "␀"
+
+// cellText renders one cell for display, marking NULL explicitly. A NULL in
+// the grid is a faint glyph, never the four letters N-U-L-L: an inserted
+// 'NULL' string is data, a missing value is not.
+func cellText(v dbcore.Value) (string, bool) {
+	if v.Kind == dbcore.ValNull {
+		return NULLMark, true
+	}
+	return v.String(), false
+}
+
+// splitStatements cuts a script into statements. Semicolons inside single
+// quotes, double quotes, backticks, bracket identifiers and comments do not
+// split; a statement that is only comments/whitespace is dropped. Ported
+// from the workspace's tested importer splitter (TableProGo import_sql.go).
+func splitStatements(sqlText string) []string {
+	text := strings.ReplaceAll(sqlText, "\r\n", "\n")
+	var out []string
+	var cur strings.Builder
+	inSingle, inDouble, inBacktick, inBracket, inLine, inBlock := false, false, false, false, false, false
+	i := 0
+	for i < len(text) {
+		ch := text[i]
+		switch {
+		case inLine:
+			if ch == '\n' {
+				inLine = false
+				cur.WriteByte(ch)
+			} else {
+				cur.WriteByte(ch)
+			}
+			i++
+		case inBlock:
+			if ch == '*' && i+1 < len(text) && text[i+1] == '/' {
+				inBlock = false
+				cur.WriteString("*/")
+				i += 2
+			} else {
+				cur.WriteByte(ch)
+				i++
+			}
+		case inSingle:
+			if ch == '\'' {
+				if i+1 < len(text) && text[i+1] == '\'' {
+					cur.WriteString("''")
+					i += 2
+					continue
+				}
+				inSingle = false
+			}
+			cur.WriteByte(ch)
+			i++
+		case inDouble:
+			if ch == '"' {
+				if i+1 < len(text) && text[i+1] == '"' {
+					cur.WriteString(`""`)
+					i += 2
+					continue
+				}
+				inDouble = false
+			}
+			cur.WriteByte(ch)
+			i++
+		case inBacktick:
+			if ch == '`' {
+				inBacktick = false
+			}
+			cur.WriteByte(ch)
+			i++
+		case inBracket:
+			if ch == ']' {
+				inBracket = false
+			}
+			cur.WriteByte(ch)
+			i++
+		case ch == '-' && i+1 < len(text) && text[i+1] == '-':
+			inLine = true
+			cur.WriteByte(ch)
+			i++
+		case ch == '/' && i+1 < len(text) && text[i+1] == '*':
+			inBlock = true
+			cur.WriteString("/*")
+			i += 2
+		case ch == '\'':
+			inSingle = true
+			cur.WriteByte(ch)
+			i++
+		case ch == '"':
+			inDouble = true
+			cur.WriteByte(ch)
+			i++
+		case ch == '`':
+			inBacktick = true
+			cur.WriteByte(ch)
+			i++
+		case ch == '[':
+			inBracket = true
+			cur.WriteByte(ch)
+			i++
+		case ch == ';':
+			if stmt := strings.TrimSpace(cur.String()); stmt != "" {
+				out = append(out, stmt)
+			}
+			cur.Reset()
+			i++
+		default:
+			cur.WriteByte(ch)
+			i++
+		}
+	}
+	if stmt := strings.TrimSpace(cur.String()); stmt != "" {
+		out = append(out, stmt)
+	}
+	return out
+}
+
+// writeGuard classifies one statement against the Safe Mode level.
+//
+//	0 off        run everything
+//	1 all writes confirm every write
+//	2 no-where   confirm writes without a WHERE; run the rest
+//	3 refuse     refuse writes without a WHERE outright
+//
+// Ported from the workspace's classifier (safemode.go): literals, quoted
+// identifiers and comments are skipped when hunting for WHERE, so
+// WHERE-ish text inside a string does not fool it.
+type writeGuard struct {
+	Level int
+}
+
+const (
+	guardOff = iota
+	guardConfirmWrites
+	guardConfirmNoWhere
+	guardRefuseNoWhere
+)
+
+// classify returns (isWrite, hasWhere).
+func (g writeGuard) classify(stmt string) (bool, bool) {
+	words := splitSQLWords(stmt)
+	if len(words) == 0 {
+		return false, false
+	}
+	first := words[0]
+	isWrite := first == "INSERT" || first == "UPDATE" || first == "DELETE" ||
+		first == "DROP" || first == "TRUNCATE" || first == "ALTER" ||
+		first == "CREATE" || first == "REPLACE" || first == "MERGE" || first == "GRANT" || first == "REVOKE"
+	if !isWrite {
+		return false, true
+	}
+	for _, w := range words {
+		if w == "WHERE" {
+			return isWrite, true
+		}
+	}
+	return isWrite, false
+}
+
+// check runs one statement through the guard, returning the user-facing
+// question ("" = run freely).
+func (g writeGuard) check(stmt string) string {
+	isWrite, hasWhere := g.classify(stmt)
+	if !isWrite {
+		return ""
+	}
+	switch g.Level {
+	case guardOff:
+		return ""
+	case guardConfirmWrites:
+		return "这是一条写语句，确认执行？"
+	case guardConfirmNoWhere:
+		if hasWhere {
+			return ""
+		}
+		return "这条写语句没有 WHERE，确认执行？"
+	default: // guardRefuseNoWhere
+		if hasWhere {
+			return ""
+		}
+		return "REFUSE"
+	}
+}
+
+// splitSQLWords splits into upper-cased word tokens, skipping string
+// literals, quoted identifiers and comments — the shape the classifier
+// needs to not be fooled by 'WHERE' inside a value.
+func splitSQLWords(stmt string) []string {
+	var words []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			words = append(words, strings.ToUpper(cur.String()))
+			cur.Reset()
+		}
+	}
+	inSingle, inDouble, inBacktick, inBracket, inLine, inBlock := false, false, false, false, false, false
+	i := 0
+	for i < len(stmt) {
+		ch := stmt[i]
+		switch {
+		case inLine:
+			if ch == '\n' {
+				inLine = false
+			}
+			i++
+		case inBlock:
+			if ch == '*' && i+1 < len(stmt) && stmt[i+1] == '/' {
+				inBlock = false
+				i += 2
+				continue
+			}
+			i++
+		case inSingle:
+			if ch == '\'' {
+				if i+1 < len(stmt) && stmt[i+1] == '\'' {
+					i += 2
+					continue
+				}
+				inSingle = false
+			}
+			i++
+		case inDouble:
+			if ch == '"' {
+				if i+1 < len(stmt) && stmt[i+1] == '"' {
+					i += 2
+					continue
+				}
+				inDouble = false
+			}
+			i++
+		case inBacktick:
+			if ch == '`' {
+				inBacktick = false
+			}
+			i++
+		case inBracket:
+			if ch == ']' {
+				inBracket = false
+			}
+			i++
+		case ch == '-' && i+1 < len(stmt) && stmt[i+1] == '-':
+			inLine = true
+			i++
+		case ch == '/' && i+1 < len(stmt) && stmt[i+1] == '*':
+			inBlock = true
+			i += 2
+		case ch == '\'':
+			inSingle = true
+			i++
+		case ch == '"':
+			inDouble = true
+			i++
+		case ch == '`':
+			inBacktick = true
+			i++
+		case ch == '[':
+			inBracket = true
+			i++
+		case isWordByte(ch):
+			cur.WriteByte(ch)
+			i++
+		default:
+			flush()
+			i++
+		}
+	}
+	flush()
+	return words
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// portDefault returns the engine's default port as text ("" for none), for
+// the dialog's placeholder.
+func portDefault(kind string) string {
+	if p := dbcore.DefaultPort(dbcore.DatabaseKind(kind)); p > 0 {
+		return strconv.Itoa(p)
+	}
+	return ""
+}

@@ -1,0 +1,91 @@
+# VivaStudio 构建脚本
+
+VivaStudio 是"核心只内置 SQLite，其他引擎走进程插件"的轻量客户端。发布包必须包含两个可执行文件：
+
+- `vivastudio.exe` —— 主程序（内置 SQLite，Viva GPU 窗口，无 WebView）
+- `vivastudio-sqlplugin.exe` —— 通用 SQL 插件（MySQL / PostgreSQL / SQL Server / Oracle / 达梦）
+
+主程序会在**自己所在目录**自动发现 `vivastudio-sqlplugin.exe`，所以两者必须放在一起。
+
+## 功能一览（DBeaver CE 对齐的 P0 集）
+
+- **SSH 隧道**：连接对话框勾选"SSH 隧道"，支持密码/私钥认证；隧道在主程序进程内，插件只看到本地转发端口。
+- **行级增删**：数据页页脚"＋ 行 / － 行"；INSERT/DELETE 走写保护 guard 路径。
+- **事务控制**：工具栏"自动提交/手动提交"切换（每连接独立）；手动模式第一条语句自动开事务，提交/回滚按钮随时可用；状态栏显示未提交事务。
+- **元数据树**：表分支下懒加载索引/外键/触发器分组，schema 分支下懒加载序列/过程与函数；触发器/过程/视图右键"查看源码"。
+- **CSV 导入**：数据页页脚"导入 CSV"；列名匹配、缺表自动建（全 TEXT）、分块多行 INSERT、整个导入单事务原子完成。
+
+## P1 高频体验项
+
+- **SQL 语法高亮**：编辑器工具栏"高亮"开关打开 GPU 着色的只读 SQL 视图（关键字/字符串/数字/注释/变量分色，带行号、当前行高亮）；编辑仍在原 TextArea 中进行。词法器在 `highlight.go`，渲染走 Viva 的 `components.CodeEditor`（`sqleditor.go`）。
+- **表设计器 MVP**：结构页"设计"按钮 → 编辑列名/类型/默认值、加列/删列、实时 DDL 预览（SQLite 走重建表提示、MySQL 走 MODIFY COLUMN、其余走 ALTER COLUMN）；只预览不执行（`designer.go` / `designer_ui.go`）。
+- **导出扩展**：导出菜单新增 HTML / XML / Excel(XLSX)；"多表导出向导"可勾选多张表、选格式与目录，每张表写一个文件，导出在后台 effect 中完成（`exportfmt.go` / `multiexport.go`）。
+- **图形化执行计划**：工具栏"计划"对第一条语句跑结构化 EXPLAIN（PG/MySQL 为 JSON、SQLite 为四列行集），解析为统一计划树并按缩进树渲染，保留原文可复制（`plan.go` / `plan_ui.go` / `db.go:explainStructured`）。
+- **对象详情多 tab 化**：结构页拆为"属性 / 索引 / 外键 / 触发器 / DDL"子标签，避免长列表互相遮挡（`page.go:structurePane`）。
+
+## P2 完善项
+
+- **ER 图**：新"ER 图"页把目录表渲染成实体框、外键渲染成关系连线（GPU 画布绘制，支持缩放）；表列/外键在对象树展开时加载（`er.go` / `er_ui.go`）。
+- **虚拟外键**：ER 图里"虚拟外键"按钮定义本地逻辑关联（不修改数据库），保存在配置目录 `virtual_fks.json`，与真实外键一同渲染（`virtualfk.go` / `virtualfk_ui.go`）。
+- **库内全文搜索**：新"搜索"页跨表搜索文本，`LOWER(...) LIKE LOWER(?)` 参数化绑定防注入；命中按 表 / 列 / 值 列表展示（`search.go` / `search_ui.go`）。
+- **元数据缓存**：每次连接成功后把目录快照写入配置目录 `catalog_cache.json`（按连接签名校验，变更即失效）；下次连接先用缓存秒开导航树，再后台刷新；"清缓存"按钮强制失效（`metacache.go`）。
+- **项目/脚本管理**：新"脚本"页把 SQL 脚本作为 `scripts/*.sql` 文件管理（保存/另存/删除/列表），可一键送入 SQL 控制台执行（`scriptstore.go` / `scripts_ui.go`）。
+- **结构对比**：新"对比"页把当前连接与任一已缓存连接做表级/列级差异比对（仅左/仅右/类型不同），结果稳定排序（`structdiff.go` / `diff_ui.go`）。
+- **国际化**：工具栏语言按钮在 中文/English 间切换并持久化；标签页、结构子页与常用按钮提供英文文案，未翻译的文案回退原文（`i18n.go`）。
+
+## 复刻计划实施（对齐 DBeaver CE，见 `docs/dbeaver-ce-gap-analysis.md`）
+
+已完成（Phase 0 + 高频项）：
+
+- **工程基础**：git 仓库 + `.gitignore` + GitHub Actions CI（build / vet / test / race / viva vet / 插件构建；三个剪贴板 flake 测试在 CI 中显式跳过）。
+- **多结果集 tab**：脚本执行的每个结果集都保留（`db.go:runScriptViews`），结果区按 tab 切换（`app.go:selectResult` / `page.go`）；单结果集保持原样不出 tab。
+- **表设计器可执行**：DDL 预览下方新增"执行 DDL"，两段式确认（`designer_ui.go`）；语句切分 `designerStatements`（剔除注释、分号切分尊重单引号字面量），经 `designApply` effect 在后台逐条执行，成功后刷新结构与目录，失败即停并报错。
+- **多格式导入**：CSV 之外新增 XLSX / JSON / XML（`importfmt.go`：共享字符串、inlineStr、超 Z 列引用、JSON 对象数组/数组的数组/`{"rows":…}`、XML row/col 与命名列），按扩展名自动分发 `parseImportFile`；导入对话框与工具栏按钮改为"导入数据"。
+
+## 构建（Windows）
+
+```powershell
+cd D:\tools\db\vivastudio
+
+# 1. 主程序（用 viva 构建，strip + 可复现）
+go run github.com/vivaui/viva/cmd/viva@v0.6.5 build --target windows --arch amd64
+
+# 2. 通用 SQL 插件（独立 module；GOWORK=off 避免工作区干扰）
+$env:GOWORK = 'off'
+Push-Location cmd\viva-sqlplugin
+go build -o ..\..\build\vivastudio-sqlplugin.exe .
+Pop-Location
+Remove-Item Env:GOWORK
+
+# 发布目录：build\ 下两个 exe 一起交付
+Get-ChildItem build
+```
+
+> 插件用独立 `go.mod` 是为了把 MySQL/PostgreSQL/MSSQL/Oracle/DM 五个驱动的体积留在插件进程里，主程序保持 ~11 MB 轻量。插件进程按引擎共享、引用计数回收，只在真正连接非 SQLite 引擎时才启动。
+
+## 连接非 SQLite 引擎
+
+插件自动发现后，对话框里选 MySQL/PostgreSQL 等直接填主机端口即可；不需要设置环境变量。
+
+显式指定插件（覆盖自动发现，例如换成自建的更强插件）：
+
+```powershell
+$env:VIVASTUDIO_PLUGIN_MYSQL = 'C:\path\to\plugin.exe[;arg;arg]'
+# 重启 VivaStudio 生效
+```
+
+`VIVASTUDIO_PLUGIN_<TYPE>` 中 `<TYPE>` 大写（`VIVASTUDIO_PLUGIN_POSTGRESQL`）；值支持 `路径;参数;参数`，参数原样传给插件 argv。
+
+## 验证
+
+```powershell
+go test ./...          # 含插件协议真子进程端到端、SQLite live、headless 全流程
+go test -race ./...
+go vet ./...
+go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
+```
+
+> 已知环境性 flake：`dbeaver_test.go` 的 `TestCopyTableName` / `TestCopySelectedRowOnly` /
+> `TestCopyResultAsClipboard` 直接读写操作系统剪贴板，在部分 Windows 会话里会出现
+> 写后读竞态（偶发 ~20% 失败，单跑又通过）。这与本项目的 UI/逻辑代码无关；重跑即可。
+> 新增模块（P1/P2）的单测均独立通过。

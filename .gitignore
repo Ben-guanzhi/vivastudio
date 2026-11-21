@@ -1,0 +1,32 @@
+# Build artifacts
+/build/
+*.exe
+*.test
+
+# Local databases and SQLite sidecars
+*.db
+*.db-wal
+*.db-shm
+
+# Runtime state written next to the executable (portable profile dir)
+/.vivastudio/
+
+# Session/runtime files the app writes into the profile dir
+history.jsonl
+crash.log
+catalog_cache.json
+virtual_fks.json
+connections.json
+settings.json
+/scripts/
+
+# Editor/OS noise
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# Temporary files
+/.i18n_app.py
+/.count_i18n.py
+/tmp/

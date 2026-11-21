@@ -1,0 +1,66 @@
+package main
+
+import (
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// TestTranslationCoverage guards the i18n table: a Chinese string literal that
+// is shown to the user but has no English entry is a coverage gap. This test
+// scans the source files that own the UI chrome and reports unwrapped or
+// untranslated literals. It intentionally focuses on files whose strings are
+// user-visible; pure logic/protocol files are excluded.
+func TestTranslationCoverage(t *testing.T) {
+	files := []string{
+		"layout.go", "page.go", "app.go",
+		"designer_ui.go", "multiexport.go", "virtualfk_ui.go",
+		"er_ui.go", "search_ui.go", "scripts_ui.go", "diff_ui.go",
+		"plan_ui.go", "sqleditor.go",
+	}
+	// Match a Go double-quoted literal, then keep the ones with CJK.
+	literal := regexp.MustCompile(`"([^"\\]*(?:\\.[^"\\]*)*)"`)
+	cjk := regexp.MustCompile(`[\x{4e00}-\x{9fff}]`)
+	// A format string's % verbs are kept by tr, so a translated key is the
+	// literal itself; verify every CJK literal is either a dictionary key or
+	// appears immediately after tr( (already wrapped, key still required).
+	missing := map[string]bool{}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		for _, m := range literal.FindAllStringSubmatch(string(data), -1) {
+			// Unquote so the key matches the runtime string (escapes like
+			// backslashes must not be compared literally).
+			decoded, err := strconv.Unquote(m[0])
+			if err != nil {
+				continue
+			}
+			s := decoded
+			if !cjk.MatchString(s) {
+				continue
+			}
+			// Skip comments and SQL/protocol-ish strings by checking the
+			// dictionary is the authority: every CJK literal expected to be
+			// visible must have an entry (source language entry is implicit).
+			if _, ok := translations[s]; !ok {
+				missing[s] = true
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	// Report a bounded sample so a regression is actionable.
+	var sample []string
+	for s := range missing {
+		if len(sample) < 25 {
+			sample = append(sample, s)
+		}
+	}
+	t.Errorf("%d CJK literals lack a translation entry; sample: %s",
+		len(missing), strings.Join(sample, " | "))
+}

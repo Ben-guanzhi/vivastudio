@@ -1,0 +1,316 @@
+package main
+
+// engines.go — engine availability. SQLite is the one built-in driver; every
+// other engine rides the kernel's process-plugin protocol, declared through
+// the environment:
+//
+//	VIVASTUDIO_PLUGIN_<TYPE>=/path/to/plugin[;arg;arg]
+//
+// The type is upper-cased in the name (VIVASTUDIO_PLUGIN_POSTGRESQL), lower
+// case inside ("postgresql"). The plugin speaks dbcore/plugindriver's
+// connection-oriented protocol: one process serves all connections of one
+// engine, and the banner's Kind must agree with the registered type. The
+// dialog advertises exactly the engines this file lists, so an engine without
+// a plugin is a clear error at connect time, not a mystery.
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Ben-guanzhi/dbcore"
+	"github.com/Ben-guanzhi/dbcore/plugindriver"
+)
+
+// builtInKind is the one engine linked into the binary.
+const builtInKind = "sqlite"
+
+// bundledPluginName is the generic SQL plugin shipped beside the host. The
+// host auto-registers it for every external engine, passing the engine as argv
+// so one binary serves them all. This is why selecting MySQL/PostgreSQL in the
+// dialog just works without hand-setting an environment variable; an explicit
+// VIVASTUDIO_PLUGIN_<TYPE> still wins (a user can supply a richer plugin).
+const bundledPluginName = "vivastudio-sqlplugin.exe"
+
+// externalEngines are the engines a plugin can provide, in dialog order. The
+// label is what the dialog shows; the value is the env suffix (lower case).
+var externalEngines = []struct {
+	Env   string
+	Label string
+}{
+	{"postgresql", "PostgreSQL"},
+	{"mysql", "MySQL"},
+	{"mssql", "SQL Server"},
+	{"oracle", "Oracle"},
+	{"dm", "达梦 DM8"},
+}
+
+// dbcoreKind maps the host's engine spelling onto the kernel's enum. It is
+// the same mapping the bundled plugin uses; keeping it here (and in the
+// plugin) makes the two independently testable across the process boundary.
+func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
+	switch strings.ToLower(engine) {
+	case "postgresql", "postgres":
+		return dbcore.KindPostgres, true
+	case "mysql":
+		return dbcore.KindMySQL, true
+	case "mssql":
+		return dbcore.KindMSSQL, true
+	case "oracle":
+		return dbcore.KindOracle, true
+	case "dm":
+		return dbcore.KindDM, true
+	case "sqlite":
+		return dbcore.KindSQLite, true
+	}
+	return "", false
+}
+
+// engineEnvKey is the environment variable name for one engine.
+func engineEnvKey(kind string) string {
+	return "VIVASTUDIO_PLUGIN_" + strings.ToUpper(kind)
+}
+
+// pluginSpec describes how to launch one engine's plugin process.
+type pluginSpec struct {
+	Path string
+	Kind string
+	Args []string
+}
+
+// pluginRegistry maps an engine kind onto its declared plugin. Read from the
+// environment once at startup; every connection of one engine shares one
+// process, reference-counted by pluginHosts.
+type pluginRegistry struct {
+	mu    sync.RWMutex
+	specs map[string]pluginSpec
+}
+
+var plugins = &pluginRegistry{specs: map[string]pluginSpec{}}
+
+// loadPlugins reads VIVASTUDIO_PLUGIN_* declarations. A missing binary or a
+// duplicate declaration is collected and reported in the dialog rather than
+// silently dropped: the user must be able to tell "no plugin declared" from
+// "the declared one is broken".
+func (r *pluginRegistry) load() []string {
+	var errs []string
+	declared := map[string]string{}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, kv := range os.Environ() {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || !strings.HasPrefix(name, "VIVASTUDIO_PLUGIN_") || value == "" {
+			continue
+		}
+		typ := strings.ToLower(strings.TrimPrefix(name, "VIVASTUDIO_PLUGIN_"))
+		// "path[;arg;arg]": arguments after the first semicolon reach the
+		// executable, so one binary can serve several engines by its argv.
+		parts := strings.Split(value, ";")
+		path := strings.TrimSpace(parts[0])
+		var args []string
+		for _, a := range parts[1:] {
+			if a = strings.TrimSpace(a); a != "" {
+				args = append(args, a)
+			}
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		if _, err := os.Stat(path); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", typ, err))
+			continue
+		}
+		if first, dup := declared[typ]; dup {
+			errs = append(errs, fmt.Sprintf("%s 声明了两次：%q 与 %q", typ, first, path))
+			continue
+		}
+		declared[typ] = path
+		r.specs[typ] = pluginSpec{Path: path, Kind: typ, Args: args}
+	}
+
+	// Auto-register the bundled generic SQL plugin for any external engine
+	// with no explicit declaration. It lives beside the host executable (the
+	// build puts it in build/), or on PATH in development. One binary, engine
+	// selected by argv — so the dialog's non-SQLite engines actually connect.
+	if path := bundledPluginPath(); path != "" {
+		for _, e := range externalEngines {
+			if _, ok := r.specs[e.Env]; ok {
+				continue // an explicit declaration wins
+			}
+			r.specs[e.Env] = pluginSpec{Path: path, Kind: e.Env, Args: []string{e.Env}}
+		}
+	}
+	return errs
+}
+
+// bundledPluginPath finds the generic SQL plugin next to the host executable,
+// then on PATH. An absent plugin is not an error here: the dialog still works
+// for SQLite, and pluginFor() tells the dialog which engines are unavailable.
+func bundledPluginPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	// Check beside the executable, then the build/ subdirectory (the viva
+	// release layout puts both there), then the working directory (dev runs).
+	dirs := []string{filepath.Dir(exe)}
+	if b := filepath.Join(filepath.Dir(exe), "build"); b != filepath.Dir(exe) {
+		dirs = append(dirs, b)
+	}
+	dirs = append(dirs, "build", ".")
+	for _, dir := range dirs {
+		candidate := filepath.Join(dir, bundledPluginName)
+		if abs, err := filepath.Abs(candidate); err == nil {
+			if info, err := os.Stat(abs); err == nil && !info.IsDir() {
+				return abs
+			}
+		}
+	}
+	return ""
+}
+
+// pluginFor reports the plugin registered for an engine kind.
+func pluginFor(kind string) (pluginSpec, bool) {
+	plugins.mu.RLock()
+	defer plugins.mu.RUnlock()
+	spec, ok := plugins.specs[kind]
+	return spec, ok
+}
+
+// pluginHosts shares one plugin process across every connection of one
+// (path, kind, args) key. Reference-counted: the last connection of an engine
+// closes the child, so a demo SQLite tab does not keep a Postgres plugin warm.
+type pluginHostRegistry struct {
+	mu    sync.Mutex
+	hosts map[string]*pluginHost
+}
+
+type pluginHost struct {
+	driver *plugindriver.ConnDriver
+	refs   int
+}
+
+var pluginHosts = &pluginHostRegistry{hosts: map[string]*pluginHost{}}
+
+func hostKey(path string, args []string) string {
+	return path + "\x00" + strings.Join(args, "\x00")
+}
+
+// acquireHost returns the shared process for one plugin, launching it on
+// first use. The deadline bounds the banner wait so a wedged plugin cannot
+// freeze the page that triggered it.
+func (r *pluginHostRegistry) acquireHost(ctx context.Context, path string, args []string) (*plugindriver.ConnDriver, error) {
+	key := hostKey(path, args)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry, ok := r.hosts[key]; ok {
+		entry.refs++
+		return entry.driver, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	launchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	proc, err := plugindriver.StartWithOpts(launchCtx, path, args, plugindriver.StartOpts{
+		Stderr:     pluginLog{},
+		HideWindow: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	driver := plugindriver.NewConnDriver(proc)
+	r.hosts[key] = &pluginHost{driver: driver, refs: 1}
+	return driver, nil
+}
+
+// releaseHost drops one reference; at zero the child goes.
+func (r *pluginHostRegistry) releaseHost(path string, args []string) {
+	key := hostKey(path, args)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry, ok := r.hosts[key]
+	if !ok {
+		return
+	}
+	entry.refs--
+	if entry.refs <= 0 {
+		_ = entry.driver.Close()
+		delete(r.hosts, key)
+	}
+}
+
+// pluginLog carries a plugin's stderr into the diagnostics the dialog can
+// show; a plugin that fails to connect must be able to say why.
+type pluginLog struct{}
+
+func (pluginLog) Write(p []byte) (int, error) {
+	pluginStderrMu.Lock()
+	pluginStderr = append(pluginStderr, string(p))
+	if len(pluginStderr) > 64 {
+		pluginStderr = pluginStderr[len(pluginStderr)-64:]
+	}
+	pluginStderrMu.Unlock()
+	return len(p), nil
+}
+
+var (
+	pluginStderrMu sync.Mutex
+	pluginStderr   []string
+)
+
+// engineChoices is what the dialog's engine selector offers: the built-in one
+// first, then every engine a plugin could provide. Engines whose plugin is
+// declared show "(插件)" so the user can tell which engines will actually
+// connect.
+func engineChoices() []string {
+	out := []string{builtInKind}
+	for _, e := range externalEngines {
+		out = append(out, e.Env)
+	}
+	return out
+}
+
+func engineLabel(kind string) string {
+	switch kind {
+	case builtInKind:
+		return "SQLite"
+	case "postgresql":
+		return "PostgreSQL"
+	case "mysql":
+		return "MySQL"
+	case "mssql":
+		return "SQL Server"
+	case "oracle":
+		return "Oracle"
+	case "dm":
+		return "达梦 DM8"
+	}
+	return kind
+}
+
+// plugindriverConnectParams translates a profile plus password into the
+// plugin protocol's connection params. The kernel's ConnSpec semantics carry
+// over: SSLMode and extras ride Options so the plugin decides what they mean.
+func plugindriverConnectParams(p connProfile, password string) plugindriver.ConnectParams {
+	opts := map[string]string{}
+	if p.SSLMode != "" {
+		opts["sslmode"] = p.SSLMode
+	}
+	for k, v := range p.paramsMap() {
+		opts[k] = v
+	}
+	return plugindriver.ConnectParams{
+		Name:     p.Name,
+		Host:     p.Host,
+		Port:     fmt.Sprintf("%d", p.Port),
+		User:     p.User,
+		Password: password,
+		Database: p.Database,
+		Options:  opts,
+	}
+}

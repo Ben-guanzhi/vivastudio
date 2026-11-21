@@ -1,0 +1,499 @@
+// Command viva-sqlplugin is the generic SQL engine plugin for VivaStudio.
+//
+// The host keeps SQLite in-process (its one built-in engine) and delegates
+// every other engine to this child process over dbcore's connection-oriented
+// plugin protocol. One binary serves all engines; the engine is its first
+// argument, so the host registers the same executable under several types:
+//
+//	vivastudio-sqlplugin.exe mysql
+//	vivastudio-sqlplugin.exe postgresql
+//	...
+//
+// The banner's Kind must agree with the argument, which is why the provider
+// is resolved before the banner is printed. Each request is served in its own
+// goroutine (a long query must not block a later cancel), with a write mutex
+// so interleaved replies cannot tear a JSON line.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Ben-guanzhi/dbcore"
+	"github.com/Ben-guanzhi/dbcore/plugindriver"
+
+	_ "github.com/Ben-guanzhi/dbcore/dm"
+	_ "github.com/Ben-guanzhi/dbcore/mssql"
+	_ "github.com/Ben-guanzhi/dbcore/mysql"
+	_ "github.com/Ben-guanzhi/dbcore/oracle"
+	_ "github.com/Ben-guanzhi/dbcore/postgres"
+
+	// go-ora is the wire driver dbcore/oracle's DSNs are written for; the
+	// kernel package does not register it (its factory only renders the DSN),
+	// so the plugin must — otherwise sql.Open answers "unknown driver".
+	_ "github.com/sijms/go-ora/v2"
+)
+
+func main() {
+	engine := "mysql"
+	if len(os.Args) > 1 {
+		engine = strings.ToLower(os.Args[1])
+	}
+	kind, ok := dbcoreKind(engine)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/postgresql/mssql/oracle/dm)\n", engine)
+		os.Exit(2)
+	}
+
+	out := bufio.NewWriter(os.Stdout)
+	banner, _ := json.Marshal(plugindriver.Banner{
+		Proto:   plugindriver.ProtocolName,
+		Version: plugindriver.ProtocolVersion,
+		Kind:    engine, // the host registered this exact spelling
+		Name:    "Viva SQL Plugin (" + engine + ")",
+	})
+	fmt.Fprintln(out, string(banner))
+	_ = out.Flush()
+
+	srv := &server{kind: kind, engine: engine, conns: map[string]*dbcore.Driver{}}
+	in := bufio.NewReader(os.Stdin)
+	var wmu sync.Mutex
+	for {
+		line, err := in.ReadBytes('\n')
+		if len(line) > 0 {
+			var req plugindriver.Request
+			if json.Unmarshal(line, &req) == nil {
+				go func(req plugindriver.Request) { srv.handle(out, &wmu, req) }(req)
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// dbcoreKind maps the host's engine spelling onto the kernel's enum.
+// "postgresql" (the host's env suffix) is the notable alias for "postgres".
+func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
+	switch engine {
+	case "postgresql", "postgres":
+		return dbcore.KindPostgres, true
+	case "mysql":
+		return dbcore.KindMySQL, true
+	case "mssql":
+		return dbcore.KindMSSQL, true
+	case "oracle":
+		return dbcore.KindOracle, true
+	case "dm":
+		return dbcore.KindDM, true
+	}
+	return "", false
+}
+
+type server struct {
+	mu     sync.Mutex
+	kind   dbcore.DatabaseKind
+	engine string
+	conns  map[string]*dbcore.Driver
+}
+
+func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
+	send := func(result any, errText, code string) {
+		payload, _ := json.Marshal(result)
+		resp := plugindriver.Response{ID: req.ID, Result: payload, Error: errText, Code: code}
+		frame, _ := json.Marshal(resp)
+		wmu.Lock()
+		fmt.Fprintln(out, string(frame))
+		_ = out.Flush()
+		wmu.Unlock()
+	}
+	fail := func(err error) {
+		code := "ERR_PLUGIN"
+		var de *dbcore.Error
+		if errors.As(err, &de) {
+			code = de.Code
+		}
+		send(nil, err.Error(), code)
+	}
+	ctx := context.Background()
+
+	switch req.Method {
+	case plugindriver.MethodPing:
+		send("pong", "", "")
+
+	case plugindriver.MethodOpen:
+		var p plugindriver.ConnectParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			send(nil, "bad open params: "+err.Error(), "ERR_INVALID_ARG")
+			return
+		}
+		spec, err := s.connSpec(p)
+		if err != nil {
+			fail(err)
+			return
+		}
+		drv, err := dbcore.Open(ctx, spec, dbcore.DefaultPoolConfig())
+		if err != nil {
+			fail(err)
+			return
+		}
+		if err := drv.Ping(ctx); err != nil {
+			_ = drv.Close()
+			fail(err)
+			return
+		}
+		id := fmt.Sprintf("c%d", time.Now().UnixNano())
+		s.mu.Lock()
+		s.conns[id] = &drv
+		s.mu.Unlock()
+		send(plugindriver.OpenResult{ConnID: id, Server: "Viva SQL Plugin (" + s.engine + ")"}, "", "")
+
+	case plugindriver.MethodClose:
+		s.mu.Lock()
+		for _, d := range s.conns {
+			_ = (*d).Close()
+		}
+		s.conns = map[string]*dbcore.Driver{}
+		s.mu.Unlock()
+		send(nil, "", "")
+		os.Exit(0)
+
+	case plugindriver.MethodCloseConn:
+		var p plugindriver.ConnRef
+		_ = json.Unmarshal(req.Params, &p)
+		s.closeConn(p.ConnID)
+		send(nil, "", "")
+
+	case plugindriver.MethodConnCancel:
+		// This plugin has no per-statement cancel token: database/sql calls
+		// honor the request context, which the host cancels on its side. An
+		// ack keeps the host from waiting on an unknown method.
+		send(nil, "", "")
+
+	case plugindriver.MethodListConnTables:
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		sqlD, isSQL := (*drv).AsSQL()
+		if !isSQL {
+			send(nil, "engine has no SQL catalog", dbcore.ErrCodeNotSupported)
+			return
+		}
+		// The tables of the connection's default scope: the database MySQL
+		// connected to, the schema PG's current_schema resolves, the MSSQL
+		// default. The kernel resolves an empty schema name to that scope,
+		// and its bare names are exactly what the browse and query paths can
+		// address — a cross-schema flattening would return names the
+		// protocol has no way to qualify.
+		tables, err := sqlD.ListTables(ctx, "")
+		if err != nil {
+			fail(err)
+			return
+		}
+		var objs []plugindriver.ConnObject
+		for _, t := range tables {
+			objs = append(objs, plugindriver.ConnObject{
+				Name: t.Name, Kind: t.Type, Rows: t.Rows, ApproxRows: t.ApproxRows,
+			})
+		}
+		send(objs, "", "")
+
+	case plugindriver.MethodListConnColumns:
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		sqlD, isSQL := (*drv).AsSQL()
+		if !isSQL {
+			send(nil, "engine has no SQL catalog", dbcore.ErrCodeNotSupported)
+			return
+		}
+		var ref plugindriver.ConnTableRef
+		_ = json.Unmarshal(req.Params, &ref)
+		cols, err := sqlD.ListColumns(ctx, "", ref.Table)
+		if err != nil {
+			fail(err)
+			return
+		}
+		out := make([]plugindriver.ConnColumn, 0, len(cols))
+		for _, c := range cols {
+			key := ""
+			if c.IsPrimaryKey {
+				key = "PK"
+			}
+			out = append(out, plugindriver.ConnColumn{
+				Name: c.Name, Type: c.Type, Nullable: c.Nullable, Key: key,
+			})
+		}
+		send(out, "", "")
+
+	case plugindriver.MethodConnQuery:
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		sqlD, isSQL := (*drv).AsSQL()
+		if !isSQL {
+			send(nil, "engine has no SQL", dbcore.ErrCodeNotSupported)
+			return
+		}
+		var p plugindriver.ConnQueryParams
+		_ = json.Unmarshal(req.Params, &p)
+		res, err := sqlD.Execute(ctx, p.SQL)
+		if err != nil {
+			fail(err)
+			return
+		}
+		send(toConnResult(res), "", "")
+
+	case plugindriver.MethodConnBrowse:
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		sqlD, isSQL := (*drv).AsSQL()
+		if !isSQL {
+			send(nil, "engine has no SQL", dbcore.ErrCodeNotSupported)
+			return
+		}
+		var p plugindriver.ConnBrowseParams
+		_ = json.Unmarshal(req.Params, &p)
+		limit := p.Limit
+		if limit <= 0 {
+			limit = 200
+		}
+		r := &dbcore.TableRowsRequest{Page: 1, PageSize: limit}
+		for _, sk := range p.Sort {
+			r.Sort = append(r.Sort, dbcore.SortKey{Column: sk.Column, Desc: sk.Desc})
+		}
+		for _, f := range p.Filter {
+			v, err := plugindriver.DecodeValue(f.Value)
+			if err != nil {
+				fail(err)
+				return
+			}
+			r.Filter = append(r.Filter, dbcore.FilterExpr{Column: f.Column, Op: dbcore.FilterOp(f.Op), Value: v})
+		}
+		for _, a := range p.After {
+			v, err := plugindriver.DecodeValue(a)
+			if err != nil {
+				fail(err)
+				return
+			}
+			r.After = append(r.After, v)
+		}
+		// The kernel suppresses OFFSET when a keyset cursor is applicable, so
+		// Page=2 with a single After+Sort is exactly the continuation request.
+		if len(r.After) > 0 && len(r.Sort) == 1 {
+			r.Page = 2
+		}
+		res, err := sqlD.BrowseRows(ctx, "", p.Table, r)
+		if err != nil {
+			fail(err)
+			return
+		}
+		send(toConnResult(&dbcore.QueryResult{Columns: res.Columns, Rows: res.Rows}), "", "")
+
+	// The extra-metadata family (triggers, routines, sequences, DDL of
+	// views/routines/triggers): the host's tree shows them as lazy groups,
+	// and an engine without the concept answers ErrNotSupported so the host
+	// hides the section instead of surfacing an error. One wire shape —
+	// {connID, schema, name} — for the whole family.
+	case "viva.triggers", "viva.triggerdef", "viva.routines",
+		"viva.routinedef", "viva.sequences", "viva.viewdef":
+		var p struct {
+			ConnID string `json:"connID"`
+			Schema string `json:"schema"`
+			Name   string `json:"name"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		switch req.Method {
+		case "viva.triggers":
+			if tl, has := dbcore.AsTriggerLister(*drv); has {
+				trs, err := tl.Triggers(ctx, p.Schema, p.Name)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(trs, "", "")
+				return
+			}
+		case "viva.triggerdef":
+			if tl, has := dbcore.AsTriggerLister(*drv); has {
+				def, err := tl.TriggerDefinition(ctx, p.Schema, p.Name)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(def, "", "")
+				return
+			}
+		case "viva.routines":
+			if em, has := dbcore.AsExtraMetadata(*drv); has {
+				rs, err := em.Routines(ctx, p.Schema)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(rs, "", "")
+				return
+			}
+		case "viva.routinedef":
+			if em, has := dbcore.AsExtraMetadata(*drv); has {
+				def, err := em.RoutineDefinition(ctx, p.Schema, p.Name)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(def, "", "")
+				return
+			}
+		case "viva.sequences":
+			if em, has := dbcore.AsExtraMetadata(*drv); has {
+				seqs, err := em.Sequences(ctx, p.Schema)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(seqs, "", "")
+				return
+			}
+		case "viva.viewdef":
+			if em, has := dbcore.AsExtraMetadata(*drv); has {
+				def, err := em.ViewDefinition(ctx, p.Schema, p.Name)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(def, "", "")
+				return
+			}
+		}
+		fail(dbcore.ErrNotSupported)
+
+	default:
+		send(nil, "unknown method "+req.Method, dbcore.ErrCodeNotSupported)
+	}
+}
+
+// tableGroup is one schema's table list, tagged with the schema it came
+// from (drivers often leave TableInfo.Schema empty).
+type tableGroup struct {
+	schema string
+	tables []dbcore.TableInfo
+}
+
+// catalogObjectsTagged flattens per-schema table lists into one deduplicated
+// set of bare names, keeping the first occurrence of each.
+func catalogObjectsTagged(groups []tableGroup, multiSchema bool) []plugindriver.ConnObject {
+	seen := map[string]bool{}
+	var out []plugindriver.ConnObject
+	for _, g := range groups {
+		for _, t := range g.tables {
+			// Bare names: the browse and query paths address the table by
+			// the connection's own scope, where the bare name is what SQL
+			// accepts. A qualified display name would be a name nothing can
+			// be queried by.
+			if seen[t.Name] {
+				continue
+			}
+			seen[t.Name] = true
+			out = append(out, plugindriver.ConnObject{
+				Name: t.Name, Kind: t.Type, Rows: t.Rows, ApproxRows: t.ApproxRows,
+			})
+		}
+	}
+	return out
+}
+
+func (s *server) driverOf(req plugindriver.Request, send func(any, string, string)) (*dbcore.Driver, bool) {
+	var p plugindriver.ConnRef
+	_ = json.Unmarshal(req.Params, &p)
+	s.mu.Lock()
+	d, ok := s.conns[p.ConnID]
+	s.mu.Unlock()
+	if !ok {
+		send(nil, "unknown connection "+p.ConnID, "ERR_INVALID_ARG")
+		return nil, false
+	}
+	return d, true
+}
+
+func (s *server) closeConn(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d, ok := s.conns[id]; ok {
+		_ = (*d).Close()
+		delete(s.conns, id)
+	}
+}
+
+// connSpec translates the host's connection params into the kernel's spec.
+// SSLMode rides separately; the rest go into Params (already escaped by the
+// caller, per the ConnSpec contract).
+func (s *server) connSpec(p plugindriver.ConnectParams) (dbcore.ConnSpec, error) {
+	port := 0
+	if strings.TrimSpace(p.Port) != "" {
+		v, err := strconv.Atoi(p.Port)
+		if err != nil {
+			return dbcore.ConnSpec{}, fmt.Errorf("bad port %q: %w", p.Port, err)
+		}
+		port = v
+	}
+	params := map[string]string{}
+	for k, v := range p.Options {
+		if k == "sslmode" {
+			continue
+		}
+		params[k] = v
+	}
+	return dbcore.ConnSpec{
+		Name:           p.Name,
+		Kind:           s.kind,
+		Host:           p.Host,
+		Port:           port,
+		User:           p.User,
+		Password:       p.Password,
+		Database:       p.Database,
+		SSLMode:        p.Options["sslmode"],
+		Params:         params,
+		ConnectTimeout: 10 * time.Second,
+	}, nil
+}
+
+// toConnResult renders a kernel result in the wire shape. Tagged cells keep
+// big integers and exact decimals intact across JSON — the same fidelity the
+// built-in SQLite path has, so a plugin connection is not a second-class grid.
+func toConnResult(res *dbcore.QueryResult) *plugindriver.ConnQueryResult {
+	out := &plugindriver.ConnQueryResult{RowsAffected: res.AffectedRows}
+	for _, c := range res.Columns {
+		key := ""
+		if c.IsPrimaryKey {
+			key = "PK"
+		}
+		out.Columns = append(out.Columns, plugindriver.ConnColumn{
+			Name: c.Name, Type: c.Type, Nullable: c.Nullable, Key: key,
+		})
+	}
+	for _, row := range res.Rows {
+		cells := make([]any, len(row))
+		for i, v := range row {
+			cells[i] = plugindriver.EncodeValue(v)
+		}
+		out.Rows = append(out.Rows, cells)
+	}
+	return out
+}

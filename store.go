@@ -1,0 +1,409 @@
+// Package main: VivaStudio — a native Go database client built on the Viva
+// framework (GPU-drawn, no web view) and the dbcore kernel. Connection
+// profiles, app settings, their persistence and the translation into
+// dbcore.ConnSpec live here.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Ben-guanzhi/dbcore"
+	"github.com/vivaui/viva/app"
+)
+
+// secretService names the OS keyring entry namespace (Windows Credential
+// Manager, macOS Keychain, Linux Secret Service). Passwords never touch the
+// profile file on disk.
+const secretService = "vivastudio"
+
+// connProfile is one saved connection. Kind is an engine name: "sqlite"
+// (built-in) or one the plugin registry provides ("postgresql", "mysql",
+// "mssql", "oracle", "dm").
+//
+// Params is kept as sorted "key=value" pairs (a text form, not a map) so the
+// profile stays comparable — an EffectState key contains a profile, and Go
+// keys must be comparable. jsonPair unmarshals the JSON object form.
+type connProfile struct {
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Host     string `json:"host,omitempty"`
+	Port     int    `json:"port,omitempty"`
+	User     string `json:"user,omitempty"`
+	Database string `json:"database,omitempty"`
+	File     string `json:"file,omitempty"` // SQLite path; "" = in-memory
+	SSLMode  string `json:"sslmode,omitempty"`
+	Params   string `json:"params,omitempty"` // sorted "k=v" pairs, comma-separated
+	// Color tags the connection: DBeaver's connection color, a narrow band
+	// beside the navigator row and the editor so "which console am I typing
+	// into" reads before any text does. Empty = no band. One of
+	// connectionColors (index into the palette).
+	Color string `json:"color,omitempty"`
+	// Folder groups connections in the navigator (DBeaver's connection
+	// folders): profiles with the same non-empty folder render under one
+	// collapsible branch; "" keeps them at the top level.
+	Folder string `json:"folder,omitempty"`
+
+	// SSH tunnel (DBeaver's SSH section): when Enabled, the connection dials
+	// the database THROUGH the bastion — the host opens a local forward and
+	// the plugin (or driver) points at it. SSHPassword is not here: it rides
+	// the OS secret store under "<name>:ssh", like the DB password.
+	SSHEnabled bool   `json:"sshEnabled,omitempty"`
+	SSHHost    string `json:"sshHost,omitempty"`
+	SSHPort    int    `json:"sshPort,omitempty"` // 0 = 22
+	SSHUser    string `json:"sshUser,omitempty"`
+	// SSHAuth is "password" or "key"; "key" reads SSHKeyPath (OpenSSH PEM).
+	SSHAuth    string `json:"sshAuth,omitempty"`
+	SSHKeyPath string `json:"sshKeyPath,omitempty"`
+}
+
+// settings is the app-level state that survives a restart: the write guard
+// level, the last window frame and whether to pre-connect. Passwords never
+// land here.
+type settings struct {
+	GuardLevel int `json:"guardLevel"` // 0 off .. 3 refuse-no-where
+	// LastConnect is the profile name the next launch pre-connects. Empty
+	// means "start disconnected"; remembering is opt-in (a non-empty value).
+	LastConnect string `json:"lastConnect,omitempty"`
+	// DarkTheme is the appearance toggle: false = light (the default), true =
+	// dark. Applied before the window paints on launch, flipped by the
+	// toolbar's theme button.
+	DarkTheme bool      `json:"darkTheme,omitempty"`
+	Frame     frameRect `json:"frame,omitempty"`
+	Maximized bool      `json:"maximized,omitempty"`
+
+	// EditorSession is the SQL editor's last session: the console texts, the
+	// active tab and how many consoles were open. Saved on window close and
+	// restored before the first paint (DBeaver keeps the editor across runs).
+	EditorSession editorSession `json:"editorSession,omitempty"`
+
+	// PageSize is the data tab's rows per page (DBeaver's "rows per page").
+	// Zero uses the default (200). Changing it reloads page 1.
+	PageSize int `json:"pageSize,omitempty"`
+
+	// Language is the UI language code ("zh" default, "en" available).
+	// Empty means the default. Strings without a translation fall back to
+	// the source (Chinese) text, so adding a language never blanks the UI.
+	Language string `json:"language,omitempty"`
+}
+
+// editorSession is the serializable shape of the multi-console editor.
+type editorSession struct {
+	Texts  []string `json:"texts,omitempty"`
+	Active int      `json:"active,omitempty"`
+}
+
+// frameRect is a gfx.Rect in a JSON-friendly shape (the store cannot import
+// the UI package; four floats carry everything the config needs).
+type frameRect struct {
+	X, Y, W, H float32
+}
+
+// engineNames are the engines this client registers drivers for, in dialog
+// order. Adding one is: list it here, import its driver package in main.go.
+var engineNames = []string{"sqlite", "postgres", "mysql", "mssql"}
+
+// engineLabel moves to engines.go (it names plugin engines too).
+
+// specFor translates a profile (plus the password read on the window thread)
+// into the kernel's connection spec. Pool bounds come from the kernel's
+// bounded default: an empty PoolConfig means database/sql reads MaxOpen=0 as
+// *no limit*, and a UI that opens connections per action would exhaust the
+// server's connection allowance. (The built-in SQLite path is the only user.)
+func specFor(p connProfile, password string) dbcore.ConnSpec {
+	spec := dbcore.ConnSpec{
+		Name:     p.Name,
+		Kind:     dbcore.DatabaseKind(p.Kind),
+		Host:     p.Host,
+		Port:     p.Port,
+		User:     p.User,
+		Password: password,
+		Database: p.Database,
+		SSLMode:  p.SSLMode,
+		Params:   p.paramsMap(),
+	}
+	if spec.Kind == dbcore.KindSQLite {
+		spec.File = p.File
+	}
+	return spec
+}
+
+// profileDir is where connections.json lives, per user. Tests override it.
+var profileDirOverride string
+
+// profileDirOnce caches the chosen directory: the first call probes the user
+// config dir for writability and falls back beside the executable when the
+// process token cannot write there (a locked-down AppData, a sandbox, a
+// read-only roaming profile). This is the pattern dbstudio uses — a store
+// that silently cannot save is worse than one stored in a second location.
+var (
+	profileDirOnce sync.Once
+	profileDirVal  string
+	profileDirErr  error
+)
+
+func profileDir() (string, error) {
+	if profileDirOverride != "" {
+		return profileDirOverride, nil
+	}
+	profileDirOnce.Do(func() {
+		base, err := os.UserConfigDir()
+		if err == nil && base != "" {
+			candidate := filepath.Join(base, "vivastudio")
+			if dirWritable(candidate) {
+				profileDirVal = candidate
+				return
+			}
+		}
+		// Fallback beside the executable: a portable app keeps its state
+		// where it lives, which is writable in the cases AppData is not.
+		if exe, err := os.Executable(); err == nil {
+			candidate := filepath.Join(filepath.Dir(exe), ".vivastudio")
+			if dirWritable(candidate) {
+				profileDirVal = candidate
+				return
+			}
+		}
+		profileDirErr = errors.New("找不到可写的配置目录")
+	})
+	return profileDirVal, profileDirErr
+}
+
+// dirWritable probes a directory by creating and removing a temp file. It
+// creates the directory when absent so a fresh install is handled too.
+func dirWritable(dir string) bool {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false
+	}
+	probe := filepath.Join(dir, ".write-probe-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+	if err := os.WriteFile(probe, nil, 0o600); err != nil {
+		return false
+	}
+	_ = os.Remove(probe)
+	return true
+}
+
+func profilesPath() (string, error) {
+	dir, err := profileDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "connections.json"), nil
+}
+
+// profilesLoadFailed records a corrupt config at load. Following dbstudio's
+// rule, a broken file must never be silently overwritten: the next save would
+// replace every connection with the one just added. The file is archived as
+// .corrupt and the save reports the problem until the user fixes it.
+var profilesLoadFailed bool
+
+// loadProfiles reads the saved profiles. Missing file = no profiles; a broken
+// file must not take the app down, nor be overwritten on the next save.
+// A UTF-8 BOM (several Windows editors write one) is tolerated.
+func loadProfiles() []connProfile {
+	path, err := profilesPath()
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	data = []byte(strings.TrimPrefix(string(data), "\ufeff"))
+	var out []connProfile
+	if err := json.Unmarshal(data, &out); err != nil {
+		profilesLoadFailed = true
+		log.Printf("[store] connections.json 解析失败，保存将暂缓：%v", err)
+		return nil
+	}
+	return out
+}
+
+// paramsMap parses the profile's Params text into the map the kernel spec
+// takes. "k=v, k2=v2" → {"k":"v","k2":"v2"}.
+func (p connProfile) paramsMap() map[string]string {
+	if p.Params == "" {
+		return nil
+	}
+	out := map[string]string{}
+	for _, pair := range strings.Split(p.Params, ",") {
+		kv := strings.SplitN(strings.TrimSpace(pair), "=", 2)
+		if len(kv) == 2 {
+			out[kv[0]] = kv[1]
+		}
+	}
+	return out
+}
+
+// saveProfiles writes the profiles atomically (tmp + rename) and mirrors each
+// password into the OS secret store. Secret failures are non-fatal: the
+// password then lives for the session only. sshPasswords mirrors the SSH
+// bastion credentials under "<name>:ssh".
+func saveProfiles(profiles []connProfile, passwords map[string]string, sshPasswords map[string]string) []string {
+	var warned []string
+	// Following dbstudio: a config that failed to parse must never be
+	// silently replaced by a fresh list (that would erase every connection).
+	// Archive it once and block the save until the user acts.
+	if profilesLoadFailed {
+		if path, err := profilesPath(); err == nil {
+			if raw, err := os.ReadFile(path); err == nil {
+				_ = os.WriteFile(path+".corrupt", raw, 0o600)
+			}
+		}
+		profilesLoadFailed = false // archived; do not repeat the copy
+		return []string{"无法保存连接配置: connections.json 解析失败，副本已存为 .corrupt，请修复原文件或确认后重建"}
+	}
+	dir, err := profileDir()
+	if err == nil {
+		_ = os.MkdirAll(dir, 0o700)
+		if data, err := json.MarshalIndent(profiles, "", "  "); err == nil {
+			path := filepath.Join(dir, "connections.json")
+			if err := atomicWrite(path, data); err != nil {
+				log.Printf("[store] saveProfiles atomic failed: %v; trying direct write", err)
+				// Fallback: a direct write reaches a file even where a
+				// rename into the directory is blocked (locked/ACL). Losing
+				// a profile silently is worse than a non-atomic write.
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					log.Printf("[store] saveProfiles direct failed: %v", err)
+					warned = append(warned, "无法保存连接配置: "+err.Error())
+				}
+			}
+		}
+	}
+	for name, pw := range passwords {
+		if pw == "" {
+			continue
+		}
+		if err := app.StoreSecret(secretService, name, []byte(pw)); err != nil {
+			warned = append(warned, name)
+		}
+	}
+	for name, pw := range sshPasswords {
+		if pw == "" {
+			continue
+		}
+		if err := app.StoreSecret(secretService, name+":ssh", []byte(pw)); err != nil {
+			warned = append(warned, name+" (SSH)")
+		}
+	}
+	return warned
+}
+
+// atomicWrite replaces a file atomically on every platform. On Windows
+// os.Rename refuses to overwrite an existing target, so the destination must
+// be removed first. Windows file writes can also hit a transient
+// "Access is denied" while Defender scans a just-created file, so the write
+// retries briefly before giving up — a profile must never be silently lost.
+func atomicWrite(path string, data []byte) error {
+	// A unique tmp name avoids two writers colliding on one fixed .tmp path
+	// (e.g. a frame report saving settings while a profile is saved).
+	tmp := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
+	defer os.Remove(tmp)
+	var writeErr error
+	for attempt := 0; attempt < 8; attempt++ {
+		writeErr = os.WriteFile(tmp, data, 0o600)
+		if writeErr == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if writeErr != nil {
+		return fmt.Errorf("write tmp: %w", writeErr)
+	}
+	if err := os.Rename(tmp, path); err == nil {
+		return nil
+	}
+	// Windows: remove the destination, then retry the rename.
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove target: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("rename after remove: %w", err)
+	}
+	return nil
+}
+
+// deleteStoredSecret removes a profile's password best-effort.
+func deleteStoredSecret(name string) {
+	_ = app.DeleteSecret(secretService, name)
+	_ = app.DeleteSecret(secretService, name+":ssh")
+}
+
+// loadStoredSecret reads a profile's password on the window thread (the app
+// package's secret calls are synchronous and quick).
+func loadStoredSecret(name string) string {
+	b, err := app.LoadSecret(secretService, name)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// loadStoredSSHSecret reads a profile's SSH password (the tunnel's bastion
+// credential, stored under "<name>:ssh" so the two never collide).
+func loadStoredSSHSecret(name string) string {
+	b, err := app.LoadSecret(secretService, name+":ssh")
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// staleTemp cleans the tmp file a crashed save could leave behind. Called
+// once at startup; errors are irrelevant.
+func staleTemp() {
+	if path, err := profilesPath(); err == nil {
+		_ = os.Remove(path + ".tmp")
+	}
+}
+
+// settingsPath is where settings.json lives.
+func settingsPath() (string, error) {
+	dir, err := profileDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "settings.json"), nil
+}
+
+// loadSettings reads the app settings; missing or broken = defaults.
+func loadSettings() settings {
+	path, err := settingsPath()
+	if err != nil {
+		return settings{}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return settings{}
+	}
+	data = []byte(strings.TrimPrefix(string(data), "\ufeff"))
+	var out settings
+	if json.Unmarshal(data, &out) != nil {
+		return settings{}
+	}
+	return out
+}
+
+// saveSettings writes the app settings atomically.
+func saveSettings(s settings) {
+	path, err := settingsPath()
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return
+	}
+	if err := atomicWrite(path, data); err != nil {
+		log.Printf("[store] saveSettings failed: %v", err)
+	}
+}

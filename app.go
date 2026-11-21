@@ -1,0 +1,3320 @@
+package main
+
+// app.go — the UI model, effect wiring, and the actions the page calls. The
+// page is a pure function of the model; background work is ui.Effect (never a
+// hand-started goroutine), and results land on the window thread through Take.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Ben-guanzhi/dbcore"
+	"github.com/Ben-guanzhi/dbcore/sqlformat"
+	"github.com/Ben-guanzhi/dbcore/sqltext"
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+)
+
+// tabKind is which pane the right side shows.
+type tabKind int
+
+const (
+	tabQuery tabKind = iota
+	tabData
+	tabStructure
+	tabER
+	tabPlan
+	tabSearch
+	tabScripts
+	tabDiff
+	tabHistory
+	tabAbout
+)
+
+var tabNames = []string{"SQL", tr("数据"), tr("结构"), tr("ER 图"), tr("计划"), tr("搜索"), tr("脚本"), tr("对比"), tr("历史"), tr("关于")}
+
+// detailTab is the structure pane's sub-tab: the object detail's sections are
+// separated instead of stacked, so a wide index list never buries the DDL.
+type detailTab int
+
+const (
+	detailColumns detailTab = iota
+	detailIndexes
+	detailForeigns
+	detailTriggers
+	detailDDL
+)
+
+var detailTabValues = []detailTab{detailColumns, detailIndexes, detailForeigns, detailTriggers, detailDDL}
+
+func detailTabLabel(t detailTab) string {
+	switch t {
+	case detailColumns:
+		return tr("属性")
+	case detailIndexes:
+		return tr("索引")
+	case detailForeigns:
+		return tr("外键")
+	case detailTriggers:
+		return tr("触发器")
+	default:
+		return "DDL"
+	}
+}
+
+const browsePageSize = 200
+
+// connectKey names one connect run: the profile snapshot and password captured
+// on the window thread, plus a generation so retrying the same profile re-runs.
+// The snapshot strips Params (a map is not comparable) — the key only needs
+// identity, and openConnection reads the full profile from a *copy kept
+// separately* when the run starts. For that reason the run reads pCopy.
+type connectKey struct {
+	profile     connProfile
+	password    string
+	sshPassword string
+	gen         int
+}
+
+// loadKey names one catalog read for one connection.
+type loadKey struct {
+	conn *dbConn
+	gen  int
+}
+
+// queryKey names one script run (possibly several statements). Explain wraps
+// the run's first statement in the engine's plan statement instead.
+type queryKey struct {
+	conn    *dbConn
+	sql     string
+	explain bool
+	gen     int
+}
+
+// browseKey names one table-data page read.
+type browseKey struct {
+	conn     *dbConn
+	schema   string
+	table    string
+	page     int
+	pageSize int
+	sortCol  string
+	sortDesc bool
+	// colFilter is the column filter's column and raw value ("" both = none).
+	filterCol   string
+	filterValue string
+	gen         int
+}
+
+// detailKey names one table-structure read.
+type detailKey struct {
+	conn   *dbConn
+	schema string
+	table  string
+	gen    int
+}
+
+// metaKey names one schema's extra-metadata fetch (sequences, routines).
+type metaKey struct {
+	conn   *dbConn
+	schema string
+	gen    int
+}
+
+// srcKey names one object-definition fetch (a trigger's, a routine's or a
+// view's source text) for the tree's 查看源码 action.
+type srcKey struct {
+	conn   *dbConn
+	kind   string // "trigger" | "routine" | "view"
+	schema string
+	name   string
+	gen    int
+}
+
+// searchKey names one full-text search run across the loaded catalog.
+type searchKey struct {
+	conn   *dbConn
+	term   string
+	tables string // "schema\x00table\x00cols" entries joined with \x01 (comparable)
+	limit  int
+	gen    int
+}
+
+// designApplyKey names one table-designer execution: the connection and the
+// generated statements (joined with \x01 so the key stays comparable).
+type designApplyKey struct {
+	conn  *dbConn
+	stmts string
+	gen   int
+}
+
+// designApplyOutcome reports how many statements ran.
+type designApplyOutcome struct {
+	Count int
+}
+
+// planKey names one structured-plan run. explain wraps the first statement.
+type planKey struct {
+	conn  *dbConn
+	sql   string
+	gen   int
+}
+
+// planOutcome carries the parsed tree plus the raw text fallback.
+type planOutcome struct {
+	Root   *planNode
+	Raw    string
+	Format string // "json" | "rows" | "xml" | "text"
+	Err    string
+}
+
+// multiExportKey names one multi-table export run: the connection, the chosen
+// tables (schema\x00table keys), the format and the output directory.
+type multiExportKey struct {
+	conn   *dbConn
+	tables string // selected table keys joined with "\x01" (comparable)
+	kind   string
+	dir    string
+	gen    int
+}
+
+// multiExportOutcome reports how many files were written and any partial error.
+type multiExportOutcome struct {
+	Files int
+	Err   string
+}
+
+// importKey names one CSV import: the file, the target table and whether the
+// file's first row is the header. The run parses, creates the table when it
+// does not exist, and inserts in chunks inside one transaction.
+type importKey struct {
+	conn   *dbConn
+	schema string
+	path   string
+	table  string
+	header bool
+	gen    int
+}
+
+// importOutcome reports the run: how many rows landed, into what table.
+type importOutcome struct {
+	Rows  int
+	Table string
+}
+
+// colsKey names one column-list fetch for one table: the navigator's lazy
+// load, fired the first time a table branch opens (DBeaver's navigator asks
+// the server on expansion, not during the catalog pass).
+type colsKey struct {
+	conn   *dbConn
+	schema string
+	table  string
+	gen    int
+}
+
+// model is everything the window shows. The page reads it; clicks and bound
+// controls write into it where they are declared.
+type model struct {
+	settings   settings
+	profiles   []connProfile
+	pluginErrs []string
+	editIndex  int         // -1 = new profile
+	editing    connProfile // the connection dialog's fields
+	portText   string      // dialog port, edited as text
+	editOpen   bool
+	password   string // dialog password field (string-bound)
+	// sshPassword is the dialog's SSH-bastion password (string-bound, stored
+	// under "<name>:ssh" in the secret store).
+	sshPassword string
+	// sshPortText is the dialog's SSH port as typed ("" = default 22).
+	sshPortText string
+	dialogErr   string
+
+	inv app.Invalidator
+	gen int // bumped per request: re-runs an effect whose key fields repeat
+
+	// connections: the live map plus which one the panes address. A new
+	// connect adds; Disconnect drops the selected one.
+	conns     map[string]*dbConn
+	activeKey string // profiles are unique by name; "" = none
+
+	schemas   []schemaNode
+	schemaErr string
+
+	// query pane
+	query         ui.Field
+	sqlView       components.CodeEditor // GPU 语法高亮的只读 SQL 视图
+	highlightSQL  bool                 // 是否显示语法高亮视图
+	result        *resultView
+	// results is every result set the last script produced; result is the
+	// active one (results[resultIdx]). A script that runs several SELECTs
+	// fills this, and the results pane shows a tab per set (DBeaver's
+	// multi-result behavior).
+	results   []*resultView
+	resultIdx int
+	filter        string     // grid filter (lower-cased on read; "" = all rows)
+	filteredRows  [][]string // the filter's view, re-derived where the field is declared
+	messages      []messageLine
+	runErr        string
+	running       bool
+	history       *history
+	histUp        int    // ↑ recall index into recent()
+	historyConn   string // the history pane's connection filter ("" = all)
+	historySearch string // the history pane's SQL text filter (substring)
+	// historyViewVersion stamps the refresh the current historyConn produced,
+	// so changing the filter re-derives the view even though the log did not
+	// move.
+	historyViewVersion uint64
+	queryGrid          ui.TableState
+
+	// SQL consoles: DBeaver's multi-tab editor. One console = one SQL text +
+	// one tab strip entry; Ctrl+T opens another, Ctrl+Tab (and the strip)
+	// switches. The bound Field is one control: switching consoles swaps the
+	// text into it, so completion/history stay shared.
+	consoles   []sqlConsole
+	consoleIdx int
+
+	// cellCol is the selected cell's column in the result grid (the row is
+	// the TableState's selection). Keyboard left/right move it, a copy or
+	// "use in filter" acts on it — DBeaver's cell semantics on a row grid.
+	cellCol int
+
+	// The browse grid's inline cell editor (the data tab's overlay): which
+	// row/column is open and the text being edited.
+	editCol      int
+	editRow      int
+	editValue    string
+	editOpenCell bool
+
+	// The connection dialog's 测试连接: an armed probe (the same openConnection
+	// the real connect runs) whose outcome lands as a message in the dialog.
+	testing       bool
+	testGen       int
+	testOk        string
+	testConnKey   connectKey
+	testConnState *ui.EffectState[*dbConn, connectKey]
+
+	// fitColumns asks the next grid paint to size every column by its
+	// content (the context menu's 调整列宽). One-shot: cleared when applied.
+	fitColumns bool
+
+	// hiddenCols are the result-grid columns the user hid (keyed by column
+	// name, session-scoped — DBeaver's column chooser). When a new result
+	// replaces the grid, the set is cleared in adopt.
+	hiddenCols   map[string]bool
+	showColsMenu bool // the column chooser popup
+
+	// cellDetail shows the selected cell's full value in a panel under the
+	// grid (DBeaver's value viewer for long text/JSON).
+	cellDetail bool
+
+	// transposed flips the result grid (rows ↔ columns), a view-only toggle
+	// (DBeaver's "transpose result set"): the underlying result is unchanged.
+	transposed bool
+
+	// multiRows is the result grid's selected row set (DBeaver's Ctrl/Shift
+	// click multi-select). TableState keeps one anchor; this set carries the
+	// rest. Empty means "use the single TableState selection".
+	multiRows    map[int]bool
+	selectAnchor int // the last plain-clicked row, for Shift-range selection
+
+	// pageSizeChoice is the data tab's page-size Select value (a string, for
+	// the bound control); pageSizeOptions renders its choices.
+	pageSizeChoice string
+
+	// completion popup (Ctrl+Space in the editor)
+	completeOpen bool
+	completeList ui.ListState
+	completeOpts []string
+	completeWord string // the prefix the popup replaces
+
+	// data pane
+	browseSchema string
+	browseTable  string
+	browsePage   int
+	browseSort   *dbSort
+	browseAfter  []afterValue
+	// browseColFilter is the data tab's column filter (DBeaver's column
+	// header filter): one column, one value, applied server-side.
+	browseColFilter string
+	browseColValue  string
+
+	// The data tab's insert-row dialog (DBeaver's "add row"): one text per
+	// browsed column, committed as a guarded INSERT, then the page refreshes.
+	insertOpen  bool
+	insertCols  []dbcore.ColumnInfo
+	insertTexts []string
+	insertErr   string
+
+	// foldersOpen tracks which navigator connection folders are expanded.
+	foldersOpen map[string]bool
+
+	// drag is the navigator's drag-and-drop state: a connection row dragged
+	// onto a folder branch re-folders the profile (DBeaver's navigator drag).
+	drag ui.DragState
+
+	// lastBrowse remembers each connection's most recently browsed table
+	// (the context menu's 打开数据), and pendingOpen re-opens it once the
+	// connection's connect effect lands.
+	lastBrowse  map[string]lastTable
+	pendingOpen lastTable
+	// deferredOpen is the pendingOpen promoted after its connect landed; the
+	// catalog-load adopt consumes it (the tree needs the schema first).
+	deferredOpen lastTable
+
+	// themePtr/themeValue: the page paints through the pointer; flipping the
+	// value in place switches light/dark (see newTestPage).
+	themePtr   *gfx.Theme
+	themeValue gfx.Theme
+
+	// idTree is the identity tree the page names its elements in: the drag
+	// callbacks decode a source id through it (nameOf). The model owns it so
+	// the window thread's callbacks can read it without a page handle.
+	idTree     *gfx.Tree
+	browseData *resultView
+	browseErr  string
+	browsing   bool
+	browseGrid ui.TableState
+
+	// structure pane
+	detailTable    string
+	detail         *tableDetail
+	detailErr      string
+	detailLoading  bool
+	detailSubTab   detailTab // 属性/索引/外键/触发器/DDL 分离
+	detailGrid1    ui.TableState
+
+	// table designer MVP: editable column drafts + live DDL preview.
+	designOpen    bool
+	designSchema  string
+	designTable   string
+	designCols     []colDraft // the editable column rows (name/type/default)
+	designErr      string
+	designDDL      string
+	designChanged  bool
+	designConfirm  bool // the inline "run this DDL?" confirmation
+	designApplying bool
+
+	designApplyKey designApplyKey
+	designApply    *ui.EffectState[designApplyOutcome, designApplyKey]
+
+	// history pane — a cached display view, re-derived only when the log's
+	// version moved (otherwise the pane re-derives 100 entries a frame).
+	historyView    []historyEntry
+	historyVersion uint64
+
+	// connNamesCache — sorted live-connection names, re-derived when the
+	// connection map changes. A Go map's iteration order is random, and the
+	// connection picker would reshuffle between paints without this.
+	connNamesCache []string
+
+	// statusCache — the header's status line, re-derived in the adopt pass.
+	statusCache string
+
+	// browseTitleCache — the data pane's "schema·table" heading.
+	browseTitleCache string
+
+	// split states for the window's two dividers (dbstudio's arrangement:
+	// a navigator on the left, an editor over the results on the right).
+	// The positions are the initial sizes; Ratio keeps the arrangement across
+	// a resize, so a user who drags the divider does not lose it.
+	splitSide   ui.SplitterState
+	splitEditor ui.SplitterState
+
+	// object tree: the visible rows, what is open, the filter, and the
+	// catalog version the rows were derived from.
+	tree           treeState
+	treeUI         ui.TreeState
+	treeFilter     string
+	catalogVersion uint64
+	lastTheme      *ui.Theme
+
+	// export state (dialog keeps target path; the write runs on confirm)
+	exportKind string // csv | json | sql | md | html | xml | xlsx
+	exportPath string
+	exportErr  string
+	exportOpen bool
+
+	// multi-table export wizard: pick several catalog tables, one format, one
+	// output directory; the worker writes one file per table.
+	multiOpen    bool
+	multiDir     string
+	multiKind    string
+	multiSel     map[string]bool // key "schema\x00table" -> selected
+	multiErr     string
+	multiRunning bool
+	multiDone    string
+
+	// last connect failure (the toast shows it; this keeps it inspectable)
+	connectErr string
+
+	// confirm fields (write-guard dialog)
+	confirmQuestion string
+	confirmStmts    string
+	confirmOpen     bool
+	// history recall state
+	lastExecutedSQL       string
+	queryHistoryRecording bool
+	tabDetailTable        string
+
+	// export menu open flag (the anchor is the button box, declared in-page)
+	exportMenu bool
+
+	multiKey multiExportKey
+	multi    *ui.EffectState[multiExportOutcome, multiExportKey]
+
+	planKey     planKey
+	planOutcome planOutcome
+	plan        *ui.EffectState[planOutcome, planKey]
+
+	searchKey searchKey
+	search    *ui.EffectState[searchResult, searchKey]
+
+	erZoom float32 // ER 图缩放（1 = 原始逻辑尺寸）
+
+	// virtual foreign keys (P2-12): user-defined logical relationships.
+	vFks       []virtualFK
+	vFKOpen    bool
+	vFKErr     string
+	vFKForm    virtualFK // the add dialog's fields
+	vFKCols    string    // raw comma-separated column inputs
+	vFKRefCols string
+
+	// full-text search (P2-13)
+	searchTerm    string
+	searchResult  searchResult
+	searchRunning bool
+	searchErr     string
+	searchGrid    ui.TableState
+
+	// script/project manager (P2-15): named SQL scripts stored on disk.
+	scripts       []sqlScript
+	scriptActive  string  // currently open script name ("" = none)
+	scriptText    string  // the open script's buffer
+	scriptNewName string  // name field for save-as
+	scriptErr     string
+	scriptList    ui.ListState
+
+	// schema comparison (P2-16): compare the live catalog against a cached one.
+	diffLeftName  string
+	diffRightName string
+	diffResult    schemaDiff
+	diffErr       string
+	diffGrid      ui.TableState
+
+	tab   tabKind
+	toast ui.Toaster
+
+	// effect keys (what the next declared run will be)
+	connectKey  connectKey
+	loadKey     loadKey
+	qKey        queryKey
+	bKey        browseKey
+	dKey        detailKey
+	cKey        colsKey
+	mKey        metaKey
+	sKey        srcKey
+	iKey        importKey
+	txKey       txKey
+	colsLoading bool
+	treeErr     string
+
+	// The CSV import dialog (DBeaver's import): the file's parsed preview,
+	// the target table and the header switch. The run is an effect; the
+	// dialog stays open (with the spinner) until it lands.
+	importOpen   bool
+	importing    bool
+	importPath   string
+	importTable  string
+	importHeader bool
+	importCols   []string
+	importRows   int
+	importErr    string
+
+	// effects (declared once with the model)
+	connect *ui.EffectState[*dbConn, connectKey]
+	load    *ui.EffectState[[]schemaNode, loadKey]
+	exec    *ui.EffectState[execOutcome, queryKey]
+	browse  *ui.EffectState[*resultView, browseKey]
+	struct_ *ui.EffectState[*tableDetail, detailKey]
+	cols    *ui.EffectState[colsOutcome, colsKey]
+	meta    *ui.EffectState[metaOutcome, metaKey]
+	src     *ui.EffectState[string, srcKey]
+	imp     *ui.EffectState[importOutcome, importKey]
+	tx      *ui.EffectState[txOutcome, txKey]
+
+	// manualCommit mirrors the active connection's mode for the effect
+	// plumbing; the toolbar reads the connection directly (per-connection
+	// mode, DBeaver's semantics). txMsg carries the last action's note.
+	manualCommit bool
+	txMsg        string
+}
+
+// colsOutcome is a column-list fetch's payload: the table the columns belong
+// to (the effect's result lands after the user may have opened another), and
+// the columns themselves.
+type colsOutcome struct {
+	Schema   string
+	Table    string
+	Columns  []dbcore.ColumnInfo
+	Indexes  []dbcore.IndexInfo
+	Foreigns []dbcore.ForeignKeyInfo
+	Triggers []dbcore.TriggerInfo
+}
+
+// metaOutcome is one schema's extra metadata (sequences, routines), loaded
+// on the schema's first expansion. Supported=false means the engine answered
+// ErrNotSupported: the tree records the load and never asks again.
+type metaOutcome struct {
+	Schema    string
+	Sequences []dbcore.SequenceInfo
+	Routines  []dbcore.RoutineInfo
+	Supported bool
+}
+
+// sqlConsole is one editor tab: its text and the scroll the editor had.
+type sqlConsole struct {
+	Text string
+}
+
+// execOutcome is a script run's payload: every result set the script produced
+// (one per statement with columns) and every message line. The UI shows the
+// sets as result tabs; m.result is the active one.
+type execOutcome struct {
+	Views    []*resultView
+	Messages []messageLine
+}
+
+// txKey names one manual-transaction action (commit or rollback) on one
+// connection. The op rides the key so a re-click with the same gen re-runs.
+type txKey struct {
+	conn *dbConn
+	op   string // "commit" | "rollback"
+	gen  int
+}
+
+// txOutcome carries the action's user-facing message ("" = silent success).
+type txOutcome struct {
+	Op      string
+	Message string
+}
+
+// dbSort and afterValue are tiny value holders the browse effect key needs
+// (comparable, copied on the window thread).
+type dbSort struct {
+	Col  string
+	Desc bool
+}
+
+type afterValue struct {
+	Kind  int64
+	I     int64
+	F     float64
+	S     string
+	T     int64 // unix nano
+	IsNul bool
+}
+
+func newModel() *model {
+	dir, _ := profileDir()
+	staleTemp()
+	// The UI language is process-wide; apply the saved choice before the first
+	// paint. An unknown code falls back to the source language (Chinese).
+	if s := loadSettings().Language; s != "" {
+		setLanguage(s)
+	}
+	m := &model{
+		profiles:   loadProfiles(),
+		editing:    connProfile{Kind: builtInKind},
+		editIndex:  -1,
+		settings:   loadSettings(),
+		conns:      map[string]*dbConn{},
+		pluginErrs: plugins.load(),
+		history:    newHistory(dir),
+		vFks:       loadVirtualFKs(),
+	}
+	// The window's initial arrangement: a 240px navigator, an editor that
+	// takes a third of the workbench. Ratio keeps it across a resize.
+	m.splitSide.Pos = 240
+	m.splitSide.Ratio = 0.2
+	m.splitEditor.Pos = 220
+	m.splitEditor.Ratio = 0.32
+	// The tree describes its own rows (Viva requires Node); the model keeps
+	// the structure, so the tree can be rebuilt when the catalog changes.
+	m.treeUI.Node = m.treeNode
+	m.treeUI.Indent = 14
+	m.treeUI.RowHeight = 24
+	// The page-size Select starts at the current (or default) page size.
+	m.pageSizeChoice = strconv.Itoa(m.pageSize())
+	// One console to start with (DBeaver opens "SQL1"); Ctrl+T adds more.
+	// A persisted editor session replaces the empty console with the last
+	// run's tabs and active one.
+	m.consoles = []sqlConsole{{Text: ""}}
+	if saved := m.settings.EditorSession.Texts; len(saved) > 0 {
+		m.consoles = make([]sqlConsole, len(saved))
+		for i, text := range saved {
+			m.consoles[i] = sqlConsole{Text: text}
+		}
+		m.consoleIdx = m.settings.EditorSession.Active
+		if m.consoleIdx < 0 || m.consoleIdx >= len(m.consoles) {
+			m.consoleIdx = 0
+		}
+		// The Field starts empty; seed it with the restored active console.
+		m.query.SetText(m.consoles[m.consoleIdx].Text)
+	}
+	m.history.load()
+	// Every run reads only its key: values captured on the window thread.
+	// Each run is wrapped in a panic guard: a plugin or driver panic happens
+	// in the effect's own goroutine, where Viva cannot catch it — an uncaught
+	// panic there kills the whole process (the reported "闪退"). Turning it
+	// into an error keeps the window alive and leaves a log trace.
+	m.connect = ui.NewEffectKeyed(func(ctx context.Context, k connectKey) (c *dbConn, err error) {
+		defer guardEffect("connect", &err)
+		return openConnection(ctx, k.profile, k.password, k.sshPassword)
+	})
+	m.load = ui.NewEffectKeyed(func(ctx context.Context, k loadKey) (s []schemaNode, err error) {
+		defer guardEffect("catalog", &err)
+		return k.conn.listSchemas(ctx)
+	})
+	m.exec = ui.NewEffectKeyed(func(ctx context.Context, k queryKey) (o execOutcome, err error) {
+		defer guardEffect("query", &err)
+		if k.explain {
+			// The plan path: wrap in the engine's EXPLAIN, then run that.
+			view, err := k.conn.explain(ctx, k.sql)
+			if view != nil && view.Note == "" {
+				view.Note = "执行计划"
+			}
+			var views []*resultView
+			if view != nil {
+				views = append(views, view)
+			}
+			return execOutcome{Views: views}, err
+		}
+		views, msgs, err := k.conn.runScriptViews(ctx, k.sql)
+		return execOutcome{Views: views, Messages: msgs}, err
+	})
+	m.browse = ui.NewEffectKeyed(func(ctx context.Context, k browseKey) (v *resultView, err error) {
+		defer guardEffect("browse", &err)
+		var sort *dbSort
+		var after []afterValue
+		if k.sortCol != "" {
+			sort = &dbSort{Col: k.sortCol, Desc: k.sortDesc}
+			after = m.browseAfter
+		}
+		var filters []dbcore.FilterExpr
+		if k.filterCol != "" && k.filterValue != "" {
+			// One column, one LIKE: the value the user typed matches as a
+			// substring (DBeaver's column filter semantics). The kernel
+			// renders and parameterizes it per dialect.
+			filters = []dbcore.FilterExpr{{
+				Column: k.filterCol,
+				Op:     dbcore.FilterLike,
+				Value:  dbcore.ValueOf(k.filterValue),
+			}}
+		}
+		return k.conn.browseRows(ctx, k.schema, k.table, k.page, k.pageSize, sort, after, filters)
+	})
+	m.struct_ = ui.NewEffectKeyed(func(ctx context.Context, k detailKey) (d *tableDetail, err error) {
+		defer guardEffect("describe", &err)
+		return k.conn.describeTable(ctx, k.schema, k.table)
+	})
+	m.cols = ui.NewEffectKeyed(func(ctx context.Context, k colsKey) (o colsOutcome, err error) {
+		defer guardEffect("columns", &err)
+		d, err := k.conn.describeTable(ctx, k.schema, k.table)
+		if d != nil {
+			return colsOutcome{Schema: k.schema, Table: k.table, Columns: d.Columns}, err
+		}
+		return o, err
+	})
+	// The manual transaction's commit/rollback: a network round trip, so it
+	// rides an effect like every other statement. The outcome is a message,
+	// not a result set — the status bar's transaction state reads the
+	// connection directly.
+	m.tx = ui.NewEffectKeyed(func(ctx context.Context, k txKey) (o txOutcome, err error) {
+		defer guardEffect("tx", &err)
+		if k.op == "commit" {
+			err = k.conn.CommitManualTx(ctx)
+		} else {
+			err = k.conn.RollbackManualTx(ctx)
+		}
+		return o, err
+	})
+	// One schema's extra metadata: sequences and routines, in one pass. An
+	// engine without the concept answers ErrNotSupported — recorded as
+	// Supported=false, so the tree hides the groups and never re-asks.
+	m.meta = ui.NewEffectKeyed(func(ctx context.Context, k metaKey) (o metaOutcome, err error) {
+		defer guardEffect("meta", &err)
+		seqs, seqErr := k.conn.listSequences(ctx, k.schema)
+		routines, routineErr := k.conn.listRoutines(ctx, k.schema)
+		notSupported := func(e error) bool {
+			var de *dbcore.Error
+			return errors.As(e, &de) && de.Code == dbcore.ErrCodeNotSupported
+		}
+		if notSupported(seqErr) && notSupported(routineErr) {
+			return metaOutcome{Schema: k.schema, Supported: false}, nil
+		}
+		if seqErr != nil && !notSupported(seqErr) {
+			return o, seqErr
+		}
+		if routineErr != nil && !notSupported(routineErr) {
+			return o, routineErr
+		}
+		return metaOutcome{Schema: k.schema, Sequences: seqs, Routines: routines, Supported: true}, nil
+	})
+	// One object's source text (trigger/routine/view DDL), fetched for the
+	// tree's 查看源码. The result lands in a NEW console (adopt), leaving the
+	// console being typed into alone.
+	m.src = ui.NewEffectKeyed(func(ctx context.Context, k srcKey) (s string, err error) {
+		defer guardEffect("source", &err)
+		switch k.kind {
+		case "trigger":
+			return k.conn.triggerDefinition(ctx, k.schema, k.name)
+		case "routine":
+			return k.conn.routineDefinition(ctx, k.schema, k.name)
+		default:
+			return k.conn.viewDefinition(ctx, k.schema, k.name)
+		}
+	})
+	// The data import (CSV / XLSX / JSON / XML by extension): parse the file,
+	// create the table when absent, insert in chunks — all inside ONE
+	// transaction, so a failed import leaves the table exactly as it was
+	// (DBeaver's import is atomic; a half-imported file is worse than an error).
+	m.imp = ui.NewEffectKeyed(func(ctx context.Context, k importKey) (o importOutcome, err error) {
+		defer guardEffect("import", &err)
+		rows, headers, err := parseImportFile(k.path, k.header)
+		if err != nil {
+			return o, err
+		}
+		if len(rows) == 0 {
+			return o, errors.New(tr("文件没有数据行"))
+		}
+		cols, exists := k.conn.tableColumns(ctx, k.schema, k.table)
+		if !exists {
+			if err := k.conn.createTableForImport(ctx, k.table, headers); err != nil {
+				return o, err
+			}
+			cols = textColumnsOf(headers)
+		}
+		if err := k.conn.BeginManualTx(ctx); err != nil {
+			return o, fmt.Errorf(tr("开启导入事务：%w"), err)
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_ = k.conn.RollbackManualTx(context.WithoutCancel(ctx))
+			}
+		}()
+		inserted, err := k.conn.insertCSVRows(ctx, k.table, cols, headers, rows)
+		if err != nil {
+			return o, err
+		}
+		if err := k.conn.CommitManualTx(ctx); err != nil {
+			return o, err
+		}
+		committed = true
+		return importOutcome{Rows: inserted, Table: k.table}, nil
+	})
+	// The structured execution plan: run the engine's EXPLAIN recipe and parse
+	// the payload into a tree. A JSON parse failure keeps the raw text so the
+	// user still sees the plan rather than an empty panel.
+	m.plan = ui.NewEffectKeyed(func(ctx context.Context, k planKey) (o planOutcome, err error) {
+		defer guardEffect("plan", &err)
+		raw, format, ok, err := k.conn.explainStructured(ctx, k.sql)
+		if err != nil {
+			return planOutcome{Err: firstLine(err.Error())}, nil
+		}
+		if !ok {
+			// Engine without a structured plan (Oracle/DM): fall back to the
+			// human-readable EXPLAIN grid rendered as text.
+			view, e := k.conn.explain(ctx, k.sql)
+			if e != nil {
+				return planOutcome{Err: firstLine(e.Error())}, nil
+			}
+			var b strings.Builder
+			for _, row := range view.Rows {
+				b.WriteString(strings.Join(row, " | "))
+				b.WriteByte('\n')
+			}
+			return planOutcome{Raw: b.String(), Format: "text"}, nil
+		}
+		o.Raw, o.Format = raw, string(format)
+		if format == sqltext.FormatJSON {
+			if root, pe := parseExplainJSON(raw); pe == nil {
+				o.Root = root
+			} else {
+				o.Err = "JSON 计划解析失败：" + firstLine(pe.Error())
+			}
+		}
+		return o, nil
+	})
+	// The full-text search: for every table with searchable columns, run a
+	// parameterized UNION query binding the term, then merge the hits. Reads
+	// and network work stay on the effect worker.
+	m.search = ui.NewEffectKeyed(func(ctx context.Context, k searchKey) (sr searchResult, err error) {
+		defer guardEffect("search", &err)
+		dialect := ""
+		if c := k.conn; c != nil {
+			dialect = c.Profile.Kind
+		}
+		pattern := "%" + k.term + "%"
+		var results []searchResult
+		limit := k.limit
+		if limit <= 0 {
+			limit = 200
+		}
+		for _, packed := range strings.Split(k.tables, "\x01") {
+			if packed == "" {
+				continue
+			}
+			parts := strings.Split(packed, "\x00")
+			if len(parts) != 3 {
+				continue
+			}
+			schema, table, colText := parts[0], parts[1], parts[2]
+			var cols []dbcore.ColumnInfo
+			for _, name := range strings.Split(colText, ",") {
+				if name != "" {
+					cols = append(cols, dbcore.ColumnInfo{Name: name, Type: "TEXT"})
+				}
+			}
+			if len(cols) == 0 {
+				continue
+			}
+			sql := searchSQL(schema, table, cols, k.term, dialect, limit)
+			args := make([]dbcore.Value, len(cols))
+			for i := range args {
+				args[i] = dbcore.Value{Kind: dbcore.ValText, S: pattern}
+			}
+			view, e := k.conn.execParams(ctx, sql, args...)
+			if e != nil {
+				results = append(results, searchResult{Errs: []string{table + "：" + firstLine(e.Error())}})
+				continue
+			}
+			r := searchResult{Scanned: 1}
+			for _, row := range view.Rows {
+				if len(row) < 3 {
+					continue
+				}
+				r.Hits = append(r.Hits, searchHit{Schema: schema, Table: table, Column: row[0], Value: row[2]})
+			}
+			results = append(results, r)
+		}
+		merged := mergeSearchHits(results, 500)
+		return merged, nil
+	})
+	// The table designer's execution: run the generated statements in order on
+	// the effect worker. A failed statement stops the batch and reports; the
+	// caller refreshes the structure afterwards.
+	m.designApply = ui.NewEffectKeyed(func(ctx context.Context, k designApplyKey) (o designApplyOutcome, err error) {
+		defer guardEffect("designer", &err)
+		for _, stmt := range strings.Split(k.stmts, "\x01") {
+			if strings.TrimSpace(stmt) == "" {
+				continue
+			}
+			if _, e := k.conn.execOne(ctx, stmt); e != nil {
+				return o, e
+			}
+			o.Count++
+		}
+		return o, nil
+	})
+	// The multi-table export: read each chosen table's first page and write one
+	// file per table into the chosen directory. File I/O and catalog reads stay
+	// off the window thread; the outcome lands as a toast and a status line.
+	m.multi = ui.NewEffectKeyed(func(ctx context.Context, k multiExportKey) (o multiExportOutcome, err error) {
+		defer guardEffect("multiexport", &err)
+		written, werr := runMultiExport(ctx, k)
+		return multiExportOutcome{Files: written, Err: werr}, err
+	})
+	// The dialog's 测试连接: open, then immediately close — the probe only
+	// answers "these parameters work". It runs the same openConnection the
+	// real connect runs, so a pass here means 保存并连接 will too.
+	m.testConnState = ui.NewEffectKeyed(func(ctx context.Context, k connectKey) (*dbConn, error) {
+		conn, err := openConnection(ctx, k.profile, k.password, k.sshPassword)
+		if err != nil {
+			return nil, err
+		}
+		conn.Close()
+		return nil, nil
+	})
+	return m
+}
+
+// guardEffect converts a panic in an effect goroutine into an error. A plugin
+// or driver panic there would otherwise kill the whole process uncaught (the
+// reported crash during MySQL connect). The stack is logged for diagnosis.
+func guardEffect(where string, errOut *error) {
+	if r := recover(); r != nil {
+		stack := debug.Stack()
+		log.Printf("[effect:%s] PANIC: %v\n%s", where, r, stack)
+		*errOut = fmt.Errorf(tr("%s 内部错误：%v"), where, r)
+	}
+}
+
+// requestRepaint asks for one more paint. Calls made before the window binds
+// the invalidator are dropped, which is fine: before the first paint no key
+// can be pending.
+func (m *model) requestRepaint() { m.inv.Invalidate() }
+
+// --- derived-view caches ----------------------------------------------------
+
+// refreshDerivedViews re-derives the caches the panes read every paint: the
+// history display view (version-gated), the sorted connection-name list, and
+// the header status line. All are cheap to maintain on change and wrong to
+// recompute per frame.
+func (m *model) refreshDerivedViews() {
+	// The history view refreshes when the log moved OR the pane's filter
+	// changed (the filter is UI state; the version gate cannot see it).
+	if v := m.history.Version(); v != m.historyVersion || v != m.historyViewVersion {
+		m.historyVersion = v
+		m.historyViewVersion = v
+		m.historyView = m.history.filterRecent(100, m.historyConn)
+	}
+	names := make([]string, 0, len(m.conns))
+	for name := range m.conns {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	m.connNamesCache = names
+	m.refreshStatusCache()
+	title := strings.TrimPrefix(m.browseSchema+"·", "·") + m.browseTable
+	m.browseTitleCache = title
+}
+
+// browseTitle returns the data pane's heading (cached; the pane renders it
+// every frame while the tab is visible).
+func (m *model) browseTitle() string { return m.browseTitleCache }
+
+// adopt adopts finished effects on the window thread, in declaration order.
+func (m *model) adopt() {
+	if c, err, ok := m.connect.Take(); ok {
+		if err != nil {
+			m.connectErr = err.Error()
+			log.Printf("[connect] failed: %v", err)
+			m.toast.Show(tr("连接失败"), err.Error(), ui.ToastError)
+		} else if c != nil {
+			log.Printf("[connect] ok: %s (%s)", c.Profile.Name, c.Profile.Kind)
+			m.connectErr = ""
+			m.conns[c.Profile.Name] = c
+			m.activeKey = c.Profile.Name
+			m.schemas, m.schemaErr = nil, ""
+			m.result, m.messages, m.runErr, m.running = nil, nil, "", false
+			m.results, m.resultIdx = nil, 0
+			m.browseData, m.browseErr, m.browsing = nil, "", false
+			m.browsePage = 1
+			m.browseSort = nil
+			m.browseAfter = nil
+			m.detail, m.detailErr = nil, ""
+			m.tab = tabQuery
+			// Seed the navigator from the last catalog snapshot (P2-14): the
+			// tree paints immediately, then startLoad refreshes from the server.
+			if cached := cachedSchemas(c.Profile); len(cached) > 0 {
+				m.schemas = cached
+				m.catalogVersion++
+				m.tree.rebuild(m.schemas, m.catalogVersion)
+			}
+			m.startLoad()
+			m.persistLastConnect(c.Profile.Name)
+			m.toast.Show(tr("已连接"), fmt.Sprintf("%s · %s", engineLabel(c.Profile.Kind), c.Profile.Name), ui.ToastSuccess)
+			// The context menu's 打开数据: re-open this connection's last
+			// browsed table once its catalog lands (the browse needs the
+			// live conn, which exists already; the catalog is for the tree).
+			if m.pendingOpen.table != "" && c.Profile.Name == m.activeKey {
+				open := m.pendingOpen
+				m.pendingOpen = lastTable{}
+				m.deferredOpen = open
+			}
+		}
+	}
+	if schemas, err, ok := m.load.Take(); ok {
+		if err != nil {
+			m.schemaErr = err.Error()
+			m.toast.Show(tr("目录读取失败"), err.Error(), ui.ToastError)
+		} else {
+			m.schemas, m.schemaErr = schemas, ""
+			// Persist the fresh catalog for the next launch (P2-14). Cache
+			// writes are best-effort: a read-only profile dir must never break
+			// a successful connection.
+			if conn := m.activeConn(); conn != nil {
+				_ = rememberSchemas(conn.Profile, cloneSchemas(schemas))
+			}
+			// The catalog changed: re-derive the tree's rows (the tree owns
+			// the structure; the catalog is only its source).
+			m.catalogVersion++
+			m.tree.rebuild(m.schemas, m.catalogVersion)
+			// A pending 打开数据: the connection and its catalog are in.
+			if m.deferredOpen.table != "" {
+				open := m.deferredOpen
+				m.deferredOpen = lastTable{}
+				m.openTable(open.schema, open.table)
+			}
+		}
+	}
+	if out, runErr, ok := m.exec.Take(); ok {
+		m.running = false
+		m.messages = out.Messages
+		if runErr != nil {
+			m.runErr = runErr.Error()
+		} else {
+			// Every result set becomes a tab; the first is active. A live
+			// filter re-applies to it. Column visibility is session-scoped:
+			// a new run starts fresh.
+			m.results, m.resultIdx = out.Views, 0
+			if len(out.Views) > 0 {
+				m.result = out.Views[0]
+			} else {
+				m.result = nil
+			}
+			m.runErr = ""
+			m.applyFilter()
+			m.hiddenCols = nil
+			m.cellCol = 0
+			m.transposed = false
+			m.cellDetail = false
+			m.multiRows = nil
+			m.selectAnchor = 0
+		}
+		if m.queryHistoryRecording {
+			aff, rowCount := int64(0), int64(0)
+			if n := len(out.Views); n > 0 {
+				last := out.Views[n-1]
+				aff, rowCount = last.Affected, int64(len(last.Rows))
+			}
+			m.history.append(historyEntry{
+				At: time.Now(), Conn: m.activeKey, SQL: m.lastExecutedSQL,
+				Rows: rowCount, Affected: aff, Err: m.runErr,
+			})
+			m.queryHistoryRecording = false
+		}
+		// A broken-connection mark changed the status line; the caches were
+		// about to refresh anyway, but make the transition visible this frame.
+		if conn := m.activeConn(); conn != nil && conn.Dead() {
+			m.refreshDerivedViews()
+		}
+	}
+	if res, err, ok := m.browse.Take(); ok {
+		m.browsing = false
+		if err != nil {
+			m.browseErr = err.Error()
+		} else {
+			m.browseData, m.browseErr = res, ""
+			m.captureAfter(res)
+			m.noteBrowse(m.browseSchema, m.browseTable)
+		}
+	}
+	if d, err, ok := m.struct_.Take(); ok {
+		m.detailLoading = false
+		if err != nil {
+			m.detailErr = err.Error()
+		} else {
+			m.detail, m.detailErr = d, ""
+		}
+	}
+	if o, err, ok := m.cols.Take(); ok {
+		m.colsLoading = false
+		if err != nil {
+			// A failed fetch closes the branch and surfaces the reason in the
+			// navigator: the tree must not loop asking a broken server.
+			m.tree.tablesOpen[o.Schema+"\x00"+o.Table] = false
+			m.treeErr = firstLine(err.Error())
+		} else {
+			m.tree.setTableDetail(m.schemas, o.Schema, o.Table, o, m.catalogVersion)
+			m.treeErr = ""
+		}
+	}
+	// One schema's extra metadata (sequences, routines) lands: store it on
+	// the node (Supported=false records "asked, nothing here") and re-derive.
+	if mo, err, ok := m.meta.Take(); ok {
+		if err == nil {
+			for si := range m.schemas {
+				if m.schemas[si].Name == mo.Schema {
+					m.schemas[si].Sequences = mo.Sequences
+					m.schemas[si].Routines = mo.Routines
+					m.schemas[si].ExtraLoaded = true
+					break
+				}
+			}
+			m.catalogVersion++
+			m.tree.rebuild(m.schemas, m.catalogVersion)
+		}
+		// An error leaves ExtraLoaded false: the next expansion retries, and
+		// a transient failure does not permanently hide the objects.
+	}
+	// An object's source text lands: open it in a new console, the way
+	// Generate SQL does — the console being typed into stays untouched.
+	if src, err, ok := m.src.Take(); ok {
+		m.tab = tabQuery
+		if err != nil {
+			m.newConsole()
+			m.activeConsole().Text = "-- 源码读取失败：" + firstLine(err.Error())
+			m.query.SetText(m.activeConsole().Text)
+		} else {
+			m.newConsole()
+			m.activeConsole().Text = src
+			m.query.SetText(src)
+		}
+		m.requestRepaint()
+	}
+	// The CSV import lands: the toast reports the row count, the dialog
+	// closes and the browsed table refreshes (the import may have created
+	// the table this page is showing).
+	if out, err, ok := m.imp.Take(); ok {
+		m.importing = false
+		if err != nil {
+			m.importErr = firstLine(err.Error())
+			m.toast.Show(tr("导入失败"), m.importErr, ui.ToastError)
+		} else {
+			m.importOpen = false
+			m.toast.Show(tr("导入完成"), fmt.Sprintf(tr("%d 行 → %s"), out.Rows, out.Table), ui.ToastSuccess)
+			if m.browseTable == out.Table {
+				m.startBrowse(m.browseSchema, m.browseTable, 1)
+			} else {
+				// A new table appeared: the catalog needs a reload.
+				m.startLoad()
+			}
+		}
+		m.requestRepaint()
+	}
+	// The manual transaction's outcome: a toast with the result, and the
+	// status bar's transaction badge follows the connection's live state.
+	if out, err, ok := m.tx.Take(); ok {
+		if err != nil {
+			m.txMsg = ""
+			m.toast.Show(tr("事务")+txOpLabel(out.Op)+"失败", firstLine(err.Error()), ui.ToastError)
+		} else {
+			m.txMsg = ""
+			m.toast.Show(tr("事务已")+txOpLabel(out.Op), "", ui.ToastSuccess)
+		}
+	}
+	// Full-text search lands.
+	if out, err, ok := m.search.Take(); ok {
+		m.searchRunning = false
+		if err != nil {
+			m.searchErr = firstLine(err.Error())
+		} else {
+			m.searchErr = ""
+			m.searchResult = out
+		}
+		m.requestRepaint()
+	}
+	// The designer's DDL execution lands: report, close, refresh the structure.
+	if out, err, ok := m.designApply.Take(); ok {
+		m.designApplying = false
+		if err != nil {
+			m.designErr = firstLine(err.Error())
+			m.toast.Show(tr("DDL 执行失败"), m.designErr, ui.ToastError)
+		} else {
+			m.designErr = ""
+			m.toast.Show(tr("DDL 已执行"), fmt.Sprintf(tr("%d 条语句"), out.Count), ui.ToastSuccess)
+			m.designOpen = false
+			m.startDetail(m.designSchema, m.designTable)
+			m.startLoad()
+		}
+		m.requestRepaint()
+	}
+	// The structured plan lands: switch to the plan tab and show the tree.
+	if out, err, ok := m.plan.Take(); ok {
+		if err != nil {
+			m.planOutcome = planOutcome{Err: firstLine(err.Error())}
+		} else {
+			m.planOutcome = out
+		}
+		m.tab = tabPlan
+		m.requestRepaint()
+	}
+	// The multi-table export lands: report files written, close the wizard.
+	if out, err, ok := m.multi.Take(); ok {
+		m.multiRunning = false
+		if err != nil || out.Err != "" {
+			msg := out.Err
+			if err != nil {
+				msg = firstLine(err.Error())
+			}
+			m.multiErr = msg
+			m.toast.Show(tr("多表导出出错"), msg, ui.ToastError)
+		} else {
+			m.multiOpen = false
+			m.multiDone = fmt.Sprintf(tr("已导出 %d 个文件"), out.Files)
+			m.toast.Show(tr("多表导出完成"), m.multiDone, ui.ToastSuccess)
+		}
+		m.requestRepaint()
+	}
+	// The dialog's test probe lands: the result is the dialog's message.
+	if _, err, ok := m.testConnState.Take(); ok && m.testGen != 0 {
+		m.testing = false
+		if err != nil {
+			m.dialogErr = "测试失败：" + firstLine(err.Error())
+		} else {
+			m.dialogErr = ""
+			m.testOk = "连接成功"
+		}
+	}
+	// The adoption pass may have changed the connection map; the history pane
+	// may have a new entry to show. Re-derive the frame's caches once, here.
+	m.refreshDerivedViews()
+}
+
+// --- keyset paging ----------------------------------------------------------
+
+// captureAfter snapshots the last row's sort-column value for the next page's
+// keyset cursor. Called when a browse result lands.
+func (m *model) captureAfter(res *resultView) {
+	m.browseAfter = nil
+	if res == nil || len(res.Rows) == 0 || m.browseSort == nil {
+		return
+	}
+	col := -1
+	for i, name := range res.Columns {
+		if strings.EqualFold(name, m.browseSort.Col) {
+			col = i
+			break
+		}
+	}
+	if col < 0 {
+		return
+	}
+	last := res.Rows[len(res.Rows)-1]
+	if col >= len(last) {
+		return
+	}
+	text := last[col]
+	switch {
+	case text == NULLMark:
+		m.browseAfter = []afterValue{{Kind: 4}}
+	case isNumericText(text):
+		if v, err := strconv.ParseInt(text, 10, 64); err == nil {
+			m.browseAfter = []afterValue{{Kind: 1, I: v}}
+		} else if f, err := strconv.ParseFloat(text, 64); err == nil {
+			m.browseAfter = []afterValue{{Kind: 2, F: f}}
+		}
+	default:
+		m.browseAfter = []afterValue{{Kind: 3, S: text}}
+	}
+}
+
+func isNumericText(s string) bool {
+	_, err := strconv.ParseFloat(s, 64)
+	return err == nil
+}
+
+// decodeAfter converts the stored cursor into kernel values.
+func decodeAfter(stored []afterValue) []dbcore.Value {
+	if len(stored) == 0 {
+		return nil
+	}
+	out := make([]dbcore.Value, 0, len(stored))
+	for _, a := range stored {
+		switch a.Kind {
+		case 1:
+			out = append(out, dbcore.Value{Kind: dbcore.ValInt, I: a.I})
+		case 2:
+			out = append(out, dbcore.Value{Kind: dbcore.ValFloat, F: a.F})
+		case 3:
+			out = append(out, dbcore.Value{Kind: dbcore.ValText, S: a.S})
+		case 4:
+			out = append(out, dbcore.Value{Kind: dbcore.ValNull})
+		}
+	}
+	return out
+}
+
+// persistLastConnect records the pre-connect name when the setting is on.
+func (m *model) persistLastConnect(name string) {
+	if m.settings.LastConnect != "" {
+		m.settings.LastConnect = name
+		saveSettings(m.settings)
+	}
+}
+
+// statusText is the cached header status line, re-derived in the adopt pass
+// (per-frame Sprintf of unchanged text is the hot-path allocation the
+// framework's rules call out). Empty means "未连接"; a dead connection says so.
+func (m *model) statusText() string { return m.statusCache }
+
+// applyFilter re-derives the grid's filtered rows from the current filter
+// text. Called where the field is declared: binding writes happen in the
+// declaring paint, so the view follows on the same frame the text changed.
+func (m *model) applyFilter() {
+	if m.result == nil {
+		return
+	}
+	m.filteredRows = filterRows(m.result.Rows, len(m.result.Columns), m.filter)
+}
+
+// selectResult switches the active result tab: m.result follows the chosen
+// set and the grid's per-result view state (filter, cell, transpose) resets,
+// exactly as a fresh run would.
+func (m *model) selectResult(i int) {
+	if i < 0 || i >= len(m.results) {
+		return
+	}
+	m.resultIdx = i
+	m.result = m.results[i]
+	m.filteredRows = nil
+	m.applyFilter()
+	m.hiddenCols = nil
+	m.cellCol = 0
+	m.transposed = false
+	m.cellDetail = false
+	m.multiRows = nil
+	m.selectAnchor = 0
+	m.queryGrid.ClearSort()
+	m.requestRepaint()
+}
+
+func (m *model) statusLine() string { return m.statusText() }
+
+func (m *model) refreshStatusCache() {
+	conn := m.activeConn()
+	switch {
+	case conn == nil:
+		m.statusCache = ""
+	case conn.Dead():
+		m.statusCache = fmt.Sprintf(tr("%s · %s · 已断线"), engineLabel(conn.Profile.Kind), conn.Profile.Name)
+	default:
+		m.statusCache = fmt.Sprintf("%s · %s", engineLabel(conn.Profile.Kind), conn.Profile.Name)
+	}
+}
+
+// reconnect drops the dead connection and re-arms its profile. The password
+// is re-read from the OS store (the model never kept it).
+func (m *model) reconnect(name string) {
+	if conn := m.conns[name]; conn != nil {
+		conn.Close()
+		delete(m.conns, name)
+	}
+	m.activeKey = ""
+	m.connectSaved(name)
+}
+
+func (m *model) activeConn() *dbConn { return m.conns[m.activeKey] }
+
+func (m *model) disconnect() {
+	conn := m.activeConn()
+	if conn == nil {
+		return
+	}
+	conn.Close()
+	delete(m.conns, conn.Profile.Name)
+	// Move to another live connection if there is one.
+	for k := range m.conns {
+		m.activeKey = k
+		break
+	}
+	if len(m.conns) == 0 {
+		m.activeKey = ""
+	}
+	m.schemas, m.schemaErr = nil, ""
+	m.result, m.runErr, m.running = nil, "", false
+	m.results, m.resultIdx = nil, 0
+	m.browseData, m.browseErr, m.browsing = nil, "", false
+	m.browseSchema, m.browseTable, m.browsePage = "", "", 1
+	m.startLoadIfConnected()
+}
+
+func (m *model) startLoadIfConnected() {
+	if m.activeConn() != nil {
+		m.startLoad()
+	} else {
+		m.schemas, m.schemaErr = nil, ""
+	}
+}
+
+// --- actions ---
+
+func (m *model) openDialog() {
+	m.editIndex = -1
+	m.editing = connProfile{Kind: builtInKind}
+	m.portText = ""
+	m.password = ""
+	m.sshPassword = ""
+	m.sshPortText = ""
+	m.dialogErr = ""
+	m.editOpen = true
+}
+
+func (m *model) startEdit(i int) {
+	if i < 0 || i >= len(m.profiles) {
+		return
+	}
+	p := m.profiles[i]
+	m.editIndex = i
+	m.editing = p
+	m.portText = ""
+	if p.Port > 0 {
+		m.portText = strconv.Itoa(p.Port)
+	}
+	m.password = loadStoredSecret(p.Name)
+	m.sshPassword = loadStoredSSHSecret(p.Name)
+	m.sshPortText = ""
+	if p.SSHPort > 0 {
+		m.sshPortText = strconv.Itoa(p.SSHPort)
+	}
+	if m.editing.SSHAuth == "" {
+		m.editing.SSHAuth = "password"
+	}
+	m.dialogErr = ""
+	m.editOpen = true
+}
+
+func (m *model) saveAndConnect() {
+	p := m.editing
+	p.Name = strings.TrimSpace(p.Name)
+	if p.Name == "" {
+		m.dialogErr = "给连接起个名字"
+		return
+	}
+	if p.Kind == builtInKind {
+		p.Host, p.Port, p.User, p.Database, p.SSLMode = "", 0, "", "", ""
+	} else {
+		p.Host = strings.TrimSpace(p.Host)
+		if p.Host == "" {
+			m.dialogErr = "主机地址必填"
+			return
+		}
+		port := p.Port
+		if strings.TrimSpace(m.portText) != "" {
+			v, err := strconv.Atoi(strings.TrimSpace(m.portText))
+			if err != nil || v < 1 || v > 65535 {
+				m.dialogErr = "端口必须是 1..65535 的数字"
+				return
+			}
+			port = v
+		}
+		if port == 0 {
+			port = dbcore.DefaultPort(dbcore.DatabaseKind(p.Kind))
+		}
+		p.Port = port
+		// SSH tunnel fields: validate when enabled (the bastion's port
+		// defaults to 22; user and host are required, as in DBeaver).
+		if p.SSHEnabled {
+			p.SSHHost = strings.TrimSpace(p.SSHHost)
+			p.SSHUser = strings.TrimSpace(p.SSHUser)
+			if p.SSHHost == "" {
+				m.dialogErr = "SSH 主机必填"
+				return
+			}
+			if p.SSHUser == "" {
+				m.dialogErr = "SSH 用户必填"
+				return
+			}
+			if p.SSHAuth == "" {
+				p.SSHAuth = "password"
+			}
+			if p.SSHAuth == "key" && strings.TrimSpace(p.SSHKeyPath) == "" {
+				m.dialogErr = "SSH 私钥路径必填"
+				return
+			}
+			p.SSHPort = 22
+			if strings.TrimSpace(m.sshPortText) != "" {
+				v, err := strconv.Atoi(strings.TrimSpace(m.sshPortText))
+				if err != nil || v < 1 || v > 65535 {
+					m.dialogErr = "SSH 端口必须是 1..65535 的数字"
+					return
+				}
+				p.SSHPort = v
+			}
+		} else {
+			p.SSHHost, p.SSHPort, p.SSHUser, p.SSHAuth, p.SSHKeyPath = "", 0, "", "", ""
+		}
+	}
+	if m.editIndex >= 0 && m.editIndex < len(m.profiles) {
+		old := m.profiles[m.editIndex].Name
+		if old != p.Name {
+			deleteStoredSecret(old)
+		}
+		m.profiles[m.editIndex] = p
+	} else {
+		for _, existing := range m.profiles {
+			if existing.Name == p.Name {
+				m.dialogErr = "同名连接已存在"
+				return
+			}
+		}
+		m.profiles = append(m.profiles, p)
+	}
+	warned := saveProfiles(m.profiles, map[string]string{p.Name: m.password}, map[string]string{p.Name: m.sshPassword})
+	// A failure to write connections.json is fatal for this action: the user
+	// would otherwise "connect" with no saved profile and lose the config on
+	// the next launch. Surface it and keep the dialog open for a retry.
+	for _, w := range warned {
+		if strings.HasPrefix(w, tr("无法保存连接配置")) {
+			m.dialogErr = w
+			return
+		}
+	}
+	if len(warned) > 0 {
+		m.toast.Show(tr("已保存（无密码）"), tr("系统凭据库拒绝存储，下次会话需重输"), ui.ToastWarning)
+	}
+	m.dialogErr = ""
+	m.editOpen = false
+	m.gen++
+	m.connectKey = connectKey{profile: p, password: m.password, sshPassword: m.sshPassword, gen: m.gen}
+	m.requestRepaint()
+}
+
+func (m *model) deleteProfile() {
+	if m.editIndex >= 0 && m.editIndex < len(m.profiles) {
+		name := m.profiles[m.editIndex].Name
+		deleteStoredSecret(name)
+		m.profiles = append(m.profiles[:m.editIndex], m.profiles[m.editIndex+1:]...)
+		saveProfiles(m.profiles, nil, nil)
+	}
+	m.editOpen = false
+}
+
+// deleteProfileAt deletes the profile a navigator row named (the context
+// menu's action): same store write as the dialog's 删除, minus the dialog.
+func (m *model) deleteProfileAt(i int) {
+	if i < 0 || i >= len(m.profiles) {
+		return
+	}
+	name := m.profiles[i].Name
+	deleteStoredSecret(name)
+	m.profiles = append(m.profiles[:i], m.profiles[i+1:]...)
+	saveProfiles(m.profiles, nil, nil)
+	m.requestRepaint()
+}
+
+// reopenLastTable switches to the connection named and re-opens the table it
+// last had browsed (the context menu's 打开数据: two clicks instead of
+// connect, find the table, click it). The last table lives per profile.
+func (m *model) reopenLastTable(profile string) {
+	last, ok := m.lastBrowse[profile]
+	m.connectSaved(profile)
+	if ok && last.table != "" {
+		m.gen++
+		m.pendingOpen = last
+	}
+}
+
+// noteBrowse remembers the table a connection last browsed (the adopt pass
+// calls it when a browse lands).
+func (m *model) noteBrowse(schema, table string) {
+	if m.activeKey == "" || table == "" {
+		return
+	}
+	if m.lastBrowse == nil {
+		m.lastBrowse = map[string]lastTable{}
+	}
+	m.lastBrowse[m.activeKey] = lastTable{schema: schema, table: table}
+}
+
+// lastTable is a connection's most recently browsed table.
+type lastTable struct {
+	schema string
+	table  string
+}
+
+// duplicateProfile opens the connection dialog pre-filled with a copy: the
+// name suffixed "副本", everything else identical (DBeaver's "create a copy").
+func (m *model) duplicateProfile(i int) {
+	if i < 0 || i >= len(m.profiles) {
+		return
+	}
+	m.editing = m.profiles[i]
+	m.editing.Name = m.profiles[i].Name + "副本"
+	m.editIndex = -1 // a new profile, not an edit
+	m.password = loadStoredSecret(m.profiles[i].Name)
+	m.dialogErr = ""
+	m.editOpen = true
+	m.requestRepaint()
+}
+
+// testConnection arms the dialog's probe with the form's current parameters
+// (DBeaver's "Test Connection"): nothing is saved, the outcome lands back in
+// the dialog as a message.
+func (m *model) testConnection() {
+	if m.testing {
+		return
+	}
+	p := m.editing
+	if strings.TrimSpace(p.Name) == "" {
+		p.Name = "probe"
+	}
+	m.gen++
+	m.testGen = m.gen
+	m.testConnKey = connectKey{profile: p, password: m.password, sshPassword: m.sshPassword, gen: m.gen}
+	m.testing = true
+	m.dialogErr = ""
+	m.requestRepaint()
+}
+
+// validateForm is the connection dialog's live hint: what is wrong with the
+// form as typed, before the user reaches for save (DBeaver's inline
+// validation). It returns "" when the form would save. This is a hint, not
+// the gate — saveAndConnect re-validates and reports into dialogErr.
+func (m *model) validateForm() string {
+	p := m.editing
+	if strings.TrimSpace(p.Name) == "" {
+		return "给连接起个名字"
+	}
+	if p.Kind == builtInKind {
+		if f := strings.TrimSpace(p.File); f != "" && f != ":memory:" {
+			// A path is valid when its directory exists and the file (or a
+			// new one) can live there; the check is cheap and catches typos.
+			if _, err := os.Stat(filepath.Dir(f)); err != nil {
+				return "数据库文件所在目录不存在"
+			}
+		}
+		return ""
+	}
+	if strings.TrimSpace(p.Host) == "" {
+		return "主机地址必填"
+	}
+	if p.Port < 1 || p.Port > 65535 {
+		return "端口必须是 1..65535 的数字"
+	}
+	if strings.TrimSpace(p.User) == "" {
+		return "用户名必填"
+	}
+	return ""
+}
+
+func (m *model) connectSaved(name string) {
+	for _, p := range m.profiles {
+		if p.Name == name {
+			m.gen++
+			m.connectKey = connectKey{profile: p, password: loadStoredSecret(name), sshPassword: loadStoredSSHSecret(name), gen: m.gen}
+			m.requestRepaint()
+			return
+		}
+	}
+}
+
+func (m *model) deferConnect(name string) {
+	for _, p := range m.profiles {
+		if p.Name == name {
+			log.Printf("[defer] arming %q gen=%d", name, m.gen+1)
+			m.gen++
+			m.connectKey = connectKey{profile: p, password: loadStoredSecret(name), sshPassword: loadStoredSSHSecret(name), gen: m.gen}
+			return
+		}
+	}
+	log.Printf("[defer] profile %q not found (%d profiles)", name, len(m.profiles))
+}
+
+func (m *model) startLoad() {
+	if m.activeConn() == nil {
+		return
+	}
+	m.gen++
+	m.loadKey = loadKey{conn: m.activeConn(), gen: m.gen}
+	m.requestRepaint()
+}
+
+func (m *model) runEditor() {
+	conn := m.activeConn()
+	if conn == nil || m.running {
+		return
+	}
+	sql := m.query.Text()
+	if strings.TrimSpace(sql) == "" {
+		m.runErr = "先输入一条语句"
+		m.requestRepaint()
+		return
+	}
+	// The write guard sees every statement of the script before anything runs.
+	guard := writeGuard{Level: m.settings.GuardLevel}
+	for _, stmt := range splitStatements(sql) {
+		q := guard.check(stmt)
+		if q != "" {
+			if q == "REFUSE" {
+				m.runErr = "已拒绝：写语句缺少 WHERE（防护档位：无 WHERE 拒绝）"
+				m.requestRepaint()
+				return
+			}
+			m.confirmQuestion = q
+			m.confirmStmts = sql
+			m.confirmOpen = true
+			return
+		}
+	}
+	m.executeNow(sql)
+}
+
+// runCurrentStatement runs only the statement the editor's tail belongs to
+// (DBeaver's "Execute SQL Statement"; Ctrl+L). The write guard still sees it,
+// like any editor run.
+func (m *model) runCurrentStatement() {
+	conn := m.activeConn()
+	if conn == nil || m.running {
+		return
+	}
+	stmt := currentStatement(m.query.Text())
+	if strings.TrimSpace(stmt) == "" {
+		m.runErr = "先输入一条语句"
+		m.requestRepaint()
+		return
+	}
+	guard := writeGuard{Level: m.settings.GuardLevel}
+	if q := guard.check(stmt); q != "" {
+		if q == "REFUSE" {
+			m.runErr = "已拒绝：写语句缺少 WHERE（防护档位：无 WHERE 拒绝）"
+			m.requestRepaint()
+			return
+		}
+		m.confirmQuestion = q
+		m.confirmStmts = stmt
+		m.confirmOpen = true
+		return
+	}
+	m.executeNow(stmt)
+}
+
+// executeNow runs the script without re-checking the guard (the confirm
+// dialog's confirmed path comes here too).
+func (m *model) executeNow(sql string) {
+	conn := m.activeConn()
+	if conn == nil {
+		return
+	}
+	m.gen++
+	m.qKey = queryKey{conn: conn, sql: sql, gen: m.gen}
+	m.running = true
+	m.runErr = ""
+	m.lastExecutedSQL = sql
+	m.queryHistoryRecording = true
+	m.requestRepaint()
+}
+
+// cancelQuery aborts the statement in flight.
+func (m *model) cancelQuery() {
+	if conn := m.activeConn(); conn != nil {
+		conn.cancel()
+	}
+}
+
+// explainSelection wraps the editor's first statement in the engine's plan
+// statement and runs it. A script explains its first statement — the plan of
+// a script is ambiguous — and the header note says which one.
+func (m *model) explainEditor() {
+	conn := m.activeConn()
+	if conn == nil || m.running {
+		return
+	}
+	sql := m.query.Text()
+	stmts := splitStatements(sql)
+	if len(stmts) == 0 {
+		m.runErr = "先输入一条语句"
+		m.requestRepaint()
+		return
+	}
+	m.gen++
+	m.qKey = queryKey{conn: conn, sql: stmts[0], explain: true, gen: m.gen}
+	m.running = true
+	m.runErr = ""
+	m.lastExecutedSQL = stmts[0]
+	m.queryHistoryRecording = true
+	m.requestRepaint()
+}
+
+// startSearch arms the full-text search across all loaded catalog tables that
+// have text columns. Only tables expanded in the navigator carry columns; the
+// status line says so when the catalog has none loaded.
+func (m *model) startSearch() {
+	conn := m.activeConn()
+	if conn == nil || m.searchRunning {
+		return
+	}
+	term := strings.TrimSpace(m.searchTerm)
+	if term == "" {
+		m.searchErr = "先输入要搜索的文本"
+		m.requestRepaint()
+		return
+	}
+	cols := searchableColumns(m.schemas)
+	var packed []string
+	for key, cc := range cols {
+		if len(cc) == 0 {
+			continue
+		}
+		parts := strings.Split(key, "\x00")
+		schema, table := "", key
+		if len(parts) == 2 {
+			schema, table = parts[0], parts[1]
+		}
+		var names []string
+		for _, c := range cc {
+			names = append(names, c.Name)
+		}
+		packed = append(packed, schema+"\x00"+table+"\x00"+strings.Join(names, ","))
+	}
+	if len(packed) == 0 {
+		m.searchErr = "没有可搜索的列：请先在对象树里展开表以加载列"
+		m.requestRepaint()
+		return
+	}
+	m.gen++
+	m.searchKey = searchKey{conn: conn, term: term, tables: strings.Join(packed, "\x01"), gen: m.gen}
+	m.searchRunning = true
+	m.searchErr = ""
+	m.tab = tabSearch
+	m.requestRepaint()
+}
+
+// planEditor arms the structured-plan effect for the editor's first statement.
+// A script explains only its first statement — the plan of a script is ambiguous.
+func (m *model) planEditor() {
+	conn := m.activeConn()
+	if conn == nil || m.running {
+		return
+	}
+	stmts := splitStatements(m.query.Text())
+	if len(stmts) == 0 {
+		m.runErr = "先输入一条语句"
+		m.requestRepaint()
+		return
+	}
+	m.gen++
+	m.planKey = planKey{conn: conn, sql: stmts[0], gen: m.gen}
+	m.planOutcome = planOutcome{}
+	m.requestRepaint()
+}
+
+// catalogNames flattens the loaded catalog into qualified candidate names:
+// "table" when the schema is the connection's single/default one, otherwise
+// "schema.table" — the qualified form is what SQL accepts everywhere.
+func (m *model) catalogNames() []string {
+	var out []string
+	for _, s := range m.schemas {
+		for _, t := range s.Tables {
+			if len(m.schemas) == 1 {
+				out = append(out, t.Name)
+			} else {
+				out = append(out, s.Name+"."+t.Name)
+			}
+		}
+	}
+	return out
+}
+
+// catalogColumns flattens the loaded catalog's columns (the tables the
+// navigator has expanded carry them): the alias-aware completion's source.
+func (m *model) catalogColumns() []columnInfoLite {
+	var out []columnInfoLite
+	for _, s := range m.schemas {
+		for _, t := range s.Tables {
+			for _, c := range t.Columns {
+				out = append(out, columnInfoLite{Name: c.Name, Table: t.Name})
+			}
+		}
+	}
+	return out
+}
+
+// openComplete arms the popup for the text's trailing fragment. Two shapes:
+// "alias." (the dot just typed — no trailing word) offers that alias's
+// columns, prefixed with the alias; a bare fragment offers keywords, tables
+// and unqualified columns.
+func (m *model) openComplete() {
+	text := m.query.Text()
+	prefix := trailingWord(text)
+	aliases := aliasContext(text)
+
+	// The dot trigger: the text ends with "alias." (identifier + dot). The
+	// trailing word is empty in that case, but the char before is a dot.
+	if prefix == "" && strings.HasSuffix(strings.TrimRight(text, " \t"), ".") {
+		dotted := strings.TrimRight(text, " \t")
+		alias := trailingWord(dotted[:len(dotted)-1])
+		if alias != "" {
+			if opts := columnCandidates(alias, aliases, m.catalogColumns()); len(opts) > 0 {
+				m.completeOpts = opts
+				m.completeWord = "" // insert at the end, after the dot
+				m.completeOpen = true
+				m.completeList.Select(0)
+				m.requestRepaint()
+				return
+			}
+		}
+	}
+
+	catalog := m.catalogNames()
+	m.completeOpts = candidatesFor(prefix, sqlKeywords, catalog, 30)
+	m.completeWord = prefix
+	if len(m.completeOpts) == 0 {
+		return
+	}
+	m.completeOpen = true
+	m.completeList.Select(0)
+	m.requestRepaint()
+}
+
+// completeChoose applies the chosen candidate and closes the popup. The
+// splice is pure (applyChoice); SetText hands the whole string back to the
+// bound Field, whose editor keeps it undo-able as one replacement. A dot
+// trigger ("u." typed) retracts the typed "u." first: the choice carries its
+// own alias ("u.id"), so nothing fuses into "u.u.id" or "uu.id".
+func (m *model) completeChoose(choice string) {
+	m.completeOpen = false
+	text := m.query.Text()
+	prefix := m.completeWord
+	if prefix == "" && strings.HasSuffix(strings.TrimRight(text, " \t"), ".") {
+		// Dot trigger: strip the typed "alias." (the trailing word plus its
+		// dot), then splice — the choice includes the alias itself.
+		text = strings.TrimRight(text, " \t")
+		alias := trailingWord(text[:len(text)-1])
+		text = text[:len(text)-1-len(alias)]
+	}
+	newText, _ := applyChoice(text, prefix, choice)
+	m.query.SetText(newText)
+	m.requestRepaint()
+}
+
+// openTable switches to the data tab and reads its first page. A new table
+// invalidates the keyset cursor: the stored After value belongs to the
+// previous table's sort column, and feeding it to the new table's WHERE
+// would silently filter rows that never existed there.
+func (m *model) openTable(schema, table string) {
+	m.tab = tabData
+	m.browseSort = nil
+	m.browseAfter = nil
+	m.startBrowse(schema, table, 1)
+	// The structure pane loads on first visit of the table.
+	m.tabDetailTable = table
+	m.startDetail(schema, table)
+}
+
+// pageSizeOptions is the rows-per-page choices (DBeaver's page-size list).
+func (m *model) pageSizeOptions() []string {
+	return []string{"50", "100", "200", "500", "1000"}
+}
+
+// pageSize is the data tab's rows per page, from settings with a sane floor
+// and cap (DBeaver's configurable page size).
+func (m *model) pageSize() int {
+	n := m.settings.PageSize
+	if n <= 0 {
+		return browsePageSize
+	}
+	if n > 2000 {
+		return 2000
+	}
+	return n
+}
+
+// setPageSize persists a new page size and reloads the open table's page 1
+// (a different page size invalidates the current offset/keyset).
+func (m *model) setPageSize(n int) {
+	if n <= 0 || n > 2000 || n == m.settings.PageSize {
+		return
+	}
+	m.settings.PageSize = n
+	saveSettings(m.settings)
+	if m.browseTable != "" {
+		m.browsing = false
+		m.startBrowse(m.browseSchema, m.browseTable, 1)
+	}
+	m.requestRepaint()
+}
+
+func (m *model) startBrowse(schema, table string, page int) {
+	conn := m.activeConn()
+	if conn == nil || m.browsing {
+		return
+	}
+	if page < 1 {
+		page = 1
+	}
+	// A jump to page 1 (sort change, new table, manual restart) also
+	// invalidates the cursor: it belongs to the previous page's last row.
+	if page == 1 {
+		m.browseAfter = nil
+	}
+	m.gen++
+	k := browseKey{conn: conn, schema: schema, table: table, page: page, pageSize: m.pageSize(), gen: m.gen}
+	if m.browseSort != nil {
+		k.sortCol, k.sortDesc = m.browseSort.Col, m.browseSort.Desc
+	}
+	if m.browseColFilter != "" {
+		k.filterCol, k.filterValue = m.browseColFilter, m.browseColValue
+	}
+	m.bKey = k
+	m.browsePage = page
+	m.browseSchema, m.browseTable = schema, table
+	m.browsing = true
+	m.browseErr = ""
+	m.requestRepaint()
+}
+
+func (m *model) startDetail(schema, table string) {
+	conn := m.activeConn()
+	if conn == nil || m.detailLoading {
+		return
+	}
+	m.gen++
+	m.dKey = detailKey{conn: conn, schema: schema, table: table, gen: m.gen}
+	m.detailTable = table
+	m.detailLoading = true
+	m.detailErr = ""
+	m.requestRepaint()
+}
+
+// toggleTableColumns opens or closes a table's column branch in the navigator.
+// Opening fires the lazy column fetch unless the columns are already known;
+// the rows re-derive when the fetch lands (adopt) — and immediately when the
+// columns were cached, so a re-open paints at once.
+func (m *model) toggleTableColumns(schema, table string) {
+	conn := m.activeConn()
+	if conn == nil {
+		return
+	}
+	needLoad := m.tree.toggleTable(schema, table)
+	if needLoad {
+		// Already fetched? The catalog node keeps them across toggles.
+		for _, s := range m.schemas {
+			if s.Name != schema {
+				continue
+			}
+			for _, tb := range s.Tables {
+				if tb.Name == table && tb.Columns != nil {
+					m.tree.rebuild(m.schemas, m.catalogVersion)
+					m.requestRepaint()
+					return
+				}
+			}
+		}
+		if m.colsLoading {
+			return
+		}
+		m.gen++
+		m.cKey = colsKey{conn: conn, schema: schema, table: table, gen: m.gen}
+		m.colsLoading = true
+	}
+	m.tree.rebuild(m.schemas, m.catalogVersion)
+	m.requestRepaint()
+}
+
+// loadSchemaExtra arms the schema's extra-metadata fetch (sequences,
+// routines) when the schema is expanding for the first time. An engine that
+// answered ErrNotSupported lands with ExtraLoaded and is never asked again.
+func (m *model) loadSchemaExtra(schema string) {
+	conn := m.activeConn()
+	if conn == nil || schema == "" {
+		return
+	}
+	for _, s := range m.schemas {
+		if s.Name == schema && s.ExtraLoaded {
+			return // asked once; the answer (possibly "none") stands
+		}
+	}
+	m.gen++
+	m.mKey = metaKey{conn: conn, schema: schema, gen: m.gen}
+}
+
+// sortByColumn opens a table's data ordered by one of its columns (a column
+// press in the navigator: DBeaver's "order by this attribute").
+func (m *model) sortByColumn(schema, table, col string) {
+	if m.activeConn() == nil {
+		return
+	}
+	m.browseSort = &dbSort{Col: col}
+	m.openTable(schema, table)
+}
+
+// --- SQL consoles -----------------------------------------------------------
+
+// activeConsole returns the editor tab now showing. The consoles slice always
+// holds at least one: closing the last falls back to a fresh one, as DBeaver
+// does.
+func (m *model) activeConsole() *sqlConsole {
+	if len(m.consoles) == 0 {
+		m.consoles = []sqlConsole{{Text: ""}}
+		m.consoleIdx = 0
+	}
+	if m.consoleIdx < 0 || m.consoleIdx >= len(m.consoles) {
+		m.consoleIdx = 0
+	}
+	return &m.consoles[m.consoleIdx]
+}
+
+// syncConsole writes the editor's live text back into the active console.
+// Called on switch/new/close: the Field is the single bound control, the
+// consoles are its saved states.
+func (m *model) syncConsole() {
+	if m.consoleIdx >= 0 && m.consoleIdx < len(m.consoles) {
+		m.consoles[m.consoleIdx].Text = m.query.Text()
+	}
+}
+
+// loadConsole puts a console's text into the editor field.
+func (m *model) loadConsole(i int) {
+	if i < 0 || i >= len(m.consoles) {
+		return
+	}
+	m.syncConsole()
+	m.consoleIdx = i
+	m.query.SetText(m.consoles[i].Text)
+	m.requestRepaint()
+}
+
+// newConsole adds an editor tab and switches to it (Ctrl+T).
+func (m *model) newConsole() {
+	m.syncConsole()
+	m.consoles = append(m.consoles, sqlConsole{Text: ""})
+	m.consoleIdx = len(m.consoles) - 1
+	m.query.SetText("")
+	m.requestRepaint()
+}
+
+// closeConsole removes the active editor tab (Ctrl+W or the tab's ×). Closing
+// the last one leaves one empty console, as DBeaver does.
+func (m *model) closeConsole() {
+	m.syncConsole()
+	i := m.consoleIdx
+	m.consoles = append(m.consoles[:i], m.consoles[i+1:]...)
+	if len(m.consoles) == 0 {
+		m.consoles = []sqlConsole{{Text: ""}}
+		m.consoleIdx = 0
+	} else if m.consoleIdx >= len(m.consoles) {
+		m.consoleIdx = len(m.consoles) - 1
+	}
+	m.query.SetText(m.consoles[m.consoleIdx].Text)
+	m.requestRepaint()
+}
+
+// nextConsole cycles the editor tabs (Ctrl+Tab forward).
+func (m *model) nextConsole() {
+	if len(m.consoles) < 2 {
+		return
+	}
+	m.loadConsole((m.consoleIdx + 1) % len(m.consoles))
+}
+
+// prevConsole cycles backwards (Ctrl+Shift+Tab).
+func (m *model) prevConsole() {
+	if len(m.consoles) < 2 {
+		return
+	}
+	m.loadConsole((m.consoleIdx - 1 + len(m.consoles)) % len(m.consoles))
+}
+
+// formatEditor reformats the active console's SQL (DBeaver's Ctrl+Shift+F):
+// the kernel's sqlformat does the tokenizing, the console keeps the result.
+func (m *model) formatEditor() {
+	text := strings.TrimSpace(m.query.Text())
+	if text == "" {
+		return
+	}
+	formatted := sqlformat.Format(text)
+	m.query.SetText(formatted)
+	if m.consoleIdx >= 0 && m.consoleIdx < len(m.consoles) {
+		m.consoles[m.consoleIdx].Text = formatted
+	}
+	m.requestRepaint()
+}
+
+// --- transaction actions ---
+
+// The transaction bar is intentionally absent: the kernel's session
+// transaction keeps statements on a dedicated connection the pool-path
+// Execute cannot reach, so a UI that began one and then ran statements
+// through the ordinary path would run them OUTSIDE it. Transactions in this
+// client are SQL-level (BEGIN; … COMMIT; in the editor), which the write
+// guard sees statement by statement. txActive only colours the status line
+// when a driver reports one of its own.
+
+// --- write guard level ---
+
+func (m *model) setGuard(level int) {
+	m.settings.GuardLevel = level
+	saveSettings(m.settings)
+	m.toast.Show(tr("写防护已调整"), guardLabel(level), ui.ToastInfo)
+}
+
+func guardLabel(level int) string {
+	switch level {
+	case guardOff:
+		return "关闭（直接执行写语句）"
+	case guardConfirmWrites:
+		return "所有写语句确认"
+	case guardConfirmNoWhere:
+		return "无 WHERE 的写语句确认"
+	default:
+		return "无 WHERE 的写语句拒绝"
+	}
+}
+
+// --- history recall ---
+
+// recallPrev fills the editor with the previous history entry (↑ in the
+// editor); recallNext goes back down (↓). Only entries without errors
+// recall? No: errors recall too — re-editing a failed statement is the most
+// common reason to reach for history.
+//
+// When the current console holds work that is not a recalled entry (the user
+// typed something), the recall lands in a NEW console instead of overwriting
+// it — DBeaver's "recall keeps your work". The check is "was this text
+// produced by a recall"; a plain comparison to the history entries would
+// misfire on a re-typed duplicate.
+func (m *model) recallPrev() {
+	entries := m.history.recent(historyCap)
+	if len(entries) == 0 {
+		return
+	}
+	m.recallGuard()
+	if m.histUp < len(entries) {
+		m.histUp++
+	}
+	m.query.SetText(entries[m.histUp-1].SQL)
+	m.requestRepaint()
+}
+
+// recallGuard opens a fresh console when the editor holds un-recalled work,
+// so the recalled text never destroys something the user typed.
+func (m *model) recallGuard() {
+	if m.histUp != 0 || strings.TrimSpace(m.query.Text()) == "" {
+		return // already inside a recall, or nothing to lose
+	}
+	m.syncConsole()
+	m.consoles = append(m.consoles, sqlConsole{Text: ""})
+	m.consoleIdx = len(m.consoles) - 1
+	m.query.SetText("")
+}
+
+func (m *model) recallNext() {
+	if m.histUp == 0 {
+		return
+	}
+	entries := m.history.recent(historyCap)
+	m.histUp--
+	if m.histUp == 0 {
+		m.query.SetText(m.lastExecutedSQL)
+	} else if m.histUp <= len(entries) {
+		m.query.SetText(entries[m.histUp-1].SQL)
+	}
+	m.requestRepaint()
+}
+
+func (m *model) recallReset() { m.histUp = 0 }
+
+// --- export ---
+
+// openExport arms the export dialog for the current result.
+func (m *model) openExport(kind string) {
+	if m.result == nil || len(m.result.Rows) == 0 {
+		m.toast.Show(tr("没有可导出的结果"), tr("先运行一条查询"), ui.ToastWarning)
+		return
+	}
+	m.exportKind = kind
+	m.exportPath = ""
+	m.exportErr = ""
+	m.exportOpen = true
+}
+
+// pickExportPath opens the native save dialog. The synchronous picker runs on
+// the window thread (a picker is modal by nature); the write itself happens
+// when the user confirms, still on the thread.
+func (m *model) pickExportPath() {
+	extension := exportExt(m.exportKind)
+	path, err := app.SaveFile(app.SaveFileOptions{
+		Title:            "导出结果",
+		SuggestedName:    "result." + extension,
+		DefaultExtension: extension,
+	})
+	if err != nil {
+		if err != app.ErrUnsupported {
+			m.exportErr = err.Error()
+		}
+		m.requestRepaint()
+		return
+	}
+	if path == "" {
+		return // cancelled
+	}
+	m.exportPath = path
+	m.requestRepaint()
+}
+
+// doExport writes the current result through the chosen format.
+func (m *model) doExport() {
+	path := strings.TrimSpace(m.exportPath)
+	if path == "" {
+		m.exportErr = "先选择目标文件"
+		m.requestRepaint()
+		return
+	}
+	var data []byte
+	var err error
+	switch m.exportKind {
+	case "json":
+		data = jsonOf(m.result)
+	case "sql":
+		data = sqlOf(m.result, m.browseTable)
+	case "md":
+		data = markdownOf(m.result)
+	case "html":
+		data = htmlOf(m.result)
+	case "xml":
+		data = xmlOf(m.result)
+	case "xlsx":
+		data, err = xlsxOf(m.result)
+		if err != nil {
+			m.exportErr = err.Error()
+			m.requestRepaint()
+			return
+		}
+	default:
+		data = csvOf(m.result)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		m.exportErr = err.Error()
+		m.requestRepaint()
+		return
+	}
+	m.exportOpen = false
+	m.toast.Show(tr("已导出"), path, ui.ToastSuccess)
+}
+
+// copyResult puts the selection on the clipboard as TSV. Priority: a picked
+// cell copies just its value; then a selected row copies that row; then the
+// whole grid with its header (DBeaver's semantics).
+func (m *model) copyResult() {
+	if m.result == nil {
+		return
+	}
+	if v, ok := m.cellValue(); ok {
+		if err := app.SetClipboardText(v); err != nil {
+			m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
+		} else {
+			col := "?"
+			if m.cellCol < len(m.result.Columns) {
+				col = m.result.Columns[m.cellCol]
+			}
+			m.toast.Show(tr("已复制单元格"), col+" = "+firstLine(v), ui.ToastSuccess)
+		}
+		return
+	}
+	var sb strings.Builder
+	// A multi-row selection copies every chosen row (in grid order), one
+	// line each — the whole grid is the fallback, not a single row.
+	if rows := m.selectedRows(&m.queryGrid, len(m.result.Rows)); len(rows) > 1 {
+		for _, r := range rows {
+			for i, cell := range m.result.Rows[r] {
+				if i > 0 {
+					sb.WriteByte('\t')
+				}
+				if cell != NULLMark {
+					sb.WriteString(cell)
+				}
+			}
+			sb.WriteByte('\n')
+		}
+		if err := app.SetClipboardText(sb.String()); err != nil {
+			m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
+		} else {
+			m.toast.Show(fmt.Sprintf(tr("已复制 %d 行"), len(rows)), "", ui.ToastSuccess)
+		}
+		return
+	}
+	if sel := m.queryGrid.Selected(); sel >= 0 && sel < len(m.result.Rows) {
+		for i, cell := range m.result.Rows[sel] {
+			if i > 0 {
+				sb.WriteByte('\t')
+			}
+			if cell != NULLMark {
+				sb.WriteString(cell)
+			}
+		}
+		sb.WriteByte('\n')
+		if err := app.SetClipboardText(sb.String()); err != nil {
+			m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
+		} else {
+			m.toast.Show(tr("已复制 1 行"), firstLine(strings.Join(m.result.Rows[sel], " · ")), ui.ToastSuccess)
+		}
+		return
+	}
+	for i, col := range m.result.Columns {
+		if i > 0 {
+			sb.WriteByte('\t')
+		}
+		sb.WriteString(col)
+	}
+	sb.WriteByte('\n')
+	for _, row := range m.result.Rows {
+		for i, cell := range row {
+			if i > 0 {
+				sb.WriteByte('\t')
+			}
+			if cell != NULLMark {
+				sb.WriteString(cell)
+			}
+		}
+		sb.WriteByte('\n')
+	}
+	if err := app.SetClipboardText(sb.String()); err != nil {
+		m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
+	} else {
+		m.toast.Show(tr("已复制"), fmt.Sprintf(tr("%d 行 × %d 列"), len(m.result.Rows), len(m.result.Columns)), ui.ToastSuccess)
+	}
+}
+
+// --- result-grid cell actions ----------------------------------------------
+
+// cellValue is the selected cell's raw text: ok is false when no cell is
+// picked (no row, or the column out of range).
+func (m *model) cellValue() (string, bool) {
+	if m.result == nil {
+		return "", false
+	}
+	sel := m.queryGrid.Selected()
+	if sel < 0 || sel >= len(m.result.Rows) {
+		return "", false
+	}
+	if m.cellCol < 0 || m.cellCol >= len(m.result.Rows[sel]) {
+		return "", false
+	}
+	return m.result.Rows[sel][m.cellCol], true
+}
+
+// editCell opens the data tab's inline cell editor for the selected cell:
+// the cell's rect anchors an overlay TextField (DBeaver's in-place edit).
+// Editing commits to a parameterized UPDATE through the write guard.
+func (m *model) editCell() {
+	if m.browseData == nil {
+		return
+	}
+	sel := m.browseGrid.Selected()
+	if sel < 0 || sel >= len(m.browseData.Rows) || m.editCol < 0 || m.editCol >= len(m.browseData.Columns) {
+		return
+	}
+	m.editRow, m.editOpenCell = sel, true
+	m.editValue = m.browseData.Rows[sel][m.editCol]
+	m.requestRepaint()
+}
+
+// commitCellEdit writes the edited value as one parameterized UPDATE keyed
+// by the row's primary key, through the same path the editor uses (the write
+// guard sees it, history records it, messages report it). It then re-browses
+// so the grid shows the committed value.
+func (m *model) commitCellEdit() {
+	if !m.editOpenCell {
+		return
+	}
+	m.editOpenCell = false
+	sel := m.editRow
+	if sel < 0 || sel >= len(m.browseData.Rows) {
+		return
+	}
+	col := m.browseData.Columns[m.editCol]
+	newVal := m.editValue
+	oldVal := m.browseData.Rows[sel][m.editCol]
+	if newVal == oldVal {
+		return // nothing changed, nothing to write
+	}
+	// The key: the browse's primary key column, when the catalog knows it.
+	pk, pkIdx := "", -1
+	if cols, ok := m.tableColumnsOf(m.browseSchema, m.browseTable); ok {
+		for _, c := range cols {
+			if c.IsPrimaryKey {
+				pk = c.Name
+				break
+			}
+		}
+		// Find the key column's position in the browsed columns.
+		for i, name := range m.browseData.Columns {
+			if name == pk {
+				pkIdx = i
+				break
+			}
+		}
+	}
+	if pk == "" || pkIdx < 0 {
+		m.toast.Show(tr("无法定位主键"), tr("行内编辑需要表有主键，且浏览列包含主键列"), ui.ToastError)
+		return
+	}
+	key := m.browseData.Rows[sel][pkIdx]
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	stmt := "UPDATE " + m.browseTable + " SET " + col + " = " + quote(newVal) +
+		"\nWHERE " + pk + " = " + quote(key) + ";"
+	m.executeNow(stmt)
+	// Refresh the browsed page once the write lands: the adopt pass sees the
+	// run finish; the next paint's !m.running re-browses page 1 of the filter.
+}
+
+// runGuarded runs one write through the write guard, exactly the path the
+// editor uses: level 1 asks, level 2/3 ask or refuse on missing WHERE. The
+// row-level DML (insert/delete row) rides this so a guarded session stays
+// guarded no matter which surface the write came from.
+func (m *model) runGuarded(sql string) {
+	guard := writeGuard{Level: m.settings.GuardLevel}
+	for _, stmt := range splitStatements(sql) {
+		q := guard.check(stmt)
+		if q != "" {
+			if q == "REFUSE" {
+				m.runErr = "已拒绝：写语句缺少 WHERE（防护档位：无 WHERE 拒绝）"
+				m.requestRepaint()
+				return
+			}
+			m.confirmQuestion = q
+			m.confirmStmts = sql
+			m.confirmOpen = true
+			return
+		}
+	}
+	m.executeNow(sql)
+}
+
+// browsePKColumns returns the primary-key column names of the browsed table
+// (catalog order), or nil when the table has none the tree knows of.
+func (m *model) browsePKColumns() []string {
+	cols, ok := m.tableColumnsOf(m.browseSchema, m.browseTable)
+	if !ok {
+		return nil
+	}
+	var pks []string
+	for _, c := range cols {
+		if c.IsPrimaryKey {
+			pks = append(pks, c.Name)
+		}
+	}
+	return pks
+}
+
+// sqlLiteral renders one grid text as a SQL literal: the NULL glyph becomes
+// NULL, a numeric-looking text on a numeric column stays bare, everything
+// else is a quoted string. The column's declared type decides the numeric
+// branch — a text column holding "123" must stay a string.
+func sqlLiteral(text, colType string) string {
+	if text == NULLMark {
+		return "NULL"
+	}
+	t := strings.ToLower(colType)
+	numeric := strings.Contains(t, "int") || strings.Contains(t, "real") ||
+		strings.Contains(t, "float") || strings.Contains(t, "double") ||
+		strings.Contains(t, "decimal") || strings.Contains(t, "numeric") ||
+		strings.Contains(t, "number") || strings.Contains(t, "serial")
+	if numeric {
+		if _, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return text
+		}
+		if _, err := strconv.ParseFloat(text, 64); err == nil {
+			return text
+		}
+	}
+	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
+}
+
+// openInsertRow prepares the add-row dialog from the browsed columns (the
+// same column list the grid shows, in the same order). A table whose columns
+// are not yet known loads them first — the tree's lazy cache.
+func (m *model) openInsertRow() {
+	if m.browseTable == "" {
+		return
+	}
+	cols, ok := m.tableColumnsOf(m.browseSchema, m.browseTable)
+	if !ok || len(cols) == 0 {
+		m.toast.Show(tr("列信息未加载"), tr("先在目录树展开这张表，再添加行"), ui.ToastWarning)
+		return
+	}
+	m.insertCols = cols
+	m.insertTexts = make([]string, len(cols))
+	m.insertErr = ""
+	m.insertOpen = true
+}
+
+// commitInsertRow builds the INSERT from the dialog's inputs: an empty text
+// omits the column (the engine's default applies), the NULL glyph writes an
+// explicit NULL. The statement rides the guarded path, so the confirm dialog
+// and the history see it like any editor write.
+func (m *model) commitInsertRow() {
+	if !m.insertOpen || m.browseTable == "" {
+		return
+	}
+	var names, values []string
+	for i, col := range m.insertCols {
+		text := strings.TrimSpace(m.insertTexts[i])
+		if text == "" {
+			continue // omitted: the engine's default (or NULL) applies
+		}
+		names = append(names, col.Name)
+		values = append(values, sqlLiteral(text, col.Type))
+	}
+	if len(names) == 0 {
+		m.insertErr = "至少填写一列（空文本 = 用默认值，␀ = NULL）"
+		return
+	}
+	stmt := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s);",
+		m.browseTable, strings.Join(names, ", "), strings.Join(values, ", "))
+	m.insertOpen = false
+	m.runGuarded(stmt)
+}
+
+// deleteSelectedRows builds one DELETE per selected row, keyed by the table's
+// primary key as read from the grid (the same values the user sees). A table
+// without a usable key refuses up front — a keyless DELETE is how one row
+// becomes zero.
+func (m *model) deleteSelectedRows() {
+	if m.browseTable == "" || m.browseData == nil {
+		return
+	}
+	pks := m.browsePKColumns()
+	if len(pks) == 0 {
+		m.toast.Show(tr("无法定位主键"), tr("删除行需要表有主键，且浏览列包含主键列"), ui.ToastError)
+		return
+	}
+	// Locate each PK column's position in the browsed result.
+	idx := map[string]int{}
+	for i, name := range m.browseData.Columns {
+		idx[name] = i
+	}
+	colPos := make([]int, len(pks))
+	for i, pk := range pks {
+		p, ok := idx[pk]
+		if !ok {
+			m.toast.Show(tr("无法定位主键"), tr("浏览列不包含主键列 ")+pk, ui.ToastError)
+			return
+		}
+		colPos[i] = p
+	}
+	rows := m.selectedRows(&m.browseGrid, len(m.browseData.Rows))
+	if len(rows) == 0 {
+		m.toast.Show(tr("未选中行"), tr("先在网格里选中要删除的行"), ui.ToastWarning)
+		return
+	}
+	var stmts []string
+	for _, r := range rows {
+		var conds []string
+		for i, pk := range pks {
+			cell := m.browseData.Rows[r][colPos[i]]
+			conds = append(conds, fmt.Sprintf("%s = %s", pk, sqlLiteral(cell, "int")))
+		}
+		stmts = append(stmts, fmt.Sprintf("DELETE FROM %s WHERE %s;", m.browseTable, strings.Join(conds, " AND ")))
+	}
+	m.runGuarded(strings.Join(stmts, "\n"))
+}
+
+// txOpLabel maps the tx effect's op to its Chinese past-participle for the
+// toasts ("commit" → 提交).
+func txOpLabel(op string) string {
+	if op == "commit" {
+		return "提交"
+	}
+	return "回滚"
+}
+
+// viewObjectSource arms the source fetch for one trigger/routine/view; the
+// adopt pass writes the text into a new console when it lands.
+func (m *model) viewObjectSource(kind, schema, name string) {
+	conn := m.activeConn()
+	if conn == nil {
+		return
+	}
+	m.gen++
+	m.sKey = srcKey{conn: conn, kind: kind, schema: schema, name: name, gen: m.gen}
+	m.requestRepaint()
+}
+
+// viewRoutineSource opens a routine's CREATE text in a new console.
+func (m *model) viewRoutineSource(schema, name string) {
+	m.viewObjectSource("routine", schema, name)
+}
+
+// pickImportFile opens the native picker and previews the chosen file (CSV /
+// XLSX / JSON / XML by extension): the header (first row) and the row count,
+// so the dialog shows what will land before anything is written.
+func (m *model) pickImportFile() {
+	files, err := app.OpenFiles(app.OpenFileOptions{
+		Title:   tr("选择数据文件"),
+		Filters: []app.FileFilter{{Name: tr("数据文件"), Pattern: "*.csv;*.txt;*.xlsx;*.xlsm;*.json;*.xml"}, {Name: tr("所有文件"), Pattern: "*"}},
+	})
+	if err != nil || len(files) == 0 {
+		return
+	}
+	m.importPath = files[0]
+	m.importErr = ""
+	rows, headers, err := parseImportFile(m.importPath, true)
+	if err != nil {
+		m.importErr = firstLine(err.Error())
+		m.importCols, m.importRows = nil, 0
+		m.requestRepaint()
+		return
+	}
+	m.importCols = headers
+	m.importRows = len(rows)
+	m.requestRepaint()
+}
+
+// armImport starts the import run. The dialog stays open with a spinner
+// until the effect lands (adopt shows the toast and closes it).
+func (m *model) armImport() {
+	conn := m.activeConn()
+	if conn == nil {
+		m.importErr = "未连接"
+		return
+	}
+	if m.importPath == "" {
+		m.importErr = tr("先选择数据文件")
+		return
+	}
+	m.importTable = strings.TrimSpace(m.importTable)
+	if m.importTable == "" {
+		m.importErr = "给目标表起个名字"
+		return
+	}
+	m.importing = true
+	m.importErr = ""
+	m.gen++
+	m.iKey = importKey{conn: conn, schema: m.browseSchemaOrDefault(), path: m.importPath, table: m.importTable, header: m.importHeader, gen: m.gen}
+	m.requestRepaint()
+}
+
+// toggleManualCommit flips the active connection's commit mode (DBeaver's
+// auto/manual toggle). Switching back to auto with a transaction open rolls
+// it back first — silently committing on a mode change is how a half-done
+// write becomes permanent.
+func (m *model) toggleManualCommit() {
+	conn := m.activeConn()
+	if conn == nil {
+		m.toast.Show(tr("未连接"), tr("先连接一个数据库再切换提交模式"), ui.ToastWarning)
+		return
+	}
+	conn.txmu.Lock()
+	conn.manualMode = !conn.manualMode
+	m.manualCommit = conn.manualMode
+	conn.txmu.Unlock()
+	if !conn.manualMode {
+		m.gen++
+		m.txKey = txKey{conn: conn, op: "rollback", gen: m.gen}
+		m.txMsg = ""
+		m.toast.Show(tr("已切回自动提交"), tr("打开的事务已回滚"), ui.ToastInfo)
+	} else {
+		m.toast.Show(tr("手动提交模式"), tr("写语句将打开事务，手动提交或回滚"), ui.ToastInfo)
+	}
+	m.requestRepaint()
+}
+
+// commitTx / rollbackTx arm the transaction effect on the active connection.
+func (m *model) commitTx() {
+	conn := m.activeConn()
+	if conn == nil || !conn.InManualTx() {
+		return
+	}
+	m.gen++
+	m.txKey = txKey{conn: conn, op: "commit", gen: m.gen}
+	m.requestRepaint()
+}
+
+func (m *model) rollbackTx() {
+	conn := m.activeConn()
+	if conn == nil || !conn.InManualTx() {
+		return
+	}
+	m.gen++
+	m.txKey = txKey{conn: conn, op: "rollback", gen: m.gen}
+	m.requestRepaint()
+}
+
+// transposedResult swaps a result's rows and columns: each original row
+// becomes a column, the original column names become the first column's
+// values. It is a pure view transform — the underlying result is untouched,
+// so export/copy still operate on the original (DBeaver's transpose is a
+// presentation toggle). ragged rows (a short row) get empty cells.
+func transposedResult(columns []string, rows [][]string) ([]string, [][]string) {
+	if len(columns) == 0 {
+		return nil, nil
+	}
+	// The transposed header: "列" plus one label per original row (Row 1…).
+	headers := make([]string, len(rows)+1)
+	headers[0] = "列"
+	for i := range rows {
+		headers[i+1] = fmt.Sprintf(tr("行 %d"), i+1)
+	}
+	out := make([][]string, len(columns))
+	for c, name := range columns {
+		row := make([]string, len(headers))
+		row[0] = name
+		for r := range rows {
+			if c < len(rows[r]) {
+				row[r+1] = rows[r][c]
+			}
+		}
+		out[c] = row
+	}
+	return headers, out
+}
+
+// selectRows handles a row click with modifiers: Ctrl toggles one row, Shift
+// selects the range from the anchor, plain click resets to one (DBeaver's
+// grid multi-selection, built on Box.ClickModifiers).
+func (m *model) selectRows(mods gfx.Modifiers, row int, state *ui.TableState) {
+	if m.multiRows == nil {
+		m.multiRows = map[int]bool{}
+	}
+	if mods&gfx.ModifierControl != 0 {
+		if m.multiRows[row] {
+			delete(m.multiRows, row)
+		} else {
+			m.multiRows[row] = true
+		}
+		state.Select(row)
+		m.selectAnchor = row
+		return
+	}
+	if mods&gfx.ModifierShift != 0 {
+		lo, hi := m.selectAnchor, row
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		for i := lo; i <= hi; i++ {
+			m.multiRows[i] = true
+		}
+		state.Select(row)
+		return
+	}
+	// Plain click: a fresh single selection — the row IS the set, so a
+	// following Ctrl+click accumulates (DBeaver's semantics).
+	m.multiRows = map[int]bool{row: true}
+	m.selectAnchor = row
+	state.Select(row)
+}
+
+// selectedRows is the set of rows to copy: the multi-selection when it has
+// entries, otherwise the single TableState row (or all rows when none).
+func (m *model) selectedRows(state *ui.TableState, total int) []int {
+	if m.multiRows != nil {
+		out := make([]int, 0, len(m.multiRows))
+		for i := range m.multiRows {
+			if i >= 0 && i < total {
+				out = append(out, i)
+			}
+		}
+		sort.Ints(out)
+		return out
+	}
+	if sel := state.Selected(); sel >= 0 && sel < total {
+		return []int{sel}
+	}
+	return nil
+}
+
+// copyTableName puts a table's bare name (or schema-qualified when the
+// catalog spans several schemas) on the clipboard — DBeaver's "copy name".
+func (m *model) copyTableName(table string) {
+	name := table
+	if len(m.schemas) > 1 {
+		for _, s := range m.schemas {
+			for _, t := range s.Tables {
+				if t.Name == table && s.Name != "" {
+					name = s.Name + "." + t.Name
+					break
+				}
+			}
+		}
+	}
+	if err := app.SetClipboardText(name); err != nil {
+		m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
+	} else {
+		m.toast.Show(tr("已复制表名"), name, ui.ToastSuccess)
+	}
+}
+
+// --- result-grid column chooser ---------------------------------------------
+
+// toggleColumn hides or shows a named result column (DBeaver's column
+// chooser). The first column cannot hide — it is the frozen identity column.
+func (m *model) toggleColumn(name string, index int) {
+	if index == 0 {
+		return
+	}
+	if m.hiddenCols == nil {
+		m.hiddenCols = map[string]bool{}
+	}
+	m.hiddenCols[name] = !m.hiddenCols[name]
+	m.requestRepaint()
+}
+
+// columnVisible answers whether a result column is showing.
+func (m *model) columnVisible(name string, index int) bool {
+	if index == 0 {
+		return true // the frozen identity column stays
+	}
+	return !m.hiddenCols[name]
+}
+
+// visibleIndices maps the grid's source columns to the visible ones, so the
+// textGrid's rows carry only shown cells while sort/select use source indices.
+func (m *model) visibleIndices(res *resultView) []int {
+	out := make([]int, 0, len(res.Columns))
+	for i, c := range res.Columns {
+		if m.columnVisible(c, i) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// visibleRows projects a result's rows onto the visible columns.
+func (m *model) visibleRows(res *resultView, indices []int) [][]string {
+	out := make([][]string, len(res.Rows))
+	for r, row := range res.Rows {
+		cells := make([]string, len(indices))
+		for j, i := range indices {
+			if i < len(row) {
+				cells[j] = row[i]
+			}
+		}
+		out[r] = cells
+	}
+	return out
+}
+
+// --- persistence ---
+
+// cellDetailText returns the full text of the selected cell plus its column
+// name (DBeaver's value viewer content). ok is false when no cell is picked.
+func (m *model) cellDetailText() (name, value string, ok bool) {
+	v, ok := m.cellValue()
+	if !ok {
+		return "", "", false
+	}
+	name = "?"
+	if m.cellCol < len(m.result.Columns) {
+		name = m.result.Columns[m.cellCol]
+	}
+	if v == NULLMark {
+		v = "NULL"
+	}
+	return name, v, true
+}
+
+// copyCell puts one cell's raw value on the clipboard (DBeaver's copy cell;
+// a NULL copies nothing but the empty string).
+func (m *model) copyCell() {
+	v, ok := m.cellValue()
+	if !ok {
+		return
+	}
+	if err := app.SetClipboardText(v); err != nil {
+		m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
+	} else {
+		col := "?"
+		if m.cellCol < len(m.result.Columns) {
+			col = m.result.Columns[m.cellCol]
+		}
+		m.toast.Show(tr("已复制单元格"), col+" = "+firstLine(v), ui.ToastSuccess)
+	}
+}
+
+// useCellInFilter puts the selected cell's column and value into the data
+// tab's column filter and opens that tab (DBeaver's "use value in filter").
+func (m *model) useCellInFilter() {
+	v, ok := m.cellValue()
+	if !ok {
+		return
+	}
+	if m.cellCol >= len(m.result.Columns) {
+		return
+	}
+	m.browseColFilter = m.result.Columns[m.cellCol]
+	m.browseColValue = v
+	m.tab = tabData
+	m.requestRepaint()
+}
+
+// moveCell moves the cell cursor left or right within the selected row
+// (keyboard cell navigation on a row grid).
+func (m *model) moveCell(delta int) {
+	if m.result == nil || m.queryGrid.Selected() < 0 {
+		return
+	}
+	n := len(m.result.Columns)
+	next := m.cellCol + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= n {
+		next = n - 1
+	}
+	m.cellCol = next
+	m.requestRepaint()
+}
+
+// browseCellValue is the browse grid's picked cell: the selected row, the
+// column the last click landed in (the whole row when no column is known).
+func (m *model) browseCellValue() (string, bool) {
+	if m.browseData == nil {
+		return "", false
+	}
+	sel := m.browseGrid.Selected()
+	if sel < 0 || sel >= len(m.browseData.Rows) {
+		return "", false
+	}
+	col := m.editCol
+	if col < 0 || col >= len(m.browseData.Rows[sel]) {
+		return "", false
+	}
+	return m.browseData.Rows[sel][col], true
+}
+
+// useBrowseCellInFilter hands the browse cell's column and value to the data
+// tab's column filter.
+func (m *model) useBrowseCellInFilter() {
+	if m.browseData == nil {
+		return
+	}
+	sel := m.browseGrid.Selected()
+	if sel < 0 || sel >= len(m.browseData.Rows) || m.editCol >= len(m.browseData.Columns) {
+		return
+	}
+	m.browseColFilter = m.browseData.Columns[m.editCol]
+	m.browseColValue = m.browseData.Rows[sel][m.editCol]
+	m.startBrowse(m.browseSchema, m.browseTable, 1)
+}
+
+// fitColumnsFor measures one grid's columns by content: the widest cell of
+// each column (clamped to a sane range) decides its width. Approximate by
+// runes — CJK counts one, which under-sells wide glyphs, but the result is
+// far better than a fixed 170 and costs one pass over the rows.
+func fitColumnsFor(cols []string, rows [][]string) []components.TableColumn {
+	out := make([]components.TableColumn, len(cols))
+	for i := range cols {
+		w := len([]rune(cols[i])) + 2 // the header itself, plus padding
+		for _, row := range rows {
+			if i < len(row) {
+				if n := len([]rune(row[i])); n > w {
+					w = n
+				}
+			}
+		}
+		if w < 6 {
+			w = 6
+		}
+		if w > 60 {
+			w = 60
+		}
+		out[i] = components.TableColumn{Width: float32(8 * w)}
+	}
+	return out
+}
+
+// toggleTheme flips light/dark in place: the page reads the theme through
+// the model's pointer every frame, so the window repaints in the other
+// appearance on the next frame (the lastTheme cache follows too, since the
+// tree's row content reads it between paints). The choice persists.
+func (m *model) toggleTheme() {
+	if m.themePtr == nil {
+		return
+	}
+	if m.settings.DarkTheme {
+		*m.themePtr = gfx.LightTheme()
+		m.settings.DarkTheme = false
+	} else {
+		*m.themePtr = gfx.DarkTheme()
+		m.settings.DarkTheme = true
+	}
+	if m.lastTheme != nil {
+		t := *m.themePtr
+		m.lastTheme = &t
+	}
+	saveSettings(m.settings)
+	m.requestRepaint()
+}
+
+// applyStoredTheme puts the persisted choice on the theme pointer before the
+// window paints (main, after newTestPage): a saved dark session opens dark.
+// toggleLanguage switches between zh and en and persists the choice. The
+// translated chrome uses tr(); strings without a translation stay in Chinese.
+func (m *model) toggleLanguage() {
+	next := "en"
+	if uiLang == "en" {
+		next = "zh"
+	}
+	if setLanguage(next) {
+		m.settings.Language = next
+		saveSettings(m.settings)
+		m.requestRepaint()
+	}
+}
+
+func (m *model) applyStoredTheme() {
+	if m.themePtr == nil {
+		return
+	}
+	if m.settings.DarkTheme {
+		*m.themePtr = gfx.DarkTheme()
+	} else {
+		*m.themePtr = gfx.LightTheme()
+	}
+	if m.lastTheme != nil {
+		t := *m.themePtr
+		m.lastTheme = &t
+	}
+}
+
+// generateInsertsFromBrowse writes the browsed page's rows as a full INSERT
+// script into a new console (the tree's 生成全部 INSERT): sqlOf serializes
+// what the data tab holds — the current page, NULLs as NULL, quotes doubled.
+// An empty browse asks for the table first.
+func (m *model) generateInsertsFromBrowse(schema, table string) {
+	if m.activeConn() == nil {
+		return
+	}
+	if m.browseTable != table || m.browseData == nil || len(m.browseData.Rows) == 0 {
+		m.toast.Show(tr("数据未加载"), tr("先在数据页签打开这张表（点目录里的表），再生成含数据的 INSERT"), ui.ToastWarning)
+		return
+	}
+	script := string(sqlOf(m.browseData, table))
+	m.tab = tabQuery
+	m.newConsole()
+	m.activeConsole().Text = script
+	m.query.SetText(script)
+	m.requestRepaint()
+}
+
+// copyResultAs writes the whole result to the clipboard in a chosen format
+// (the export menu's "复制为" items): the same serializers the file exports
+// use, minus the file. A toast names the shape that landed.
+func (m *model) copyResultAs(kind string) {
+	if m.result == nil || len(m.result.Rows) == 0 {
+		m.toast.Show(tr("没有可复制的结果"), tr("先运行一条查询"), ui.ToastWarning)
+		return
+	}
+	var data []byte
+	switch kind {
+	case "md":
+		data = markdownOf(m.result)
+	default:
+		data = csvOf(m.result)
+	}
+	if err := app.SetClipboardText(string(data)); err != nil {
+		m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
+	} else {
+		m.toast.Show(tr("已复制"), fmt.Sprintf(tr("%d 行 × %d 列（%s）"), len(m.result.Rows), len(m.result.Columns), strings.ToUpper(kind)), ui.ToastSuccess)
+	}
+}
+
+// --- persistence ---
+
+func (m *model) switchConn(name string) {
+	if _, ok := m.conns[name]; ok {
+		m.activeKey = name
+		m.schemas, m.schemaErr = nil, ""
+		m.result, m.messages, m.runErr, m.running = nil, nil, "", false
+		m.results, m.resultIdx = nil, 0
+		m.browseData, m.browseErr, m.browsing = nil, "", false
+		m.browseColFilter, m.browseColValue = "", ""
+		m.detail, m.detailErr, m.detailLoading = nil, "", false
+		m.startLoad()
+	}
+}
+
+// newTestPage builds the page with the model's invalidator wired, so a key
+// armed inside one paint gets its declaring repaint.
+func newTestPage(m *model) *ui.Page {
+	// The page reads the theme through this pointer every frame, so flipping
+	// *m.themePtr in place switches light/dark at runtime (currentTheme
+	// notices the value changed and bumps its epoch). The light preset is the
+	// default; applyStoredTheme puts a persisted dark choice on it.
+	m.themeValue = gfx.LightTheme()
+	m.themePtr = &m.themeValue
+	// The model owns the identity tree: the drag callbacks decode a source
+	// id through it (nameOf) — gfx.Tree.Text renders the Hit's word.
+	m.idTree = &gfx.Tree{}
+	return ui.NewPage(ui.PageConfig{View: m.page, Invalidator: &m.inv, Theme: m.themePtr, Tree: m.idTree})
+}
+
+// --- flags and entry ---
+
+// flagConnect reads -connect from the command line.
+func flagConnect() string {
+	for i := 1; i < len(os.Args)-1; i++ {
+		if os.Args[i] == "-connect" {
+			return os.Args[i+1]
+		}
+	}
+	return ""
+}
+
+func config() app.Config {
+	cfg := app.Config{Title: "VivaStudio", Width: 1120, Height: 720, MinWidth: 820, MinHeight: 560}
+	// Restore the last session's window frame. A zero frame lets the system
+	// place the window; maximized geometry is deliberately not restored — the
+	// framework suppresses frame reports while maximized, so the saved frame
+	// is the floating one, and reapplying it floating is the honest behavior.
+	if m_lastSettings != nil && m_lastSettings.Frame.W > 0 && m_lastSettings.Frame.H > 0 {
+		cfg.Origin = &ui.Point{X: m_lastSettings.Frame.X, Y: m_lastSettings.Frame.Y}
+		cfg.Width, cfg.Height = int(m_lastSettings.Frame.W), int(m_lastSettings.Frame.H)
+	}
+	// OnFrameChange records the floating frame; the save is a tiny JSON
+	// rename, cheap enough to run on every report.
+	cfg.OnFrameChange = func(frame gfx.Rect) {
+		if m_lastSettings != nil {
+			m_lastSettings.Frame = frameRect{X: frame.X, Y: frame.Y, W: frame.Width, H: frame.Height}
+			saveSettings(*m_lastSettings)
+		}
+	}
+	return cfg
+}
+
+// m_lastSettings carries the loaded settings into config(); set in main
+// before the window opens.
+var m_lastSettings *settings
+
+// m_current is the one model of the running window: the drag callbacks in
+// layout.go read it (they are declared per paint, but the profile-name decode
+// happens outside one). Tests set it through newTestModel's open().
+var m_current *model
+
+// saveEditorSession snapshots the console editor into settings before it is
+// persisted (window close): the active console's live text is synced first,
+// then every console's text and the active index are stored.
+func (m *model) saveEditorSession() {
+	m.syncConsole()
+	texts := make([]string, len(m.consoles))
+	for i, con := range m.consoles {
+		texts[i] = con.Text
+	}
+	m.settings.EditorSession = editorSession{Texts: texts, Active: m.consoleIdx}
+}
+
+func main() {
+	// A native-boundary panic must leave a trace: the user reported a crash
+	// during "保存并连接" with MySQL, and a GUI process has no console.
+	if dir, err := profileDir(); err == nil {
+		_ = os.MkdirAll(dir, 0o700)
+		if f, err := os.OpenFile(filepath.Join(dir, "crash.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			log.SetOutput(f)
+			defer f.Close()
+		}
+	}
+	app.SetFaultHandler(func(f app.Fault) {
+		log.Printf("FAULT where=%s message=%s\n%s", f.Where, f.Message, f.Stack)
+	})
+
+	m := newModel()
+	m_current = m
+	page := newTestPage(m)
+	// The persisted appearance lands on the theme pointer before the window
+	// paints: a saved dark session opens dark.
+	m.applyStoredTheme()
+
+	if name := flagConnect(); name != "" {
+		m.deferConnect(name)
+	} else if m.settings.LastConnect != "" {
+		// Opt-in pre-connect of the last session's connection.
+		m.deferConnect(m.settings.LastConnect)
+	}
+
+	// Run the model's own page — not ui.Run, which would wrap the view in a
+	// fresh Page without the model's Theme pointer, identity tree and
+	// invalidator (the runtime theme switch and drag decode hang off those).
+	var canvas gfx.Canvas
+	if err := app.RunCanvas(page.Config(config()), &canvas); err != nil {
+		log.Fatal(err)
+	}
+	// The editor is session state: persist the consoles before the settings.
+	m.saveEditorSession()
+	saveSettings(m.settings)
+}
