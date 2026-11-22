@@ -65,6 +65,9 @@ func (m *model) page(c ui.C) {
 	if m.designApplyKey.gen > 0 && m.designApplyKey.conn != nil {
 		ui.Effect(c, m.designApply, m.designApplyKey)
 	}
+	if m.batchKey.gen > 0 && m.batchKey.conn != nil {
+		ui.Effect(c, m.batch, m.batchKey)
+	}
 	if m.sessKey.gen > 0 && m.sessKey.conn != nil {
 		ui.Effect(c, m.sessList, m.sessKey)
 	}
@@ -110,6 +113,8 @@ func (m *model) page(c ui.C) {
 	m.confirmDialog(c)
 	m.paramDialog(c)
 	m.prefsDialog(c)
+	m.batchEditDialog(c)
+	m.cellViewerDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
@@ -632,28 +637,30 @@ func (m *model) dataPane(c ui.C) {
 			// The footer: page rows, the filter, the picked cell.
 			sel := m.browseGrid.Selected()
 			m.gridFooter(c, len(m.browseData.Rows), m.browseColValue != "", m.editCol, sel, sel >= 0)
-			// The browse grid's context menu: edit the cell in place, copy
-			// it, or hand it to the column filter.
+			// The browse grid's context menu. Viva's Table reports row clicks
+			// only, so every cell action first asks for its column via the
+			// chooser popover, then dispatches on the picked column.
 			ui.ContextMenu(c, t, func(menu *ui.MenuItems) {
-				if menu.Item(tr("编辑单元格")).Clicked() {
-					c.After(func() { m.editCell() })
+				if menu.Item(tr("编辑单元格…")).Clicked() {
+					c.After(func() { m.pickColumnFor("edit") })
 				}
-				if menu.Item(tr("复制单元格")).Clicked() {
-					c.After(func() {
-						if v, ok := m.browseCellValue(); ok {
-							if err := app.SetClipboardText(v); err == nil {
-								m.toast.Show(tr("已复制单元格"), v, ui.ToastSuccess)
-							}
-						}
-					})
+				if menu.Item(tr("查看单元格全文…")).Clicked() {
+					c.After(func() { m.pickColumnFor("view") })
 				}
-				if menu.Item(tr("在过滤器中使用")).Clicked() {
-					c.After(func() { m.useBrowseCellInFilter() })
+				if menu.Item(tr("复制单元格…")).Clicked() {
+					c.After(func() { m.pickColumnFor("copy") })
+				}
+				if menu.Item(tr("在过滤器中使用…")).Clicked() {
+					c.After(func() { m.pickColumnFor("filter") })
+				}
+				if menu.Item(tr("批量编辑…")).Clicked() {
+					c.After(func() { m.pickColumnFor("batch") })
 				}
 				if menu.Item(tr("调整列宽")).Clicked() {
 					c.After(func() { m.fitColumns = true; m.requestRepaint() })
 				}
 			})
+			m.columnPickPopover(c, t)
 		}
 		// The inline editor: a small popup over the open cell. Enter (or the
 		// ✓) commits through the write guard; Esc discards.

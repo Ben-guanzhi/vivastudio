@@ -99,3 +99,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **数据对比**：对比页新增 结构/数据 双模式（`diff_ui.go` + `datadiff.go`）。数据模式把当前连接的表与另一活动连接的同名表按键列（主键；无主键退化整行）逐行比对，两侧各取前 5000 行：统计 仅左/仅右/变更/相同 + 差异表（键、差异类型、变更列、两侧行摘要）；公共列大小写不敏感匹配，NULL 与空串严格区分。
 
 - **锁监视**：会话页新增 会话/锁 双视图（`locks.go` / `sessions_ui.go`）。锁视图按引擎读取锁与阻塞（PG `pg_locks`+`pg_stat_activity`、MySQL `information_schema.innodb_trx`、MSSQL `sys.dm_exec_requests` 仅等待/阻塞、Oracle `v$session` 仅阻塞），显示 等待/已授予 状态与等待计数；结束持锁会话复用会话 kill 语句（`KILL` / `pg_terminate_backend` / `ALTER SYSTEM KILL SESSION`），同样两段确认；SQLite/DM 显式提示不支持。
+
+- **数据编辑增强**：修复 browse 网格的列感知缺陷（Viva Table 只报行点击，编辑/复制/过滤三个菜单项此前实际不可用）——新增列选择 popover（`pickColumnFor`/`chooseColumn`），单元格格动作先选列再分发。新增 批量编辑（选中多行 + 一列统一改值，逐行生成主键定位的 UPDATE，␀→NULL、数字列裸数字，后台 effect 顺序执行后刷新当前页）与 单元格全文查看器（长文本/BLOB 值的只读弹窗，带字符数与复制全文）。

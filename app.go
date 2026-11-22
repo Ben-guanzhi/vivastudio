@@ -173,6 +173,19 @@ type lockKey struct {
 	gen  int
 }
 
+// batchKey names one batch column edit: the generated UPDATE statements
+// (joined with \x01) run on the connection in order.
+type batchKey struct {
+	conn  *dbConn
+	stmts string
+	gen   int
+}
+
+// batchOutcome reports how many UPDATE statements ran.
+type batchOutcome struct {
+	Count int
+}
+
 // sessKey names one session-list read for the active connection.
 type sessKey struct {
 	conn *dbConn
@@ -417,6 +430,28 @@ type model struct {
 	insertCols  []dbcore.ColumnInfo
 	insertTexts []string
 	insertErr   string
+
+	// column picker for the browse grid: Viva's Table reports row clicks only,
+	// so the cell actions (edit/copy/filter/view/batch) ask for the column via
+	// this popover, then dispatch on the chosen one.
+	colPickOpen bool
+	colPickFor  string // "edit" | "copy" | "filter" | "view" | "batch"
+
+	// batch column edit: set one value on every selected row.
+	batchOpen     bool
+	batchCol      string
+	batchValue    string
+	batchErr      string
+	batchCount    int
+	batchApplying bool
+
+	batchKey batchKey
+	batch    *ui.EffectState[batchOutcome, batchKey]
+
+	// large-value viewer: one browse cell's full text (BLOB/CLOB/long text).
+	cellViewerOpen bool
+	cellViewerCol  string
+	cellViewerText string
 
 	// foldersOpen tracks which navigator connection folders are expanded.
 	foldersOpen map[string]bool
@@ -924,6 +959,21 @@ func newModel() *model {
 			return o, err
 		}
 		return importOutcome{Rows: inserted, Table: k.table}, nil
+	})
+	// The batch column edit: run the generated PK-keyed UPDATE statements in
+	// order; a failed one stops the batch and reports.
+	m.batch = ui.NewEffectKeyed(func(ctx context.Context, k batchKey) (o batchOutcome, err error) {
+		defer guardEffect("batchedit", &err)
+		for _, stmt := range strings.Split(k.stmts, "\x01") {
+			if strings.TrimSpace(stmt) == "" {
+				continue
+			}
+			if _, e := k.conn.execOneArgs(ctx, stmt); e != nil {
+				return o, e
+			}
+			o.Count++
+		}
+		return o, nil
 	})
 	// The transfer wizard: read the source table (paged, capped) and write it
 	// into a target table on the chosen connection — the same transactional
@@ -1439,6 +1489,19 @@ func (m *model) adopt() {
 			m.planOutcome = out
 		}
 		m.tab = tabPlan
+		m.requestRepaint()
+	}
+	// The batch edit lands: report and refresh the browsed page.
+	if out, err, ok := m.batch.Take(); ok {
+		m.batchApplying = false
+		if err != nil {
+			m.batchErr = firstLine(err.Error())
+			m.toast.Show(tr("批量编辑失败"), m.batchErr, ui.ToastError)
+		} else {
+			m.batchOpen = false
+			m.toast.Show(tr("批量编辑完成"), fmt.Sprintf(tr("%d 条 UPDATE"), out.Count), ui.ToastSuccess)
+			m.startBrowse(m.browseSchema, m.browseTable, 1)
+		}
 		m.requestRepaint()
 	}
 	// The data comparison lands: keep the report or the reason it failed.
@@ -2212,6 +2275,163 @@ func (m *model) armDataCompare() {
 	}
 	m.cmpRunning = true
 	m.cmpErr = ""
+	m.requestRepaint()
+}
+
+// pickColumnFor opens the browse grid's column chooser for one cell action
+// (Viva's Table reports row clicks only, so the column is asked explicitly).
+func (m *model) pickColumnFor(action string) {
+	if m.browseData == nil || len(m.browseData.Columns) == 0 {
+		return
+	}
+	if action == "batch" {
+		if n := len(m.selectedRows(&m.browseGrid, len(m.browseData.Rows))); n == 0 {
+			m.toast.Show(tr("未选中行"), tr("先在网格里选中要编辑的行"), ui.ToastWarning)
+			m.requestRepaint()
+			return
+		}
+	}
+	m.colPickFor = action
+	m.colPickOpen = true
+	m.requestRepaint()
+}
+
+// chooseColumn applies the picked column and dispatches the pending action.
+func (m *model) chooseColumn(i int) {
+	m.colPickOpen = false
+	if m.browseData == nil || i < 0 || i >= len(m.browseData.Columns) {
+		m.colPickFor = ""
+		m.requestRepaint()
+		return
+	}
+	m.editCol = i
+	action := m.colPickFor
+	m.colPickFor = ""
+	switch action {
+	case "edit":
+		m.editCell()
+	case "copy":
+		if v, ok := m.browseCellValue(); ok {
+			if err := app.SetClipboardText(v); err == nil {
+				m.toast.Show(tr("已复制单元格"), firstLine(v), ui.ToastSuccess)
+			}
+		}
+	case "filter":
+		m.useBrowseCellInFilter()
+	case "view":
+		m.openCellViewer()
+	case "batch":
+		m.batchCol = m.browseData.Columns[i]
+		m.batchOpen = true
+	}
+	m.requestRepaint()
+}
+
+// openCellViewer opens one browse cell's full text (long text / BLOB-ish
+// values read better in the viewer than clipped in a grid column).
+func (m *model) openCellViewer() {
+	if m.browseData == nil {
+		return
+	}
+	sel := m.browseGrid.Selected()
+	if sel < 0 || sel >= len(m.browseData.Rows) || m.editCol < 0 || m.editCol >= len(m.browseData.Columns) {
+		return
+	}
+	m.cellViewerCol = m.browseData.Columns[m.editCol]
+	m.cellViewerText = m.browseData.Rows[sel][m.editCol]
+	m.cellViewerOpen = true
+	m.requestRepaint()
+}
+
+// openBatchEdit seeds the batch editor from the current selection.
+func (m *model) openBatchEdit() {
+	if m.browseData == nil || m.browseTable == "" {
+		return
+	}
+	m.batchCount = len(m.selectedRows(&m.browseGrid, len(m.browseData.Rows)))
+	if m.batchCount == 0 {
+		m.toast.Show(tr("未选中行"), tr("先在网格里选中要编辑的行"), ui.ToastWarning)
+		return
+	}
+	m.batchErr = ""
+	m.batchValue = ""
+	m.batchOpen = true
+	m.requestRepaint()
+}
+
+// buildBatchStmts generates one PK-keyed UPDATE per selected row setting the
+// chosen column to the dialog's value. The NULL glyph writes an explicit NULL.
+func (m *model) buildBatchStmts() ([]string, error) {
+	pks := m.browsePKColumns()
+	if len(pks) == 0 {
+		return nil, errors.New(tr("批量编辑需要表有主键，且浏览列包含主键列"))
+	}
+	idx := map[string]int{}
+	for i, name := range m.browseData.Columns {
+		idx[name] = i
+	}
+	colPos := make([]int, len(pks))
+	for i, pk := range pks {
+		p, ok := idx[pk]
+		if !ok {
+			return nil, fmt.Errorf(tr("浏览列不包含主键列 %s"), pk)
+		}
+		colPos[i] = p
+	}
+	rows := m.selectedRows(&m.browseGrid, len(m.browseData.Rows))
+	if len(rows) == 0 {
+		return nil, errors.New(tr("先选中要编辑的行"))
+	}
+	// The value's literal spelling follows the target column's declared type:
+	// a numeric column takes a bare number, everything else a quoted string.
+	colType := ""
+	if cols, ok := m.tableColumnsOf(m.browseSchema, m.browseTable); ok {
+		for _, c := range cols {
+			if strings.EqualFold(c.Name, m.batchCol) {
+				colType = c.Type
+				break
+			}
+		}
+	}
+	var stmts []string
+	for _, r := range rows {
+		var conds []string
+		for i, pk := range pks {
+			cell := m.browseData.Rows[r][colPos[i]]
+			conds = append(conds, fmt.Sprintf("%s = %s", pk, sqlLiteral(cell, "int")))
+		}
+		stmts = append(stmts, fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s;",
+			m.browseTable, m.batchCol, sqlLiteral(m.batchValue, colType), strings.Join(conds, " AND ")))
+	}
+	return stmts, nil
+}
+
+// submitBatchEdit validates the dialog and arms the batch effect.
+func (m *model) submitBatchEdit() {
+	if m.batchApplying {
+		return
+	}
+	if strings.TrimSpace(m.batchCol) == "" {
+		m.batchErr = tr("先选择目标列")
+		m.requestRepaint()
+		return
+	}
+	stmts, err := m.buildBatchStmts()
+	if err != nil {
+		m.batchErr = firstLine(err.Error())
+		m.requestRepaint()
+		return
+	}
+	conn := m.activeConn()
+	if conn == nil {
+		m.batchErr = tr("没有活动连接")
+		m.requestRepaint()
+		return
+	}
+	m.gen++
+	m.batchKey = batchKey{conn: conn, stmts: strings.Join(stmts, "\x01"), gen: m.gen}
+	m.batchApplying = true
+	m.batchErr = ""
 	m.requestRepaint()
 }
 
