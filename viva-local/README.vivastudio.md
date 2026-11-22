@@ -16,10 +16,12 @@ replace github.com/vivaui/viva => ./viva-local
 
 | 文件 | 改动 |
 |---|---|
-| `components/textarea.go` | 把私有的 `paintLine` 字段导出为 `PaintLine`，并在绘制时优先使用它（保留原私有字段不动，向后兼容） |
-| `ui/field.go` | 给 `ui.Field` 加同名的公开字段 `PaintLine`，`FieldArea` 构造 snapshot 时把它带上 |
+| `components/textarea.go` | 把私有的 `paintLine` 字段**重命名导出**为 `PaintLine`（绘制处的两处引用一并改名） |
+| `ui/field.go` | 给 `ui.Field` 加同名的公开字段 `PaintLine`，`FieldArea` 构造 snapshot 时把它透传下去 |
 
-除此之外，本目录与上游 v0.6.5 **完全一致**（复制自模块缓存，删去了测试文件与 demo/gallery 等无关的 internal 包）。
+**为什么可以直接重命名私有字段而不必保留它**：全模块搜索确认 `paintLine` 只有声明与读取，**没有任何赋值点**——它是预留却从未接通的钩子。外部包本就碰不到私有字段，内部无人写它，所以导出重命名对任何人都不构成破坏。
+
+除此之外，本目录与上游 v0.6.5 **完全一致**（复制自模块缓存，删去了测试文件与 demo/gallery 等无关的 internal 包；已用逐文件哈希比对核实，仅上述两文件不同）。
 
 ## 效果
 

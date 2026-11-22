@@ -48,7 +48,6 @@ type TextareaSnapshot struct {
 	// different widths lays them out itself (see Canvas.LabelRuns, which does
 	// it for a fixed-pitch row).
 	PaintLine   func(*gfx.Canvas, string, gfx.Rect, gfx.TextStyle)
-	paintLine   func(*gfx.Canvas, string, gfx.Rect, gfx.TextStyle)
 	ID            gfx.ID
 	Label         string
 	Value         string
@@ -354,10 +353,8 @@ func textareaPaintRows(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect, val
 			// An empty box has its caret at the start, in front of the hint.
 			textareaPlaceCaret(canvas, theme, layout, lineBounds, origin, focused && snapshot.ShowCaret && !snapshot.Disabled)
 		}
-		if paintLine := snapshot.PaintLine; paintLine != nil {
-			paintLine(canvas, line, labelBounds, style)
-		} else if snapshot.paintLine != nil {
-			snapshot.paintLine(canvas, line, labelBounds, style)
+		if snapshot.PaintLine != nil {
+			snapshot.PaintLine(canvas, line, labelBounds, style)
 		} else {
 			canvas.Label(line, labelBounds, style)
 		}

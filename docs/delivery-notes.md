@@ -135,7 +135,7 @@
 - **i18n 覆盖守卫**：新增 UI 文件必须加入 `i18n_coverage_test.go` 的清单，新增中文串必须进 `i18n.go`；CI 会因此失败。
 - **每项改动四道验证**：`go build ./...`、`go vet ./...`、`go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .`、`go test ./...`（剪贴板相关的三个 flake 测试在 CI 中显式跳过）。
 - **插件模块独立验证**：`GOWORK=off` 下于 `cmd/viva-sqlplugin` 单独 build / vet / test。
-- **UI 框架是本地副本**：`go.mod` 的 `replace github.com/vivaui/viva => ./viva-local` 指向仓库内的框架副本（v0.6.5）。它只为两处改动（导出 `components.TextareaSnapshot.PaintLine`、给 `ui.Field` 加同名字段），其余与上游一致。**升级框架或改这处扩展时，先读 [`viva-local/README.vivastudio.md`](../viva-local/README.vivastudio.md)**（含同步上游的完整步骤）；上游合并后可删掉 `replace` 与该目录。
+- **UI 框架是本地副本**：`go.mod` 的 `replace github.com/vivaui/viva => ./viva-local` 指向仓库内的框架副本（v0.6.5）。它只为两处改动（把 `components.TextareaSnapshot` 的私有 `paintLine` 重命名导出为 `PaintLine`、给 `ui.Field` 加同名字段并透传），其余与上游逐文件哈希一致。**升级框架或改这处扩展时，先读 [`viva-local/README.vivastudio.md`](../viva-local/README.vivastudio.md)**（含同步上游的完整步骤）；上游合并后可删掉 `replace` 与该目录。**可直接提交给上游的 PR 描述见 [`upstream-pr-textarea-paintline.md`](upstream-pr-textarea-paintline.md)**。
 
 ---
 
