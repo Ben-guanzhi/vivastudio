@@ -109,7 +109,9 @@ type resultView struct {
 }
 
 // rowCap bounds a materialized result so a stray SELECT * cannot exhaust
-// memory. Streaming keeps reading for export past this; the grid view stops.
+// memory. It is a DISPLAY bound: the grid stops here, and the export does
+// not — an export reads to its own, higher bound (exportlimit.go), because
+// a file that quietly inherited this one dropped rows the user asked for.
 const rowCap = 5000
 
 // dbConn is one open connection with its cancellation scope, transaction

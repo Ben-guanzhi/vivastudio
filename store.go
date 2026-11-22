@@ -92,6 +92,12 @@ type settings struct {
 	// Zero uses the default (200). Changing it reloads page 1.
 	PageSize int `json:"pageSize,omitempty"`
 
+	// ExportRowLimit bounds how many rows one export writes. It is separate
+	// from the grid's display cap: a file that silently inherits the grid's
+	// 5000-row view limit has dropped rows the user asked for. Zero uses the
+	// default (100000).
+	ExportRowLimit int `json:"exportRowLimit,omitempty"`
+
 	// Language is the UI language code ("zh" default, "en" available).
 	// Empty means the default. Strings without a translation fall back to
 	// the source (Chinese) text, so adding a language never blanks the UI.

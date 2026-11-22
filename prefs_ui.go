@@ -17,6 +17,7 @@ func (m *model) openPrefs() {
 		m.prefLang = "zh"
 	}
 	m.prefPageSize = strconv.Itoa(m.pageSize())
+	m.prefExportCap = strconv.Itoa(m.exportCap())
 	m.prefGuard = strconv.Itoa(m.settings.GuardLevel)
 	m.prefEngine = "postgresql"
 	m.prefPluginPath = m.settings.PluginPaths[m.prefEngine]
@@ -101,6 +102,15 @@ func (m *model) prefsDialog(c ui.C) {
 				ui.Select(c, &m.prefPageSize, m.pageSizeOptions(), func(s string) string { return s }).Width(160)
 				if n, err := strconv.Atoi(m.prefPageSize); err == nil {
 					m.setPageSize(n)
+				}
+			})
+			// The export bound is separate from the grid's page size and from
+			// the grid's display cap: a file is not a screen.
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(c, tr("导出行数上限")).FontSize(11).Muted().Width(150)
+				ui.Select(c, &m.prefExportCap, exportRowCapChoices, exportCapLabel).Width(160)
+				if n, err := strconv.Atoi(m.prefExportCap); err == nil {
+					m.setExportCap(n)
 				}
 			})
 

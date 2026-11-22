@@ -363,19 +363,26 @@ type xferOutcome struct {
 }
 
 // multiExportKey names one multi-table export run: the connection, the chosen
-// tables (schema\x00table keys), the format and the output directory.
+// tables (schema\x00table keys), the format, the output directory and the row
+// bound each table is read to.
 type multiExportKey struct {
 	conn   *dbConn
 	tables string // selected table keys joined with "\x01" (comparable)
 	kind   string
 	dir    string
+	limit  int
 	gen    int
 }
 
-// multiExportOutcome reports how many files were written and any partial error.
+// multiExportOutcome reports how many files were written, how many rows were
+// left out of them, and any partial error.
 type multiExportOutcome struct {
 	Files int
-	Err   string
+	// Dropped counts the tables whose rows did not all fit the bound. The
+	// wizard names them: a file that is short without saying so is the
+	// failure this field exists to prevent.
+	Dropped []string
+	Err     string
 }
 
 // importKey names one CSV import: the file, the target table and whether the
@@ -725,6 +732,10 @@ type model struct {
 	multiErr     string
 	multiRunning bool
 	multiDone    string
+	// multiDropped names the tables whose rows did not all fit the export's
+	// bound. The wizard lists them: a short file that says nothing is the
+	// failure this field exists to prevent.
+	multiDropped []string
 
 	// last connect failure (the toast shows it; this keeps it inspectable)
 	connectErr string
@@ -771,6 +782,8 @@ type model struct {
 	prefOpen       bool
 	prefLang       string
 	prefPageSize   string
+	// prefExportCap is the preferences dialog's export row bound choice.
+	prefExportCap string
 	prefGuard      string
 	prefEngine     string
 	prefPluginPath string
@@ -1604,13 +1617,17 @@ func newModel() *model {
 		keyCols := primaryKeyOf(ctx, k.left, k.schema, k.leftTable)
 		return diffRowsetsReport(rowset{Columns: leftCols, Rows: leftRows}, rowset{Columns: rightCols, Rows: rightRows}, keyCols, 500), nil
 	})
-	// The multi-table export: read each chosen table's first page and write one
-	// file per table into the chosen directory. File I/O and catalog reads stay
-	// off the window thread; the outcome lands as a toast and a status line.
+	// The multi-table export: read each chosen table to the export's own row
+	// bound and write one file per table into the chosen directory. File I/O
+	// and catalog reads stay off the window thread; the outcome lands as a
+	// toast and a status line.
 	m.multi = ui.NewEffectKeyed(func(ctx context.Context, k multiExportKey) (o multiExportOutcome, err error) {
 		defer guardEffect("multiexport", &err)
-		written, werr := runMultiExport(ctx, k)
-		return multiExportOutcome{Files: written, Err: werr}, err
+		o, fatal := runMultiExport(ctx, k)
+		if fatal != "" {
+			o.Err = fatal
+		}
+		return o, nil
 	})
 	// The dialog's 测试连接: open, then immediately close — the probe only
 	// answers "these parameters work". It runs the same openConnection the
@@ -2165,7 +2182,8 @@ func (m *model) adopt() {
 		}
 		m.requestRepaint()
 	}
-	// The multi-table export lands: report files written, close the wizard.
+	// The multi-table export lands: report files written, name any table
+	// whose rows did not all fit the bound, close the wizard.
 	if out, err, ok := m.multi.Take(); ok {
 		m.multiRunning = false
 		if err != nil || out.Err != "" {
@@ -2178,7 +2196,20 @@ func (m *model) adopt() {
 		} else {
 			m.multiOpen = false
 			m.multiDone = fmt.Sprintf(tr("已导出 %d 个文件"), out.Files)
-			m.toast.Show(tr("多表导出完成"), m.multiDone, ui.ToastSuccess)
+			// A short file that says nothing is the failure this line
+			// prevents: the user cannot tell a full export from a
+			// truncated one by looking at the file.
+			if len(out.Dropped) > 0 {
+				m.multiDropped = out.Dropped
+				multiCap := resolveExportCap(m.settings.ExportRowLimit)
+				m.multiDone += " · " + fmt.Sprintf(tr("%d 张表达到导出上限"), len(out.Dropped))
+				m.toast.Show(tr("部分表被截断"),
+					fmt.Sprintf(tr("%d 张表达到上限 %s 行，其余行未导出"), len(out.Dropped), formatThousands(multiCap)),
+					ui.ToastWarning)
+			} else {
+				m.multiDropped = nil
+				m.toast.Show(tr("多表导出完成"), m.multiDone, ui.ToastSuccess)
+			}
 		}
 		m.requestRepaint()
 	}
@@ -3556,6 +3587,25 @@ func (m *model) setPageSize(n int) {
 	m.requestRepaint()
 }
 
+// exportCap is the row bound one export writes. It is separate from the
+// grid's page size and from the grid's display cap: a file is not a screen,
+// and a file that silently inherited the screen's bound dropped rows.
+func (m *model) exportCap() int {
+	return resolveExportCap(m.settings.ExportRowLimit)
+}
+
+// setExportCap persists a new export bound. A nonsense value is ignored
+// rather than stored: a bound of zero would export nothing, which is worse
+// than keeping the previous one.
+func (m *model) setExportCap(n int) {
+	if n <= 0 || n == m.settings.ExportRowLimit {
+		return
+	}
+	m.settings.ExportRowLimit = n
+	saveSettings(m.settings)
+	m.requestRepaint()
+}
+
 func (m *model) startBrowse(schema, table string, page int) {
 	conn := m.activeConn()
 	if conn == nil || m.browsing {
@@ -3928,6 +3978,13 @@ func (m *model) doExport() {
 		return
 	}
 	m.exportOpen = false
+	// The grid's rowCap is a display bound. A file written from a capped
+	// grid carries that bound silently — the reader of the file cannot tell
+	// a full export from a truncated one — so the export says it out loud.
+	if m.result.Trunc {
+		m.toast.Show(tr("导出已截断"), gridTruncationWarning(rowCap), ui.ToastWarning)
+		return
+	}
 	m.toast.Show(tr("已导出"), path, ui.ToastSuccess)
 }
 

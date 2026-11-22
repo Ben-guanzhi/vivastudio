@@ -82,52 +82,65 @@ func (m *model) armMultiExport() {
 		return
 	}
 	m.gen++
-	m.multiKey = multiExportKey{conn: conn, tables: strings.Join(tables, "\x01"), kind: m.multiKind, dir: dir, gen: m.gen}
+	m.multiKey = multiExportKey{conn: conn, tables: strings.Join(tables, "\x01"), kind: m.multiKind, dir: dir,
+		limit: resolveExportCap(m.settings.ExportRowLimit), gen: m.gen}
 	m.multiRunning = true
 	m.multiErr = ""
+	m.multiDropped = nil
 	m.requestRepaint()
 }
 
-// runMultiExport reads each selected table (first page, capped) and writes one
-// file per table. The worker owns both the reads and the writes.
-func runMultiExport(ctx context.Context, k multiExportKey) (int, string) {
+// runMultiExport reads each selected table to the export's own row bound and
+// writes one file per table. The worker owns both the reads and the writes.
+//
+// The read is the paged one, not the grid's first page: a file that quietly
+// carried the grid's display cap would drop rows the user asked for, and the
+// only evidence would be a short file.
+func runMultiExport(ctx context.Context, k multiExportKey) (multiExportOutcome, string) {
+	var o multiExportOutcome
 	if err := os.MkdirAll(k.dir, 0o700); err != nil {
-		return 0, tr("无法创建目录：") + err.Error()
+		return o, tr("无法创建目录：") + err.Error()
 	}
-	written, firstErr := 0, ""
+	cap := resolveExportCap(k.limit)
 	for _, key := range strings.Split(k.tables, "\x01") {
 		if key == "" {
 			continue
 		}
 		schema, table, _ := strings.Cut(key, "\x00")
-		res, err := k.conn.browseRows(ctx, schema, table, 1, 5000, nil, nil, nil)
+		rows, headers, err := k.conn.readTableRows(ctx, schema, table, cap)
 		if err != nil {
-			if firstErr == "" {
-				firstErr = table + "：" + firstLine(err.Error())
+			if o.Err == "" {
+				o.Err = table + "：" + firstLine(err.Error())
 			}
 			continue
 		}
+		res := &resultView{Columns: headers, Rows: rows}
 		name := multiExportName(k.kind, schema, table)
 		path := filepath.Join(k.dir, name)
 		data, err := renderExport(k.kind, res, table)
 		if err != nil {
-			if firstErr == "" {
-				firstErr = table + "：" + err.Error()
+			if o.Err == "" {
+				o.Err = table + "：" + err.Error()
 			}
 			continue
 		}
 		if err := os.WriteFile(path, data, 0o600); err != nil {
-			if firstErr == "" {
-				firstErr = table + "：" + err.Error()
+			if o.Err == "" {
+				o.Err = table + "：" + err.Error()
 			}
 			continue
 		}
-		written++
+		o.Files++
+		// A read that landed exactly on the bound may have more behind it:
+		// the table is named so the wizard says so rather than shrugging.
+		if len(rows) >= cap {
+			o.Dropped = append(o.Dropped, table)
+		}
 	}
-	if written == 0 && firstErr == "" {
-		firstErr = tr("没有写出任何文件")
+	if o.Files == 0 && o.Err == "" {
+		o.Err = tr("没有写出任何文件")
 	}
-	return written, firstErr
+	return o, ""
 }
 
 // renderExport dispatches one result through the chosen format.
@@ -209,7 +222,12 @@ func (m *model) multiExportDialog(c ui.C) {
 			if m.multiDone != "" {
 				ui.Text(c, m.multiDone).FontSize(11).Color(theme.Success)
 			}
-			ui.Text(c, tr("每张表导出一个文件，最多取前 5000 行。")).FontSize(10).Muted()
+			// A table that hit the bound is named, not left for the reader
+			// of the file to discover.
+			if len(m.multiDropped) > 0 {
+				ui.Text(c, tr("达到导出上限的表：")+strings.Join(m.multiDropped, ", ")).FontSize(11).Color(theme.Accent)
+			}
+			ui.Text(c, exportCapChoicesText(m.exportCap())).FontSize(10).Muted()
 		})
 	}, func() {
 		ui.Row(c).FillWidth().Gap(8).Children(func() {
