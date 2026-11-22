@@ -56,10 +56,11 @@ const (
 	detailIndexes
 	detailForeigns
 	detailTriggers
+	detailChecks
 	detailDDL
 )
 
-var detailTabValues = []detailTab{detailColumns, detailIndexes, detailForeigns, detailTriggers, detailDDL}
+var detailTabValues = []detailTab{detailColumns, detailIndexes, detailForeigns, detailTriggers, detailChecks, detailDDL}
 
 func detailTabLabel(t detailTab) string {
 	switch t {
@@ -71,6 +72,8 @@ func detailTabLabel(t detailTab) string {
 		return tr("外键")
 	case detailTriggers:
 		return tr("触发器")
+	case detailChecks:
+		return tr("约束")
 	default:
 		return "DDL"
 	}
@@ -230,6 +233,13 @@ type kvCmdOutcome struct {
 type tmplValue struct {
 	Name  string
 	Value string
+}
+
+// chkKey names one CHECK-constraint statement to send.
+type chkKey struct {
+	conn *dbConn
+	stmt string
+	gen  int
 }
 
 // cmtKey names one comment statement to send.
@@ -643,6 +653,16 @@ type model struct {
 	idxPending    string // the object a delete is waiting for
 	idxApplyKey   idxApplyKey
 	idxApply      *ui.EffectState[int, idxApplyKey]
+
+	// the CHECK-constraint editor: a draft, its statement, and the
+	// confirmation before it is sent.
+	chkOpen    bool
+	chkDraft   checkDraft
+	chkDDL     string
+	chkErr     string
+	chkPending string
+	chkKey     chkKey
+	chk        *ui.EffectState[int, chkKey]
 
 	// table designer MVP: editable column drafts + live DDL preview.
 	designOpen     bool
@@ -1492,6 +1512,15 @@ func newModel() *model {
 		}
 		return 1, nil
 	})
+	// The CHECK-constraint editor's apply: one DDL statement, sent like any
+	// other.
+	m.chk = ui.NewEffectKeyed(func(ctx context.Context, k chkKey) (o int, err error) {
+		defer guardEffect("checkfk", &err)
+		if _, err := k.conn.execOne(ctx, k.stmt); err != nil {
+			return 0, err
+		}
+		return 1, nil
+	})
 	// The comment editor's statement: one DDL, sent like any other.
 	m.cmt = ui.NewEffectKeyed(func(ctx context.Context, k cmtKey) (o int, err error) {
 		defer guardEffect("comment", &err)
@@ -1899,6 +1928,21 @@ func (m *model) adopt() {
 			m.toast.Show(tr("DDL 已执行"), fmt.Sprintf(tr("%d 条语句"), out), ui.ToastSuccess)
 			m.idxOpen = false
 			m.idxPending = ""
+			m.startDetail(m.browseSchema, m.detailTable)
+			m.startLoad()
+		}
+		m.requestRepaint()
+	}
+	// The CHECK-constraint statement lands: report and refresh the structure.
+	if out, err, ok := m.chk.Take(); ok {
+		if err != nil {
+			m.chkErr = firstLine(err.Error())
+			m.toast.Show(tr("DDL 执行失败"), m.chkErr, ui.ToastError)
+		} else {
+			m.chkErr = ""
+			m.toast.Show(tr("DDL 已执行"), fmt.Sprintf(tr("%d 条语句"), out), ui.ToastSuccess)
+			m.chkOpen = false
+			m.chkPending = ""
 			m.startDetail(m.browseSchema, m.detailTable)
 			m.startLoad()
 		}

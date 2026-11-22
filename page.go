@@ -140,6 +140,7 @@ func (m *model) page(c ui.C) {
 	m.templateDialog(c)
 	m.indexFKDialog(c)
 	m.commentDialog(c)
+	m.checkEditorDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
@@ -769,6 +770,8 @@ func (m *model) structurePane(c ui.C) {
 				m.detailForeignsTab(c)
 			case detailTriggers:
 				m.detailTriggersTab(c)
+			case detailChecks:
+				m.detailChecksTab(c)
 			case detailDDL:
 				m.detailDDLTab(c)
 			}
@@ -921,6 +924,41 @@ func (m *model) detailTriggersTab(c ui.C) {
 		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(c, tr.Name).FontSize(12).Mono().Width(160)
 			ui.Text(c, tr.Timing+" "+tr.Event).FontSize(10).Muted().Grow(1)
+		})
+	}
+}
+
+// detailChecksTab renders the table's CHECK constraints, with the actions
+// that change them.
+func (m *model) detailChecksTab(c ui.C) {
+	conn := m.activeConn()
+	supported := conn != nil && checkSupported(conn.Profile.Kind)
+	ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+		ui.Text(c, tr("约束")).FontSize(12).Bold().Muted()
+		ui.Spacer(c)
+		if supported {
+			if ui.Button(c, tr("＋ 新建")).Outline().XSmall().Clicked() {
+				c.After(func() { m.openCheckEditor() })
+			}
+		}
+	})
+	if conn == nil {
+		return
+	}
+	if !supported {
+		ui.Text(c, tr("此引擎把 CHECK 子句写在表定义里，没有约束目录：增删约束需要重建表（用表设计器）。")).FontSize(11).Muted()
+		return
+	}
+	if len(m.detail.Checks) == 0 {
+		ui.Text(c, tr("没有约束。")).FontSize(12).Muted()
+		return
+	}
+	for _, ck := range m.detail.Checks {
+		ck := ck
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, ck.Name).FontSize(12).Mono().Width(160)
+			ui.Text(c, ck.Expression).FontSize(11).Muted().Grow(1)
+			m.checkDeleteButton(c, ck.Name)
 		})
 	}
 }
