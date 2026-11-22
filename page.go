@@ -138,6 +138,7 @@ func (m *model) page(c ui.C) {
 	m.kvElementDialog(c)
 	m.migrationDialog(c)
 	m.templateDialog(c)
+	m.indexFKDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
@@ -807,6 +808,7 @@ func (m *model) detailColumnsTab(c ui.C) {
 
 // detailIndexesTab renders the table's indexes.
 func (m *model) detailIndexesTab(c ui.C) {
+	m.detailIndexesActions(c)
 	if len(m.detail.Indexes) == 0 {
 		ui.Text(c, tr("没有索引。")).FontSize(12).Muted()
 		return
@@ -826,12 +828,17 @@ func (m *model) detailIndexesTab(c ui.C) {
 			ui.Text(c, idx.Name).FontSize(12).Mono().Width(160)
 			ui.Text(c, idx.Kind).FontSize(10).Muted().Width(70)
 			ui.Text(c, strings.Join(parts, ", ")).FontSize(12).Muted().Grow(1)
+			// A primary key cannot be dropped on its own.
+			if !idx.Primary {
+				m.indexDeleteButton(c, idx.Name)
+			}
 		})
 	}
 }
 
 // detailForeignsTab renders the table's foreign keys.
 func (m *model) detailForeignsTab(c ui.C) {
+	m.detailForeignsActions(c)
 	if len(m.detail.Foreigns) == 0 {
 		ui.Text(c, tr("没有外键。")).FontSize(12).Muted()
 		return
@@ -843,6 +850,9 @@ func (m *model) detailForeignsTab(c ui.C) {
 			ui.Text(c, fk.RefTable+"("+strings.Join(fk.RefColumns, ", ")+")").FontSize(12).Muted().Grow(1)
 			if fk.OnDelete != "" {
 				ui.Text(c, "ON DELETE "+fk.OnDelete).FontSize(10).Muted()
+			}
+			if fk.Name != "" {
+				m.foreignKeyDeleteButton(c, fk.Name)
 			}
 		})
 	}

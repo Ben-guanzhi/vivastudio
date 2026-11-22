@@ -232,6 +232,13 @@ type tmplValue struct {
 	Value string
 }
 
+// idxApplyKey names one index or foreign-key DDL to send to the server.
+type idxApplyKey struct {
+	conn *dbConn
+	stmt string
+	gen  int
+}
+
 // ddlKey names one whole-catalog DDL pass: the connection to read and the
 // table list to walk (the pairs joined with "\x01" so the key stays
 // comparable — an effect key must be).
@@ -597,6 +604,23 @@ type model struct {
 	detailLoading bool
 	detailSubTab  detailTab // 属性/索引/外键/触发器/DDL 分离
 	detailGrid1   ui.TableState
+
+	// the index and foreign-key editor: a draft, its DDL preview, and the
+	// confirmation before it is sent.
+	idxOpen       bool
+	idxMode       string // "index" | "fk"
+	idxEdit       bool   // an existing object is being changed (not created)
+	idxTarget     string // the index's or constraint's name
+	idxDraft      indexDraft
+	fkDraft       foreignKeyDraft
+	idxColumnsText string
+	fkLocalText    string
+	fkRefText      string
+	idxDDL        string
+	idxErr        string
+	idxPending    string // the object a delete is waiting for
+	idxApplyKey   idxApplyKey
+	idxApply      *ui.EffectState[int, idxApplyKey]
 
 	// table designer MVP: editable column drafts + live DDL preview.
 	designOpen     bool
@@ -1416,6 +1440,15 @@ func newModel() *model {
 		}
 		return o, nil
 	})
+	// The index and foreign-key editor's apply: one DDL statement, sent like
+	// any other, and the table's detail re-read when it lands.
+	m.idxApply = ui.NewEffectKeyed(func(ctx context.Context, k idxApplyKey) (o int, err error) {
+		defer guardEffect("indexfk", &err)
+		if _, err := k.conn.execOne(ctx, k.stmt); err != nil {
+			return 0, err
+		}
+		return 1, nil
+	})
 	// The session manager: list the live connection's other sessions (engine
 // specific SQL), and kill one on the pane's confirmation.
 	m.sessList = ui.NewEffectKeyed(func(ctx context.Context, k sessKey) (out []sessionInfo, err error) {
@@ -1793,6 +1826,21 @@ func (m *model) adopt() {
 			m.toast.Show(tr("DDL 已执行"), fmt.Sprintf(tr("%d 条语句"), out.Count), ui.ToastSuccess)
 			m.designOpen = false
 			m.startDetail(m.designSchema, m.designTable)
+			m.startLoad()
+		}
+		m.requestRepaint()
+	}
+	// The index or foreign-key DDL lands: report, close, refresh the table.
+	if out, err, ok := m.idxApply.Take(); ok {
+		if err != nil {
+			m.idxErr = firstLine(err.Error())
+			m.toast.Show(tr("DDL 执行失败"), m.idxErr, ui.ToastError)
+		} else {
+			m.idxErr = ""
+			m.toast.Show(tr("DDL 已执行"), fmt.Sprintf(tr("%d 条语句"), out), ui.ToastSuccess)
+			m.idxOpen = false
+			m.idxPending = ""
+			m.startDetail(m.browseSchema, m.detailTable)
 			m.startLoad()
 		}
 		m.requestRepaint()
