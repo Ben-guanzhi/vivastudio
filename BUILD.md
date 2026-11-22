@@ -136,3 +136,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **数据库监控视图**：「会话」页新增第三个视图「监控」，读取引擎自己的服务器变量（内核 `ServerVariablesReader`：MySQL `SHOW VARIABLES` / PostgreSQL `pg_settings` / MSSQL `sys.configurations`，插件新增 `viva.servervars` 通道）。上方是按引擎挑选的关键指标卡（连接数、运行中查询、缓存命中、慢查询、事务数、数据库大小…），下方是全部变量列表（可按名称/值/说明过滤）。**引擎没报的指标显示为「—」而不是 0**——不把「没有」说成「零」；无此能力的引擎（如 SQLite）明确说明原因（`monitor.go` / `monitor_ui.go`）。
 
 - **对象注释编辑**：结构页「属性」子标签下方列出表注释与各列注释，各自带「编辑」。对话框显示将要执行的语句（PostgreSQL / Oracle / DM8 的 `COMMENT ON TABLE|COLUMN`，SQL Server 的 `sp_addextendedproperty` / `sp_dropextendedproperty`），可「清除注释」。**MySQL 与 SQLite 明确说明限制**：MySQL 的注释在表/列定义里，需重写定义（归表设计器），SQLite 无此概念——不发出会失败的语句（`comment.go` / `comment_ui.go`）。
+
+- **运行中查询面板**：编辑器上方常驻一条运行状态——**正在执行的语句、所在连接、已用时**，并带「停止」按钮。一条跑一分钟的查询不再只是转圈的菊花：它说明自己是谁、跑了多久、按哪个能停。点「停止」后面板改显「正在取消」——服务器可能还要一会儿才应答，假装它已经停了是撒谎（`runpanel_ui.go`）。

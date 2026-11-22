@@ -413,6 +413,10 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			ui.Text(c, fmt.Sprintf("%d/%d", m.consoleIdx+1, len(m.consoles))).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 		})
 		editor := ui.TextArea(c, &m.query, "SQL", tr("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全")).Grow(1).FillWidth().Mono()
+		// The running-query panel: what is running, for how long, and the
+		// stop button. It sits above the editor, so it shows whatever tab
+		// the user is on.
+		m.runPanel(c)
 		// The find/replace strip sits above the editor (DBeaver's Ctrl+F).
 		if m.findOpen {
 			m.findBar(c)

@@ -462,6 +462,15 @@ type model struct {
 	messages      []messageLine
 	runErr        string
 	running       bool
+	// The statement in flight: what is running, since when, and on which
+	// connection. The running-query panel shows them, so a long statement
+	// says what it is instead of only spinning.
+	runSQL     string
+	runConn    string
+	runStarted time.Time
+	// runCancelled records that the user asked to stop: the panel says the
+	// statement is being cancelled rather than pretending it stopped.
+	runCancelled bool
 	history       *history
 	histUp        int    // ↑ recall index into recent()
 	historyConn   string // the history pane's connection filter ("" = all)
@@ -1699,6 +1708,7 @@ func (m *model) adopt() {
 	}
 	if out, runErr, ok := m.exec.Take(); ok {
 		m.running = false
+		m.endRun()
 		m.messages = out.Messages
 		m.locateRunError(out.Messages, runErr)
 		if runErr != nil {
@@ -2678,6 +2688,7 @@ func (m *model) startRun(sql, params string) {
 	m.gen++
 	m.qKey = queryKey{conn: conn, sql: sql, params: params, gen: m.gen}
 	m.running = true
+	m.beginRun(conn, sql)
 	m.runErr = ""
 	m.lastExecutedSQL = sql
 	m.queryHistoryRecording = true
@@ -2713,11 +2724,37 @@ func (m *model) cancelParams() {
 	m.requestRepaint()
 }
 
+// beginRun records what is running: the statement, the connection and the
+// moment it started. The running-query panel reads them.
+func (m *model) beginRun(conn *dbConn, sql string) {
+	m.runSQL = sql
+	m.runStarted = time.Now()
+	m.runCancelled = false
+	if conn != nil {
+		m.runConn = conn.Profile.Name
+	} else {
+		m.runConn = ""
+	}
+}
+
+// endRun clears the running statement when the run lands.
+func (m *model) endRun() {
+	m.runSQL = ""
+	m.runStarted = time.Time{}
+	m.runCancelled = false
+}
+
 // cancelQuery aborts the statement in flight.
 func (m *model) cancelQuery() {
-	if conn := m.activeConn(); conn != nil {
-		conn.cancel()
+	conn := m.activeConn()
+	if conn == nil {
+		return
 	}
+	// The panel says the statement is being cancelled: the server may take
+	// a moment to answer, and pretending it stopped is a lie.
+	m.runCancelled = true
+	conn.cancel()
+	m.requestRepaint()
 }
 
 // explainSelection wraps the editor's first statement in the engine's plan
@@ -2738,6 +2775,7 @@ func (m *model) explainEditor() {
 	m.gen++
 	m.qKey = queryKey{conn: conn, sql: stmts[0], explain: true, gen: m.gen}
 	m.running = true
+	m.beginRun(conn, stmts[0])
 	m.runErr = ""
 	m.lastExecutedSQL = stmts[0]
 	m.queryHistoryRecording = true
