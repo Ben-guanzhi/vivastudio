@@ -28,11 +28,15 @@ func (m *model) sessionsPane(c ui.C) {
 	if m.sessMode == "locks" {
 		loading = m.lockLoading
 	}
+	if m.sessMode == "monitor" {
+		loading = m.monLoading
+	}
 	ui.Column(c).Fill().Gap(6).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(c, tr("会话")).FontSize(14).Bold()
 			m.sessModeButton(c, "sessions", tr("会话视图"))
 			m.sessModeButton(c, "locks", tr("锁视图"))
+			m.sessModeButton(c, "monitor", tr("监控视图"))
 			if conn := m.activeConn(); conn != nil {
 				ui.Text(c, engineLabel(conn.Profile.Kind)).FontSize(11).Muted()
 			}
@@ -43,9 +47,12 @@ func (m *model) sessionsPane(c ui.C) {
 			if m.activeConn() != nil {
 				if ui.Button(c, tr("↻ 刷新")).Ghost().Small().Clicked() {
 					c.After(func() {
-						if m.sessMode == "locks" {
+						switch m.sessMode {
+						case "locks":
 							m.startLocks()
-						} else {
+						case "monitor":
+							m.startMonitor()
+						default:
 							m.startSessions()
 						}
 					})
@@ -61,6 +68,8 @@ func (m *model) sessionsPane(c ui.C) {
 			// The spinner in the header says it; keep the space quiet.
 		case m.sessMode == "locks":
 			m.locksSection(c)
+		case m.sessMode == "monitor":
+			m.monitorSection(c)
 		case len(m.sessRows) == 0:
 			ui.Text(c, tr("没有其他活动会话。")).FontSize(12).Muted()
 		default:

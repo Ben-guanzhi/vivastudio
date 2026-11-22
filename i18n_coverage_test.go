@@ -19,7 +19,7 @@ func TestTranslationCoverage(t *testing.T) {
 		"designer_ui.go", "multiexport.go", "virtualfk_ui.go",
 		"er_ui.go", "search_ui.go", "scripts_ui.go", "diff_ui.go",
 		"plan_ui.go", "sqleditor.go", "params_ui.go", "prefs_ui.go",
-		"sessions_ui.go", "transfer_ui.go", "kv_ui.go", "tree.go", "ddlgen.go", "findbar_ui.go",
+		"sessions_ui.go", "transfer_ui.go", "kv_ui.go", "tree.go", "ddlgen.go", "findbar_ui.go", "monitor_ui.go",
 	}
 	// Match a Go double-quoted literal, then keep the ones with CJK.
 	literal := regexp.MustCompile(`"([^"\\]*(?:\\.[^"\\]*)*)"`)

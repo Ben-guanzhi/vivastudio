@@ -132,3 +132,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **索引/外键编辑器**：结构页「索引」「外键」子标签可新建与删除。填写名称、列、唯一性（索引）或本地列→目标表/目标列、ON DELETE/ON UPDATE（外键），对话框实时显示**将要执行的语句**，确认后发往服务器并在成功后刷新结构。DDL 按引擎方言生成（MySQL/SQLite 的 `DROP INDEX` 与 `DROP FOREIGN KEY`、标准 SQL 的 `DROP INDEX schema.name` 与 `DROP CONSTRAINT`）；列数不匹配、缺名称/目标表等一律拒绝，绝不发出半截语句；删除主键索引与删除外键均需两段确认（`indexfk.go` / `indexfk_ui.go`）。
 
 - **事务隔离级别**：连接对话框新增「隔离级别」（默认 / READ UNCOMMITTED / READ COMMITTED / REPEATABLE READ / SERIALIZABLE），随连接持久化。连接建立时按引擎方言下发会话语句（MySQL `SET SESSION TRANSACTION ISOLATION LEVEL`、PostgreSQL `SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL`、SQL Server / Oracle `SET TRANSACTION ISOLATION LEVEL`），手动事务的 BEGIN 也带上该级别（内核 `TxMode`）。SQLite 无此语句（隔离由加锁模式决定），界面明确说明而非静默忽略；语句失败只记日志、不阻断连接（`isolation.go`）。
+
+- **数据库监控视图**：「会话」页新增第三个视图「监控」，读取引擎自己的服务器变量（内核 `ServerVariablesReader`：MySQL `SHOW VARIABLES` / PostgreSQL `pg_settings` / MSSQL `sys.configurations`，插件新增 `viva.servervars` 通道）。上方是按引擎挑选的关键指标卡（连接数、运行中查询、缓存命中、慢查询、事务数、数据库大小…），下方是全部变量列表（可按名称/值/说明过滤）。**引擎没报的指标显示为「—」而不是 0**——不把「没有」说成「零」；无此能力的引擎（如 SQLite）明确说明原因（`monitor.go` / `monitor_ui.go`）。

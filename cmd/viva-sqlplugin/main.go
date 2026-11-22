@@ -383,6 +383,24 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 				return
 			}
 		}
+
+	// The server's own variables (the monitoring panel's counters): the
+	// kernel's ServerVariablesReader lists them, the engine decides which
+	// it has.
+	case "viva.servervars":
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		if vr, has := dbcore.AsServerVariables(*drv); has {
+			vars, err := vr.ServerVariables(ctx)
+			if err != nil {
+				fail(err)
+				return
+			}
+			send(vars, "", "")
+			return
+		}
 		fail(dbcore.ErrNotSupported)
 
 	default:

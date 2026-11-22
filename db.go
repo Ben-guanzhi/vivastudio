@@ -1118,6 +1118,21 @@ func (c *dbConn) viewDefinition(ctx context.Context, schema, view string) (strin
 	return "", dbcore.ErrNotSupported
 }
 
+// serverVariables lists the server's own variables — the monitoring panel's
+// counters. An engine without the concept answers ErrNotSupported, so the
+// panel hides itself instead of showing an error.
+func (c *dbConn) serverVariables(ctx context.Context) ([]dbcore.ServerVariable, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.ServerVariable
+		err := c.pluginHost.Call(ctx, "viva.servervars", pluginMeta{ConnID: c.pluginID}, &out)
+		return out, err
+	}
+	if vr, ok := dbcore.AsServerVariables(c.Driver); ok {
+		return vr.ServerVariables(ctx)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
 // The three remaining object kinds the navigator did not show yet: user-defined
 // enum types (PostgreSQL), CHECK constraints and table partitions. Each reads
 // through the extra-metadata capability; an engine without the concept answers

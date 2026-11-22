@@ -232,6 +232,12 @@ type tmplValue struct {
 	Value string
 }
 
+// monKey names one monitoring read: the connection to ask.
+type monKey struct {
+	conn *dbConn
+	gen  int
+}
+
 // idxApplyKey names one index or foreign-key DDL to send to the server.
 type idxApplyKey struct {
 	conn *dbConn
@@ -783,6 +789,15 @@ type model struct {
 	// migration script: the structure diff turned into ALTER statements.
 	migScript migrationScript
 	migOpen   bool
+
+	// the monitoring panel: the server's own counters, read on demand.
+	monLoading bool
+	monErr     string
+	monVars    []dbcore.ServerVariable
+	monFilter  string
+	monConn    string
+	monKey     monKey
+	mon        *ui.EffectState[[]dbcore.ServerVariable, monKey]
 
 	cmpKey cmpKey
 	cmp    *ui.EffectState[rowDiffReport, cmpKey]
@@ -1449,6 +1464,13 @@ func newModel() *model {
 		}
 		return 1, nil
 	})
+	// The monitoring panel: the server's own variables (the counters). An
+	// engine without the concept answers ErrNotSupported; the panel says so
+	// instead of showing an empty table.
+	m.mon = ui.NewEffectKeyed(func(ctx context.Context, k monKey) (out []dbcore.ServerVariable, err error) {
+		defer guardEffect("monitor", &err)
+		return k.conn.serverVariables(ctx)
+	})
 	// The session manager: list the live connection's other sessions (engine
 // specific SQL), and kill one on the pane's confirmation.
 	m.sessList = ui.NewEffectKeyed(func(ctx context.Context, k sessKey) (out []sessionInfo, err error) {
@@ -1842,6 +1864,19 @@ func (m *model) adopt() {
 			m.idxPending = ""
 			m.startDetail(m.browseSchema, m.detailTable)
 			m.startLoad()
+		}
+		m.requestRepaint()
+	}
+	// The monitoring read lands: the variables are shown, or the reason they
+	// could not be read.
+	if vars, err, ok := m.mon.Take(); ok {
+		m.monLoading = false
+		if err != nil {
+			m.monErr = firstLine(err.Error())
+			m.monVars = nil
+		} else {
+			m.monErr = ""
+			m.monVars = monitorVariableList(vars)
 		}
 		m.requestRepaint()
 	}
