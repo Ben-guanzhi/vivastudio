@@ -150,16 +150,56 @@ func TestLiveSQLiteEndToEnd(t *testing.T) {
 		t.Fatalf("rollback did not discard: %+v", check)
 	}
 
-	// Streaming: rows arrive in batches and the cap stops the stream.
-	var streamed int
-	final, err := conn.streamQuery(ctx, "WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM s WHERE x < 100000) SELECT x FROM s", func(_ *resultView, done bool) {
-		if done {
-			streamed = -1 // marker; actual counting happens below
-		}
-	})
-	_ = final
-	_ = err
-	_ = streamed
+	// Streaming: rows arrive in batches. A 99,999-row recursive read is far
+	// the cursor-by-cursor stream. Count the batches and every row, and check
+	// the last frame is the terminal one. The CTE yields 1..100000 inclusive.
+	const total = 100000
+	batches, lastBatchRows, terminal := 0, 0, 0
+	stream, err := conn.streamQuery(ctx,
+		"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM s WHERE x < 100000) SELECT x FROM s",
+		func(v *resultView, done bool) {
+			if done {
+				terminal++
+				return
+			}
+			batches++
+			// Each frame carries the view accumulated so far, not a delta.
+			lastBatchRows = len(v.Rows)
+		})
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if terminal != 1 {
+		t.Fatalf("the stream sent %d terminal frames, want exactly 1", terminal)
+	}
+	if batches < 2 {
+		t.Fatalf("the stream sent %d batches, want several (500 rows each)", batches)
+	}
+	if stream == nil || len(stream.Rows) != total {
+		t.Fatalf("the stream returned %d rows, want all %d (materialization cap bypassed)",
+			len(stream.Rows), total)
+	}
+	if stream.Trunc {
+		t.Fatal("a 100,000-row read at the 100,000-row bound must not report truncation")
+	}
+	if lastBatchRows != total {
+		t.Fatalf("the last batch held %d rows, want %d", lastBatchRows, total)
+	}
+
+	// The bound stops the stream: the same read with a small cap stops early,
+	// reports itself truncated, and never exceeds the cap.
+	conn.exportCap = 1000
+	capped, err := conn.streamQuery(ctx,
+		"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM s WHERE x < 100000) SELECT x FROM s", nil)
+	if err != nil {
+		t.Fatalf("capped stream: %v", err)
+	}
+	if capped == nil || len(capped.Rows) != 1000 {
+		t.Fatalf("the capped stream returned %d rows, want the 1000-row bound", len(capped.Rows))
+	}
+	if !capped.Trunc {
+		t.Fatal("a stream stopped at its bound must report itself truncated")
+	}
 
 	// The kernel's keyset path accepts an After cursor on a sorted request:
 	// page 1 with a sort, then page 2 via the After cursor of the last row.
