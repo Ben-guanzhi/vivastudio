@@ -4012,9 +4012,9 @@ func (m *model) copyResult() {
 		if err := app.SetClipboardText(v); err != nil {
 			m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
 		} else {
-			col := "?"
-			if m.cellCol < len(m.result.Columns) {
-				col = m.result.Columns[m.cellCol]
+			col := m.gridColumnName()
+			if col == "" {
+				col = "?"
 			}
 			m.toast.Show(tr("已复制单元格"), col+" = "+firstLine(v), ui.ToastSuccess)
 		}
@@ -4023,9 +4023,17 @@ func (m *model) copyResult() {
 	var sb strings.Builder
 	// A multi-row selection copies every chosen row (in grid order), one
 	// line each — the whole grid is the fallback, not a single row.
-	if rows := m.selectedRows(&m.queryGrid, len(m.result.Rows)); len(rows) > 1 {
+	//
+	// The rows come from the grid's VIEW, not the raw result: a grid row is
+	// a position in the view, and once a header sort or a filter has moved
+	// things about, the raw row at that index is a different row's data.
+	view := m.gridView(m.result, &m.queryGrid)
+	if view == nil {
+		return
+	}
+	if rows := m.selectedRows(&m.queryGrid, view.Len()); len(rows) > 1 {
 		for _, r := range rows {
-			for i, cell := range m.result.Rows[r] {
+			for i, cell := range view.Row(r) {
 				if i > 0 {
 					sb.WriteByte('\t')
 				}
@@ -4042,8 +4050,9 @@ func (m *model) copyResult() {
 		}
 		return
 	}
-	if sel := m.queryGrid.Selected(); sel >= 0 && sel < len(m.result.Rows) {
-		for i, cell := range m.result.Rows[sel] {
+	if sel := m.queryGrid.Selected(); sel >= 0 && sel < view.Len() {
+		cells := view.Row(sel)
+		for i, cell := range cells {
 			if i > 0 {
 				sb.WriteByte('\t')
 			}
@@ -4055,7 +4064,7 @@ func (m *model) copyResult() {
 		if err := app.SetClipboardText(sb.String()); err != nil {
 			m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
 		} else {
-			m.toast.Show(tr("已复制 1 行"), firstLine(strings.Join(m.result.Rows[sel], " · ")), ui.ToastSuccess)
+			m.toast.Show(tr("已复制 1 行"), firstLine(strings.Join(cells, " · ")), ui.ToastSuccess)
 		}
 		return
 	}
@@ -4088,18 +4097,28 @@ func (m *model) copyResult() {
 
 // cellValue is the selected cell's raw text: ok is false when no cell is
 // picked (no row, or the column out of range).
+//
+// It reads through the grid's VIEW, not the raw result: a grid row is a
+// position in the view, and once a header sort or a filter has moved things
+// about, the source row at that index is a different row's data. The cell
+// the user selected is the cell the grid showed, so the copy, the cell
+// detail and "use value in filter" all read the same way the grid paints.
 func (m *model) cellValue() (string, bool) {
 	if m.result == nil {
 		return "", false
 	}
+	view := m.gridView(m.result, &m.queryGrid)
+	if view == nil {
+		return "", false
+	}
 	sel := m.queryGrid.Selected()
-	if sel < 0 || sel >= len(m.result.Rows) {
+	if sel < 0 || sel >= view.Len() {
 		return "", false
 	}
-	if m.cellCol < 0 || m.cellCol >= len(m.result.Rows[sel]) {
+	if m.cellCol < 0 || m.cellCol >= view.columnCount() {
 		return "", false
 	}
-	return m.result.Rows[sel][m.cellCol], true
+	return view.Cell(sel, m.cellCol), true
 }
 
 // editCell opens the data tab's inline cell editor for the selected cell:
@@ -4647,7 +4666,7 @@ func (m *model) columnVisible(name string, index int) bool {
 }
 
 // visibleIndices maps the grid's source columns to the visible ones, so the
-// textGrid's rows carry only shown cells while sort/select use source indices.
+// view's rows carry only shown cells while sort/select use source indices.
 func (m *model) visibleIndices(res *resultView) []int {
 	out := make([]int, 0, len(res.Columns))
 	for i, c := range res.Columns {
@@ -4658,22 +4677,20 @@ func (m *model) visibleIndices(res *resultView) []int {
 	return out
 }
 
-// visibleRows projects a result's rows onto the visible columns.
-func (m *model) visibleRows(res *resultView, indices []int) [][]string {
-	out := make([][]string, len(res.Rows))
-	for r, row := range res.Rows {
-		cells := make([]string, len(indices))
-		for j, i := range indices {
-			if i < len(row) {
-				cells[j] = row[i]
-			}
-		}
-		out[r] = cells
-	}
-	return out
-}
-
 // --- persistence ---
+
+// gridColumnName is the header of the grid's column, read through the view
+// so a hidden column cannot shift the name. It is "" past the end.
+func (m *model) gridColumnName() string {
+	if m.result == nil {
+		return ""
+	}
+	view := m.gridView(m.result, &m.queryGrid)
+	if view == nil {
+		return ""
+	}
+	return view.columnName(m.cellCol)
+}
 
 // cellDetailText returns the full text of the selected cell plus its column
 // name (DBeaver's value viewer content). ok is false when no cell is picked.
@@ -4682,9 +4699,9 @@ func (m *model) cellDetailText() (name, value string, ok bool) {
 	if !ok {
 		return "", "", false
 	}
-	name = "?"
-	if m.cellCol < len(m.result.Columns) {
-		name = m.result.Columns[m.cellCol]
+	name = m.gridColumnName()
+	if name == "" {
+		name = "?"
 	}
 	if v == NULLMark {
 		v = "NULL"
@@ -4702,9 +4719,9 @@ func (m *model) copyCell() {
 	if err := app.SetClipboardText(v); err != nil {
 		m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
 	} else {
-		col := "?"
-		if m.cellCol < len(m.result.Columns) {
-			col = m.result.Columns[m.cellCol]
+		col := m.gridColumnName()
+		if col == "" {
+			col = "?"
 		}
 		m.toast.Show(tr("已复制单元格"), col+" = "+firstLine(v), ui.ToastSuccess)
 	}
@@ -4717,10 +4734,11 @@ func (m *model) useCellInFilter() {
 	if !ok {
 		return
 	}
-	if m.cellCol >= len(m.result.Columns) {
+	col := m.gridColumnName()
+	if col == "" {
 		return
 	}
-	m.browseColFilter = m.result.Columns[m.cellCol]
+	m.browseColFilter = col
 	m.browseColValue = v
 	m.tab = tabData
 	m.requestRepaint()

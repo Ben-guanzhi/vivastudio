@@ -1227,12 +1227,16 @@ func TestColumnChooserHidesAndRestores(t *testing.T) {
 	// Hide "note" (index 2).
 	m.toggleColumn("note", 2)
 	idx = m.visibleIndices(res)
+	// The projection: only the visible columns are shown, in order.
+	g := newGridSource(res.Rows, idx, 0, false, false)
 	if len(idx) != 2 || idx[0] != 0 || idx[1] != 1 {
 		t.Fatalf("visible after hide = %v", idx)
 	}
-	rows := m.visibleRows(res, idx)
-	if len(rows[0]) != 2 || rows[0][0] != "1" || rows[0][1] != "alice" {
-		t.Fatalf("projected row = %v", rows[0])
+	if got := g.Cell(0, 0); got != "1" {
+		t.Fatalf("projected first cell = %q, want 1", got)
+	}
+	if got := g.Cell(0, 1); got != "alice" {
+		t.Fatalf("projected second cell = %q, want alice", got)
 	}
 	if m.columnVisible("note", 2) {
 		t.Fatal("a hidden column reports visible")

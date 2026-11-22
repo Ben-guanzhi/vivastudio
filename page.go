@@ -240,7 +240,7 @@ func (m *model) queryResults(c ui.C) {
 					}
 				}
 			})
-			m.resultGridFiltered(c, &m.queryGrid, m.result)
+			m.resultGrid(c, &m.queryGrid, m.result, m.gridView(m.result, &m.queryGrid))
 			// The grid's footer: what the grid holds and where the cell is.
 			shown := len(m.result.Rows)
 			if m.filter != "" {
@@ -275,7 +275,7 @@ func (m *model) queryResults(c ui.C) {
 				}
 			}
 		} else if m.result != nil {
-			m.resultGrid(c, &m.queryGrid, m.result)
+			m.resultGrid(c, &m.queryGrid, m.result, m.gridView(m.result, &m.queryGrid))
 		} else {
 			// The empty state names the reason and the gestures that fill it.
 			m.emptyState(c, tr("没有结果。运行一条语句（Ctrl+Enter），行会出现在这里。"))
@@ -332,8 +332,8 @@ func (m *model) cycleGuard() {
 
 // resultGrid shows a text grid of a resultView. Zero columns = a statement
 // result: render the OK line instead of an empty table.
-func (m *model) resultGrid(c ui.C, state *ui.TableState, res *resultView) {
-	if len(res.Columns) == 0 {
+func (m *model) resultGrid(c ui.C, state *ui.TableState, res *resultView, view *gridView) {
+	if view == nil {
 		theme := c.Theme()
 		note := res.Note
 		if note == "" {
@@ -342,35 +342,25 @@ func (m *model) resultGrid(c ui.C, state *ui.TableState, res *resultView) {
 		ui.Text(c, note).FontSize(13).Color(theme.Success)
 		return
 	}
-	// Transpose (DBeaver's view-only rows↔columns toggle) happens first, so
-	// the column chooser then operates on the transposed shape. The original
-	// result stays intact for copy/export.
-	srcColumns, srcRows := res.Columns, res.Rows
-	if m.transposed {
-		srcColumns, srcRows = transposedResult(res.Columns, res.Rows)
-	}
-	// A transposed view of a result with no rows has only the header; render
-	// a short note so it is not a blank grid.
-	if len(srcRows) == 0 {
-		ui.Text(c, tr("转置后没有可显示的行。")).FontSize(12).Muted()
+	// The grid paints a VIEW (transpose, column choice, filter, header sort)
+	// through one lazy source: it reads only the rows on screen, and the
+	// model's readers use the same view so the cell you select is the cell
+	// you see.
+	headers := view.columns
+	if view.Len() == 0 {
+		// A filter with no match and a transpose of an empty result both
+		// leave the grid with no rows; each names its own reason.
+		ui.Text(c, gridEmptyNote(m.filter != "")).FontSize(12).Muted()
 		return
 	}
-	// Column chooser (DBeaver's show/hide columns): project the result onto
-	// the visible columns. Sort/select keep source indices; only the grid's
-	// rendered rows and headers are projected.
-	view := &resultView{Columns: srcColumns, Rows: srcRows}
-	indices := m.visibleIndices(view)
-	headers := make([]string, len(indices))
-	for j, i := range indices {
-		headers[j] = srcColumns[i]
-	}
-	rows := m.visibleRows(view, indices)
 
 	columns := make([]components.TableColumn, len(headers))
 	sortable := make([]bool, len(headers))
 	if m.fitColumns {
 		// One shot: this paint sizes the columns by content, then clears.
-		columns = fitColumnsFor(headers, rows)
+		// Only here does the whole view get projected; the grid's own
+		// painting reads a cell at a time.
+		columns = fitColumnsFor(headers, view.materialize())
 		m.fitColumns = false
 	} else {
 		for i := range columns {
@@ -391,9 +381,8 @@ func (m *model) resultGrid(c ui.C, state *ui.TableState, res *resultView) {
 	// The header click toggles the state's own sort; the rows re-order as a
 	// VIEW of the in-memory result (DBeaver's result-grid sort): the statement
 	// is not re-run, and the order resets when a new result replaces this one.
-	source := &textGrid{rows: sortRows(rows, headers, state)}
 	tbl := ui.Table(c, state, ui.TableSpec{
-		Headers: headers, Columns: columns, Source: source, Striped: true,
+		Headers: headers, Columns: columns, Source: view.src, Striped: true,
 		Sortable: sortable, FrozenColumns: frozen,
 	}).Fill().Hit(ui.ID(c), "result-grid")
 	if col, ok := tbl.HeaderClicked(); ok {
@@ -465,7 +454,7 @@ func (m *model) resultGrid(c ui.C, state *ui.TableState, res *resultView) {
 		ui.Popover(c, tbl, &m.showColsMenu, func() {
 			ui.Text(c, tr("显示的列")).FontSize(11).Muted().PadX(6).PadY(4)
 			ui.Column(c).Gap(2).Children(func() {
-				for i, col := range srcColumns {
+				for i, col := range view.allColumns {
 					i, col := i, col
 					shown := m.columnVisible(col, i)
 					label := "☐ " + col
@@ -478,39 +467,6 @@ func (m *model) resultGrid(c ui.C, state *ui.TableState, res *resultView) {
 				}
 			})
 		})
-	}
-}
-
-// resultGridFiltered shows the grid over the filter's view. The unfiltered
-// result stays in m.result: clearing the filter restores everything, and the
-// export/copy buttons keep operating on the whole set (filtering is a view,
-// not a destructive op).
-func (m *model) resultGridFiltered(c ui.C, state *ui.TableState, res *resultView) {
-	if len(m.filter) == 0 {
-		m.resultGrid(c, state, res)
-		return
-	}
-	if len(m.filteredRows) == 0 {
-		ui.Text(c, tr("没有匹配的行。")).FontSize(13).Muted()
-		return
-	}
-	columns := make([]components.TableColumn, len(res.Columns))
-	sortable := make([]bool, len(res.Columns))
-	for i := range columns {
-		if i < len(res.Columns)-1 {
-			columns[i] = components.TableColumn{Width: 170}
-		}
-		sortable[i] = true
-	}
-	// The filter's view sorts by the same header state; the two are stacked
-	// views over one result, each re-derived where it is declared.
-	source := &textGrid{rows: sortRows(m.filteredRows, res.Columns, state)}
-	tbl := ui.Table(c, state, ui.TableSpec{
-		Headers: res.Columns, Columns: columns, Source: source, Striped: true,
-		Sortable: sortable,
-	}).Fill()
-	if col, ok := tbl.HeaderClicked(); ok {
-		state.SortBy(col)
 	}
 }
 
