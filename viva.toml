@@ -1,0 +1,14 @@
+# VivaStudio 的应用身份：viva build / package / feed 都从这里取名与版本。
+#
+# version 是**发布版本**，与二进制里嵌入的 vcs.revision 是两回事：前者说明
+# 「这是第几次发布」，后者说明「这是从哪个提交构建的」。没有打过 tag 之前，
+# 这里保持 0.1.0；打 tag 后由发布流程同步。
+#
+# executable 必须与产物名一致：Windows 的卸载项与开始菜单入口按它找程序。
+
+[app]
+name = "VivaStudio"
+id = "dev.vivastudio.app"
+version = "0.1.0"
+executable = "vivastudio"
+package = "."

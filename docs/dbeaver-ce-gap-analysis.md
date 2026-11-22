@@ -69,7 +69,7 @@
 | 29 | 插件生态 | Eclipse 插件市场/扩展 | SQL 插件进程协议 + manifest 自动发现 | ⬜ | [cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[engines.go](../engines.go) |
 | 30 | NoSQL | MongoDB/Redis 等 | **Redis 键浏览 + 键管理 + 元素级编辑 + 命令控制台** | 🟡 | [kv_ui.go](../kv_ui.go)、[kv_test.go](../kv_test.go)、[db.go](../db.go) KV 能力助手；MongoDB 未接 |
 | 31 | AI 助手 | 新版有（多为 EE） | 无 | ⬜ | — |
-| 32 | 工程化 | CI、安装包、自动更新 | **git 仓库 + CI（build/test/vet/viva vet）+ 偏好设置 + 插件清单机制** | 🟡 | [.github/workflows/ci.yml](../.github/workflows/ci.yml)、[BUILD.md](../BUILD.md)；缺安装包与自动更新 |
+| 32 | 工程化 | CI、安装包、自动更新 | **git 仓库 + CI（build/test/race/vet/viva vet + 发布打包）+ `build-release.ps1` + `viva.toml` + 版本溯源（关于页与 crash.log 均打出提交）** | 🟡 | [.github/workflows/ci.yml](../.github/workflows/ci.yml)、[build-release.ps1](../build-release.ps1)、[buildinfo.go](../buildinfo.go)、[BUILD.md](../BUILD.md)；NSIS 安装包需装 makensis；自动更新（`viva feed`）未接 |
 
 ---
 

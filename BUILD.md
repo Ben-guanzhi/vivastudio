@@ -47,8 +47,20 @@ VivaStudio 是"核心只内置 SQLite，其他引擎走进程插件"的轻量客
 
 ## 构建（Windows）
 
+发布用一条命令：
+
 ```powershell
 cd D:\tools\db\vivastudio
+.\build-release.ps1              # 产出 dist\vivastudio-<版本>-windows-amd64.zip
+.\build-release.ps1 -Installer   # 额外产出 NSIS 安装包（需要 makensis）
+```
+
+脚本先跑四道验证，再依次构建主程序、插件，打包，并**检查 zip 里两个 exe 齐备**——缺插件的包能构建成功，却连不上 SQLite 以外的任何引擎。分步命令是：
+
+```powershell
+# 0. 验证（与 CI 同一份跳过名单：三个剪贴板测试在无头环境不稳定）
+go build ./... ; go vet ./... ; go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
+go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard" ./...
 
 # 1. 主程序（用 viva 构建，strip + 可复现）
 go run github.com/vivaui/viva/cmd/viva@v0.6.5 build --target windows --arch amd64
@@ -60,11 +72,19 @@ go build -o ..\..\build\vivastudio-sqlplugin.exe .
 Pop-Location
 Remove-Item Env:GOWORK
 
-# 发布目录：build\ 下两个 exe 一起交付
-Get-ChildItem build
+# 3. 打包：--file 把插件塞到主程序旁边，所以不必手工拼目录
+go run github.com/vivaui/viva/cmd/viva@v0.6.5 package --target windows --arch amd64 `
+  --format zip --no-sign -o dist --file build\vivastudio-sqlplugin.exe=vivastudio-sqlplugin.exe
 ```
 
-> 插件用独立 `go.mod` 是为了把 MySQL/PostgreSQL/MSSQL/Oracle/DM 五个驱动的体积留在插件进程里，主程序保持 ~11 MB 轻量。插件进程按引擎共享、引用计数回收，只在真正连接非 SQLite 引擎时才启动。
+实测产物大小（v0.6.5 / go1.27.3 / windows-amd64，strip）：主程序 **15.4 MiB**，插件 **33.7 MiB**，zip **19.8 MiB**（两者压缩后）。
+
+> 插件用独立 `go.mod` 是为了把 MySQL/PostgreSQL/MSSQL/Oracle/DM 五个驱动的体积留在插件进程里，主程序保持轻量。插件进程按引擎共享、引用计数回收，只在真正连接非 SQLite 引擎时才启动。
+
+### 版本从哪来
+
+`viva.toml` 的 `version` 是**发布版本**（进包名与 `viva feed`）；二进制里另有 Go 自动嵌入的 `vcs.revision` / `vcs.time` / `vcs.modified`，是**提交版本**。两者不同源也不冲突，关于页与 crash.log 打的是后者（`buildinfo.go`）：一份崩溃报告若说不出自己来自哪个提交，就没法修。未提交改动构建出的二进制会显式标注「工作树有未提交改动」——它并不等于它所命名的那个提交。
+
 
 ## 连接非 SQLite 引擎
 

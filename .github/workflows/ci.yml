@@ -45,3 +45,33 @@ jobs:
           go build -o ..\..\build\vivastudio-sqlplugin.exe .
           Pop-Location
           Remove-Item Env:GOWORK
+
+      - name: Package a release zip
+        shell: pwsh
+        # The release contract is that one archive holds both executables:
+        # the main program finds the plugin beside itself, so a zip with only
+        # vivastudio.exe builds fine and cannot connect to anything but
+        # SQLite. Checking the archive here is the point - the build steps
+        # above pass without it.
+        run: |
+          $env:GOWORK = 'off'
+          go run github.com/vivaui/viva/cmd/viva@v0.6.5 package --target windows --arch amd64 --format zip --no-sign -o dist --file build\vivastudio-sqlplugin.exe=vivastudio-sqlplugin.exe
+          if ($LASTEXITCODE) { throw "package failed" }
+          $zip = Get-ChildItem dist\*.zip | Select-Object -First 1
+          if (-not $zip) { throw "no archive produced" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $a = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $names = @($a.Entries | ForEach-Object { $_.Name })
+            foreach ($need in @('vivastudio.exe', 'vivastudio-sqlplugin.exe')) {
+              if ($names -notcontains $need) { throw "the archive is missing $need (got: $($names -join ', '))" }
+            }
+            Write-Host "archive holds both executables: $($names -join ', ')"
+          } finally { $a.Dispose() }
+
+      - name: Upload the release zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: vivastudio-windows
+          path: dist\*.zip
+          if-no-files-found: error
