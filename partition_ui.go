@@ -48,7 +48,7 @@ type partitionBrowse struct {
 
 // planPartitionBrowse decides how a partition's rows are reached, per engine.
 func planPartitionBrowse(schema, table, partition, bound, dialect string) partitionBrowse {
-	engine := commentEngineKind(dialect)
+	engine := kernelKind(dialect)
 	plan := partitionBrowse{
 		Table: table, Schema: schema, Partition: partition, Bound: bound,
 	}
@@ -91,7 +91,7 @@ func partitionBrowseSQL(plan partitionBrowse, dialect string) string {
 // partitionBrowseHint explains what a partition's rows need, for the tree's
 // menu and for the console's note.
 func partitionBrowseHint(dialect string) string {
-	switch commentEngineKind(dialect) {
+	switch kernelKind(dialect) {
 	case string(dbcore.KindPostgres):
 		return tr("PostgreSQL 的分区是子表，可直接浏览其数据。")
 	case string(dbcore.KindMySQL):

@@ -19,8 +19,9 @@ type lockInfo struct {
 // whether the engine supports lock monitoring. The column order of each
 // SELECT is the mapping contract consumed by lockColumns/mapLockRow.
 func lockListSQL(kind string) (string, bool) {
+	kind = kernelKind(kind)
 	switch kind {
-	case "postgresql":
+	case "postgres":
 		return `SELECT l.pid, COALESCE(a.usename,'-'), l.locktype, l.mode, CASE WHEN l.granted THEN 'yes' ELSE 'no' END, COALESCE(l.relation::regclass::text,'-'), COALESCE(a.query,'') FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid ORDER BY l.granted, l.pid`, true
 	case "mysql":
 		// innodb_trx lists current transactions, i.e. lock holders; the ''
@@ -55,8 +56,8 @@ type lockColumnMap struct {
 // lockColumns returns the column-index mapping that strictly corresponds
 // to the SELECT column order of lockListSQL for the same kind.
 func lockColumns(kind string) lockColumnMap {
-	switch kind {
-	case "postgresql":
+	switch kernelKind(kind) {
+	case "postgres":
 		// pid, usename, locktype, mode, granted, relation, query
 		return lockColumnMap{ID: 0, User: 1, LockType: 2, Mode: 3, Granted: 4, Target: 5, Query: 6}
 	case "mysql":

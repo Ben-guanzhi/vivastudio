@@ -31,23 +31,20 @@ type commentTarget struct {
 }
 
 // commentSupported reports whether the engine can store a comment at all,
-// and for which kinds. SQLite cannot; the others can, for tables and
-// columns alike (MySQL's column comment rides the column definition).
+// and for which kinds. A comment is metadata about a relational object, so a
+// KV engine has none to store; SQLite cannot either, and MySQL keeps its
+// comments inside the table definition (the designer's job, not this
+// editor's — setCommentDDL says so).
 func commentSupported(kind, target string) bool {
-	engine := commentEngineKind(kind)
-	if engine == string(dbcore.KindSQLite) || engine == "" {
+	if target != "table" && target != "column" {
 		return false
 	}
-	return target == "table" || target == "column"
-}
-
-// commentEngineKind maps an engine name to the kernel's kind, so the
-// statement is chosen for the engine and not for the name the user typed.
-func commentEngineKind(engine string) string {
-	if k, ok := dbcoreKind(engine); ok {
-		return string(k)
+	switch kernelKind(kind) {
+	case string(dbcore.KindPostgres), string(dbcore.KindMySQL),
+		string(dbcore.KindMSSQL), string(dbcore.KindOracle), string(dbcore.KindDM):
+		return true
 	}
-	return strings.ToLower(strings.TrimSpace(engine))
+	return false
 }
 
 // setCommentDDL builds the statement that sets (or clears) one comment.
@@ -65,7 +62,7 @@ func setCommentDDL(target commentTarget, text, dialect string) (string, error) {
 		return "", fmt.Errorf("列名为空")
 	}
 	literal := commentLiteral(text)
-	engine := commentEngineKind(dialect)
+	engine := kernelKind(dialect)
 	switch engine {
 	case string(dbcore.KindMySQL):
 		// MySQL keeps the table's comment in the table definition and the
@@ -111,7 +108,7 @@ func clearCommentDDL(target commentTarget, dialect string) (string, error) {
 	if !commentSupported(dialect, target.Kind) {
 		return "", fmt.Errorf("%s 不支持注释", engineLabel(dialect))
 	}
-	engine := commentEngineKind(dialect)
+	engine := kernelKind(dialect)
 	switch engine {
 	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM):
 		kind := "TABLE"

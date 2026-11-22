@@ -59,9 +59,10 @@ func joinColumnList(cols []string) string {
 
 // createIndexDDL builds the statement that creates one index.
 //
-// dialect names the engine. MySQL puts the unique flag inside the index
-// definition; the others use a separate CREATE UNIQUE INDEX. SQLite
-// supports both spellings, and uses the standard one.
+// Every engine this client offers spells a CREATE INDEX the same way, so the
+// statement does not branch on the dialect. The dialect is still a parameter
+// because the engines' own index features (USING gin, FULLTEXT) differ, and
+// the day one is offered the spelling will have to.
 func createIndexDDL(schema, table string, d indexDraft, dialect string) (string, error) {
 	name := strings.TrimSpace(d.Name)
 	if name == "" {
@@ -75,46 +76,37 @@ func createIndexDDL(schema, table string, d indexDraft, dialect string) (string,
 		cols[i] = designerIdent(c)
 	}
 	qtable := designerTableName(schema, table)
-	kind := strings.ToLower(strings.TrimSpace(dialect))
-	switch kind {
-	case string(dbcore.KindMySQL):
-		unique := ""
-		if d.Unique {
-			unique = "UNIQUE "
-		}
-		return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s);",
-			unique, designerIdent(name), qtable, strings.Join(cols, ", ")), nil
-	default:
-		unique := ""
-		if d.Unique {
-			unique = "UNIQUE "
-		}
-		return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s);",
-			unique, designerIdent(name), qtable, strings.Join(cols, ", ")), nil
+	unique := ""
+	if d.Unique {
+		unique = "UNIQUE "
 	}
+	return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s);",
+		unique, designerIdent(name), qtable, strings.Join(cols, ", ")), nil
 }
 
 // dropIndexDDL builds the statement that drops one index.
 //
-// The spelling differs: MySQL and SQLite use DROP INDEX, the others put the
-// index on the table (DROP TABLE ... DROP INDEX ... is not the standard
-// spelling; PostgreSQL and SQL Server use DROP INDEX with the table's
-// schema).
+// The engines split into two shapes. MySQL and SQL Server drop an index from
+// its table — DROP INDEX idx ON tbl — so the table must be named. PostgreSQL,
+// Oracle and SQLite treat an index as an object of its own: the name (with
+// the schema's for the first two) is enough.
 func dropIndexDDL(schema, table, index string, dialect string) string {
 	name := strings.TrimSpace(index)
 	if name == "" {
 		return ""
 	}
-	kind := strings.ToLower(strings.TrimSpace(dialect))
-	switch kind {
-	case string(dbcore.KindMySQL), string(dbcore.KindSQLite):
-		return fmt.Sprintf("DROP INDEX %s;", designerIdent(name))
-	default:
-		// The standard spelling names the table's schema with the index.
+	switch kernelKind(dialect) {
+	case string(dbcore.KindMySQL), string(dbcore.KindMSSQL):
+		return fmt.Sprintf("DROP INDEX %s ON %s;", designerIdent(name), designerTableName(schema, table))
+	case string(dbcore.KindPostgres), string(dbcore.KindOracle):
+		// The standard engines name the schema with the index.
 		if strings.TrimSpace(schema) != "" {
 			return fmt.Sprintf("DROP INDEX %s.%s;",
 				designerIdent(schema), designerIdent(name))
 		}
+		return fmt.Sprintf("DROP INDEX %s;", designerIdent(name))
+	default:
+		// SQLite and the rest: the index stands alone.
 		return fmt.Sprintf("DROP INDEX %s;", designerIdent(name))
 	}
 }
@@ -163,16 +155,20 @@ func createForeignKeyDDL(schema, table string, d foreignKeyDraft, dialect string
 
 // dropForeignKeyDDL builds the statement that drops one foreign key.
 //
-// MySQL and SQLite drop the constraint by name; the standard spelling names
-// the table too.
+// MySQL and MariaDB drop the constraint by name; the standard engines name
+// the table too. SQLite has no such statement — its foreign keys live inside
+// the table definition, so dropping one means rebuilding the table (the
+// designer's job) — and an empty result says that rather than emitting a
+// statement the server would reject.
 func dropForeignKeyDDL(schema, table, constraint string, dialect string) string {
 	name := strings.TrimSpace(constraint)
 	if name == "" {
 		return ""
 	}
-	kind := strings.ToLower(strings.TrimSpace(dialect))
-	switch kind {
-	case string(dbcore.KindMySQL), string(dbcore.KindSQLite):
+	switch kernelKind(dialect) {
+	case string(dbcore.KindSQLite):
+		return ""
+	case string(dbcore.KindMySQL):
 		return fmt.Sprintf("ALTER TABLE %s DROP FOREIGN KEY %s;",
 			designerTableName(schema, table), designerIdent(name))
 	default:

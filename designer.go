@@ -147,9 +147,9 @@ func designerDDL(schema, table string, original []dbcore.ColumnInfo, draft []col
 	}
 
 	qtable := designerTableName(schema, table)
-	kind := strings.ToLower(strings.TrimSpace(dialect))
+	kind := kernelKind(dialect)
 	isSQLite := kind == string(dbcore.KindSQLite) // "sqlite"
-	isMySQL := kind == string(dbcore.KindMySQL)   // "mysql"
+	isMySQL := kind == string(dbcore.KindMySQL)   // "mysql" and "mariadb"
 	// Unknown dialects (including "postgresql"/"postgres"/empty) fall back to
 	// PostgreSQL-style ALTER COLUMN, which is the ANSI-ish spelling.
 

@@ -68,16 +68,6 @@ func isolationIndex(id string) int {
 	return 0
 }
 
-// isolationEngineKind maps an engine name to the kernel's kind, so the
-// statement is chosen for the engine and not for the name the user typed
-// ("postgresql" and "postgres" are the same engine).
-func isolationEngineKind(engine string) string {
-	if kind, ok := dbcoreKind(engine); ok {
-		return string(kind)
-	}
-	return strings.ToLower(strings.TrimSpace(engine))
-}
-
 // isolationSetSQL is the statement that sets the level for the session, per
 // engine. It is empty when the engine has no such statement (SQLite), and
 // also when the level is the engine's default.
@@ -93,21 +83,18 @@ func isolationSetSQL(level, dialect string) string {
 	if spelling == "" {
 		return ""
 	}
-	switch isolationEngineKind(dialect) {
+	// An engine that cannot set a level gets no statement at all: the
+	// caller must not send one it knows the server will reject.
+	if !isolationSupported(dialect) {
+		return ""
+	}
+	switch kernelKind(dialect) {
 	case string(dbcore.KindMySQL):
 		return "SET SESSION TRANSACTION ISOLATION LEVEL " + spelling + ";"
 	case string(dbcore.KindPostgres):
 		return "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL " + spelling + ";"
-	case string(dbcore.KindMSSQL):
-		return "SET TRANSACTION ISOLATION LEVEL " + spelling + ";"
-	case string(dbcore.KindOracle):
-		return "SET TRANSACTION ISOLATION LEVEL " + spelling + ";"
-	case string(dbcore.KindSQLite):
-		// SQLite has no such statement: its isolation is fixed by the
-		// locking mode.
-		return ""
 	default:
-		// An unknown engine: the standard spelling is the best guess.
+		// SQL Server and Oracle both spell it the standard way.
 		return "SET TRANSACTION ISOLATION LEVEL " + spelling + ";"
 	}
 }
@@ -130,10 +117,20 @@ func isolationSQLSpelling(level string) string {
 
 // isolationSupported reports whether the engine can set the level at all.
 // SQLite cannot: its isolation is decided by the locking mode, not by a
-// statement.
+// statement. A KV engine cannot either: it has no transactions to isolate,
+// and offering the choice for Redis is a control that does nothing.
+//
+// The list is deliberately the engines this client has evidence for. DM8 is
+// left out: its driver speaks the Oracle protocol, but the statement has not
+// been checked against a real server, and guessing here would show a control
+// that fails at connect time.
 func isolationSupported(dialect string) bool {
-	kind := isolationEngineKind(dialect)
-	return kind != string(dbcore.KindSQLite) && kind != ""
+	switch kernelKind(dialect) {
+	case string(dbcore.KindPostgres), string(dbcore.KindMySQL),
+		string(dbcore.KindMSSQL), string(dbcore.KindOracle):
+		return true
+	}
+	return false
 }
 
 // isolationNote explains what will happen for the engine, for the dialog's
@@ -143,7 +140,10 @@ func isolationNote(level, dialect string) string {
 		return tr("使用引擎默认隔离级别。")
 	}
 	if !isolationSupported(dialect) {
-		return tr("此引擎不支持设置隔离级别（SQLite 的隔离由加锁模式决定）。")
+		// The dialog does not offer the choice to these engines at all, so
+		// this line is the fallback for any other caller: it says the level
+		// is not settable here, naming the common case.
+		return tr("此引擎不支持设置隔离级别。")
 	}
 	if isolationSetSQL(level, dialect) == "" {
 		return tr("该级别将在手动事务开始时生效。")

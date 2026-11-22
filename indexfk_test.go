@@ -46,21 +46,63 @@ func TestCreateIndexDDLRefusesAnIncompleteIndex(t *testing.T) {
 }
 
 func TestDropIndexDDLSpellsPerEngine(t *testing.T) {
-	// MySQL and SQLite drop the index by name.
-	if got := dropIndexDDL("app", "users", "idx_a", "mysql"); got != `DROP INDEX "idx_a";` {
+	// MySQL and SQL Server drop an index FROM its table: the table must be
+	// named or the statement is a syntax error.
+	if got := dropIndexDDL("app", "users", "idx_a", "mysql"); got != `DROP INDEX "idx_a" ON "app"."users";` {
 		t.Fatalf("mysql: %q", got)
 	}
+	if got := dropIndexDDL("app", "users", "idx_a", "mssql"); got != `DROP INDEX "idx_a" ON "app"."users";` {
+		t.Fatalf("mssql: %q", got)
+	}
+	// SQLite and the standard engines treat an index as an object of its own.
 	if got := dropIndexDDL("app", "users", "idx_a", "sqlite"); got != `DROP INDEX "idx_a";` {
 		t.Fatalf("sqlite: %q", got)
 	}
-	// The standard engines name the schema with the index.
+	// PostgreSQL and Oracle name the schema with the index.
 	got := dropIndexDDL("app", "users", "idx_a", "postgresql")
 	if !strings.Contains(got, `"app"."idx_a"`) {
 		t.Fatalf("postgres: %q", got)
 	}
+	if got := dropIndexDDL("", "users", "idx_a", "postgresql"); got != `DROP INDEX "idx_a";` {
+		t.Fatalf("no schema: %q", got)
+	}
 	// An empty name yields nothing.
 	if got := dropIndexDDL("app", "users", "  ", "postgresql"); got != "" {
 		t.Fatalf("empty: %q", got)
+	}
+}
+
+// TestDropIndexDDLMariaDBIsMySQLSpelling is the regression guard: a MariaDB
+// profile speaks the MySQL protocol, so it must get the MySQL spelling. The
+// dialect used to be compared raw, and "mariadb" fell into the standard
+// branch — a statement the server rejects.
+func TestDropIndexDDLMariaDBIsMySQLSpelling(t *testing.T) {
+	want := dropIndexDDL("app", "users", "idx_a", "mysql")
+	if got := dropIndexDDL("app", "users", "idx_a", "mariadb"); got != want {
+		t.Fatalf("mariadb = %q, want the mysql spelling %q", got, want)
+	}
+	// The same holds for the other two spellings.
+	if got := dropForeignKeyDDL("app", "users", "fk", "mariadb"); got != dropForeignKeyDDL("app", "users", "fk", "mysql") {
+		t.Fatalf("mariadb fk = %q", got)
+	}
+	if got := dropIndexDDL("app", "users", "i", "postgres"); got != dropIndexDDL("app", "users", "i", "postgresql") {
+		t.Fatalf("postgres/postgresql differ: %q vs %q", got, dropIndexDDL("app", "users", "i", "postgresql"))
+	}
+}
+
+// TestDropForeignKeyDDLSaysNothingForSQLite guards the other half of the
+// same bug: SQLite has no DROP FOREIGN KEY at all, so it must produce no
+// statement rather than one the server rejects.
+func TestDropForeignKeyDDLSaysNothingForSQLite(t *testing.T) {
+	if got := dropForeignKeyDDL("app", "users", "fk", "sqlite"); got != "" {
+		t.Fatalf("sqlite: %q, want no statement", got)
+	}
+	// MySQL drops the constraint by name; the standard engines name the table.
+	if got := dropForeignKeyDDL("app", "users", "fk", "mysql"); !strings.Contains(got, "DROP FOREIGN KEY") {
+		t.Fatalf("mysql: %q", got)
+	}
+	if got := dropForeignKeyDDL("app", "users", "fk", "postgresql"); !strings.Contains(got, "DROP CONSTRAINT") {
+		t.Fatalf("postgres: %q", got)
 	}
 }
 

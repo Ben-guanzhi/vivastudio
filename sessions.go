@@ -20,10 +20,11 @@ type sessionInfo struct {
 // whether the engine supports session management. The column order of each
 // SELECT is the mapping contract consumed by sessionColumns/mapSessionRow.
 func sessionListSQL(kind string) (string, bool) {
+	kind = kernelKind(kind)
 	switch kind {
 	case "mysql":
 		return `SELECT Id, User, Host, COALESCE(db,'') AS DB, Command AS State, COALESCE(Info,'') AS Query, '' AS Started, Time FROM information_schema.processlist WHERE Id <> CONNECTION_ID()`, true
-	case "postgresql":
+	case "postgres":
 		return `SELECT pid, usename, COALESCE(client_addr::text,'-') AS host, COALESCE(datname,'-') AS datname, state, COALESCE(query,''), backend_start::text FROM pg_stat_activity WHERE pid <> pg_backend_pid()`, true
 	case "mssql":
 		return `SELECT session_id, login_name, COALESCE(host_name,'-') AS host_name, status, '' AS query, '' AS started FROM sys.dm_exec_sessions WHERE is_user_process = 1`, true
@@ -52,11 +53,11 @@ type sessionColumnMap struct {
 // sessionColumns returns the column-index mapping that strictly corresponds
 // to the SELECT column order of sessionListSQL for the same kind.
 func sessionColumns(kind string) sessionColumnMap {
-	switch kind {
+	switch kernelKind(kind) {
 	case "mysql":
 		// Id, User, Host, DB, State(Command), Query(Info), Started(''), Time
 		return sessionColumnMap{ID: 0, ID2: -1, User: 1, Host: 2, DB: 3, State: 4, Query: 5, Started: 6}
-	case "postgresql":
+	case "postgres":
 		// pid, usename, host, datname, state, query, backend_start
 		return sessionColumnMap{ID: 0, ID2: -1, User: 1, Host: 2, DB: 3, State: 4, Query: 5, Started: 6}
 	case "mssql":
@@ -115,10 +116,10 @@ func firstNonEmpty(values ...string) string {
 // killSessionSQL returns the statement that terminates the given session on
 // the engine it came from, and whether the engine supports killing sessions.
 func killSessionSQL(kind string, s sessionInfo) (string, bool) {
-	switch kind {
+	switch kernelKind(kind) {
 	case "mysql", "mssql":
 		return "KILL " + s.ID, true
-	case "postgresql":
+	case "postgres":
 		return "SELECT pg_terminate_backend(" + s.ID + ")", true
 	case "oracle":
 		// s.ID is already in "sid,serial#" form.

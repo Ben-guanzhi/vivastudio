@@ -118,13 +118,19 @@ func TestCommentSupported(t *testing.T) {
 	}
 }
 
-func TestCommentEngineKind(t *testing.T) {
+func TestKernelKindNormalizesEngineNames(t *testing.T) {
 	// The engine name the user typed and the kernel's kind are the same
-	// engine: "postgresql" and "postgres" both mean PostgreSQL.
-	if commentEngineKind("postgresql") != "postgres" {
-		t.Fatalf("kind = %q", commentEngineKind("postgresql"))
+	// engine: "postgresql" and "postgres" both mean PostgreSQL, and
+	// "mariadb" speaks the MySQL protocol.
+	if kernelKind("postgresql") != "postgres" {
+		t.Fatalf("kind = %q", kernelKind("postgresql"))
 	}
-	if commentEngineKind("mariadb") != "mysql" {
-		t.Fatalf("kind = %q", commentEngineKind("mariadb"))
+	if kernelKind("mariadb") != "mysql" {
+		t.Fatalf("kind = %q", kernelKind("mariadb"))
+	}
+	// An unknown name is lower-cased and trimmed, so a generator's default
+	// branch still applies.
+	if kernelKind("  DB2 ") != "db2" {
+		t.Fatalf("kind = %q", kernelKind("  DB2 "))
 	}
 }

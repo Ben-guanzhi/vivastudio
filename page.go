@@ -1306,12 +1306,16 @@ func (m *model) connectionModal(c ui.C) {
 					ui.Select(c, &m.editing.SSLMode, sslModes(), sslModeLabel).Grow(1)
 				})
 				// The transaction isolation level: how strict the server is
-				// when a transaction reads rows another one is changing.
-				ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
-					ui.Text(c, tr("隔离级别")).FontSize(11).Muted()
-					ui.Select(c, &m.editing.Isolation, isolationIDs(), isolationLabel).Grow(1)
-					ui.Text(c, isolationNote(m.editing.Isolation, m.editing.Kind)).FontSize(10).Muted()
-				})
+				// when a transaction reads rows another one is changing. The
+				// choice is offered only to the engines this client can set it
+				// for — a control that does nothing is worse than no control.
+				if isolationSupported(m.editing.Kind) {
+					ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
+						ui.Text(c, tr("隔离级别")).FontSize(11).Muted()
+						ui.Select(c, &m.editing.Isolation, isolationIDs(), isolationLabel).Grow(1)
+						ui.Text(c, isolationNote(m.editing.Isolation, m.editing.Kind)).FontSize(10).Muted()
+					})
+				}
 				// The connection's color: the band that marks its rows and its
 				// console (DBeaver's connection color). 无色 is a valid choice.
 				ui.Row(c).FillWidth().Gap(6).Items(ui.Center).Children(func() {

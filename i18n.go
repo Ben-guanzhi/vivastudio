@@ -334,7 +334,7 @@ var translations = map[string]map[string]string{
 	"REPEATABLE READ（可重复读）": {"en": "REPEATABLE READ"},
 	"SERIALIZABLE（可串行化）": {"en": "SERIALIZABLE"},
 	"使用引擎默认隔离级别。": {"en": "Using the engine's default isolation level."},
-	"此引擎不支持设置隔离级别（SQLite 的隔离由加锁模式决定）。": {"en": "This engine cannot set an isolation level (SQLite's isolation follows its locking mode)."},
+	"此引擎不支持设置隔离级别。": {"en": "This engine cannot set an isolation level."},
 	"该级别将在手动事务开始时生效。": {"en": "The level takes effect when the manual transaction begins."},
 	"将执行：":   {"en": "Will run: "},
 	"监控视图":   {"en": "Monitoring"},

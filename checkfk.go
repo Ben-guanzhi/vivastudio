@@ -29,7 +29,7 @@ type checkDraft struct {
 // constraints at all. SQLite cannot: its CHECK clauses live inside the
 // table definition and there is no constraint catalog.
 func checkSupported(dialect string) bool {
-	engine := commentEngineKind(dialect)
+	engine := kernelKind(dialect)
 	if engine == string(dbcore.KindSQLite) || engine == "" {
 		return false
 	}
@@ -71,7 +71,7 @@ func dropCheckDDL(schema, table, name, dialect string) string {
 	if strings.TrimSpace(name) == "" {
 		return ""
 	}
-	kind := commentEngineKind(dialect)
+	kind := kernelKind(dialect)
 	qtable := designerTableName(schema, table)
 	if kind == string(dbcore.KindMySQL) {
 		return fmt.Sprintf("ALTER TABLE %s DROP CHECK %s;", qtable, designerIdent(name))

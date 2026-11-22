@@ -49,6 +49,25 @@ func TestIsolationSupported(t *testing.T) {
 	if !isolationSupported("postgresql") {
 		t.Fatal("PostgreSQL is reported as not supporting the level")
 	}
+	// MariaDB speaks the MySQL protocol, so it supports it too.
+	if !isolationSupported("mariadb") {
+		t.Fatal("MariaDB is reported as not supporting the level")
+	}
+}
+
+// TestIsolationExpectsNothingFromAKVConnection guards the control that does
+// nothing: Redis has no transactions to isolate, so offering the level for a
+// KV connection is a lie, and no statement may be built for it either.
+func TestIsolationExpectsNothingFromAKVConnection(t *testing.T) {
+	if isolationSupported("redis") {
+		t.Fatal("Redis is reported as supporting an isolation level")
+	}
+	if got := isolationSetSQL("read_committed", "redis"); got != "" {
+		t.Fatalf("a statement was built for Redis: %q", got)
+	}
+	if commentSupported("redis", "table") {
+		t.Fatal("Redis is reported as storing object comments")
+	}
 }
 
 func TestIsolationIDsCoverTheLevels(t *testing.T) {

@@ -105,7 +105,7 @@ type migrationScript struct {
 // ordered (drops last) and the caller shows them for review.
 func generateMigrationSQL(diff schemaDiff, dialect string) migrationScript {
 	out := migrationScript{}
-	kind := strings.ToLower(strings.TrimSpace(dialect))
+	kind := kernelKind(dialect)
 	isMySQL := kind == string(dbcore.KindMySQL)
 	isSQLite := kind == string(dbcore.KindSQLite)
 

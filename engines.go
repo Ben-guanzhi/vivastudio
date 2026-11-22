@@ -89,6 +89,22 @@ func engineEnvKey(kind string) string {
 	return "VIVASTUDIO_PLUGIN_" + strings.ToUpper(kind)
 }
 
+// kernelKind resolves the name a profile carries to the kernel's kind, so the
+// per-engine SQL generators switch on ONE spelling. A profile's Kind is what
+// the user or the dialog wrote — "postgresql" and "postgres" are the same
+// engine, and "mariadb" speaks the MySQL protocol. Without this, a generator
+// that lists case "mysql" silently misses every MariaDB connection and falls
+// into the standard-SQL branch, emitting a statement the server rejects.
+//
+// An unknown name comes back lower-cased and trimmed: the generators' default
+// branch then applies, which is what it always did.
+func kernelKind(engine string) string {
+	if kind, ok := dbcoreKind(engine); ok {
+		return string(kind)
+	}
+	return strings.ToLower(strings.TrimSpace(engine))
+}
+
 // pluginSpec describes how to launch one engine's plugin process.
 type pluginSpec struct {
 	Path string
