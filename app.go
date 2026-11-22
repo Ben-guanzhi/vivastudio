@@ -232,6 +232,13 @@ type tmplValue struct {
 	Value string
 }
 
+// cmtKey names one comment statement to send.
+type cmtKey struct {
+	conn *dbConn
+	stmt string
+	gen  int
+}
+
 // monKey names one monitoring read: the connection to ask.
 type monKey struct {
 	conn *dbConn
@@ -798,6 +805,18 @@ type model struct {
 	monConn    string
 	monKey     monKey
 	mon        *ui.EffectState[[]dbcore.ServerVariable, monKey]
+
+	// the object-comment editor: a target, the text, and the statement.
+	cmtOpen    bool
+	cmtTarget  commentTarget
+	cmtText    string
+	cmtErr     string
+	cmtDDL     string
+	// pendingCommentColumn is the column whose comment is being edited: the
+	// row's button names it before the dialog opens.
+	pendingCommentColumn string
+	cmtKey     cmtKey
+	cmt        *ui.EffectState[int, cmtKey]
 
 	cmpKey cmpKey
 	cmp    *ui.EffectState[rowDiffReport, cmpKey]
@@ -1464,6 +1483,14 @@ func newModel() *model {
 		}
 		return 1, nil
 	})
+	// The comment editor's statement: one DDL, sent like any other.
+	m.cmt = ui.NewEffectKeyed(func(ctx context.Context, k cmtKey) (o int, err error) {
+		defer guardEffect("comment", &err)
+		if _, err := k.conn.execOne(ctx, k.stmt); err != nil {
+			return 0, err
+		}
+		return 1, nil
+	})
 	// The monitoring panel: the server's own variables (the counters). An
 	// engine without the concept answers ErrNotSupported; the panel says so
 	// instead of showing an empty table.
@@ -1863,6 +1890,20 @@ func (m *model) adopt() {
 			m.idxOpen = false
 			m.idxPending = ""
 			m.startDetail(m.browseSchema, m.detailTable)
+			m.startLoad()
+		}
+		m.requestRepaint()
+	}
+	// The comment statement lands: report and refresh the catalog so the new
+	// comment shows in the tree.
+	if out, err, ok := m.cmt.Take(); ok {
+		if err != nil {
+			m.cmtErr = firstLine(err.Error())
+			m.toast.Show(tr("注释写入失败"), m.cmtErr, ui.ToastError)
+		} else {
+			m.cmtErr = ""
+			m.cmtOpen = false
+			m.toast.Show(tr("注释已更新"), fmt.Sprintf(tr("%d 条语句"), out), ui.ToastSuccess)
 			m.startLoad()
 		}
 		m.requestRepaint()

@@ -139,6 +139,7 @@ func (m *model) page(c ui.C) {
 	m.migrationDialog(c)
 	m.templateDialog(c)
 	m.indexFKDialog(c)
+	m.commentDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
@@ -804,6 +805,58 @@ func (m *model) detailColumnsTab(c ui.C) {
 		Headers: []string{tr("名称"), tr("类型"), tr("约束"), tr("默认值")}, Columns: columns,
 		Source: &rows, Striped: true,
 	}).Height(float32(minInt(400, 34*(len(rows)+1))))
+	// The comments: the table's own, and each column's. They are metadata
+	// about the objects, so they live beside the properties.
+	m.detailComments(c)
+}
+
+// detailComments renders the table's comment and its columns' comments, each
+// with the action that changes it.
+func (m *model) detailComments(c ui.C) {
+	theme := c.Theme()
+	ui.Text(c, tr("注释")).FontSize(12).Bold().Muted()
+	tableComment := ""
+	for _, s := range m.schemas {
+		for _, tb := range s.Tables {
+			if tb.Name == m.detailTable && (m.browseSchema == "" || tb.Schema == m.browseSchema) {
+				tableComment = tb.Comment
+			}
+		}
+	}
+	ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+		ui.Text(c, tr("表")).FontSize(11).Muted().Width(40)
+		if tableComment == "" {
+			ui.Text(c, tr("（无注释）")).FontSize(11).Muted().Grow(1)
+		} else {
+			ui.Text(c, tableComment).FontSize(11).Grow(1)
+		}
+		if ui.Button(c, tr("编辑")).Ghost().XSmall().Clicked() {
+			c.After(func() {
+				m.openCommentEditor("table", tableComment)
+			})
+		}
+	})
+	if m.detail == nil {
+		return
+	}
+	for _, col := range m.detail.Columns {
+		col := col
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, col.Name).FontSize(11).Mono().Width(150)
+			if col.Comment == "" {
+				ui.Text(c, tr("（无注释）")).FontSize(11).Muted().Grow(1)
+			} else {
+				ui.Text(c, col.Comment).FontSize(11).Grow(1)
+			}
+			if ui.Button(c, tr("编辑")).Ghost().XSmall().Clicked() {
+				c.After(func() {
+					m.pendingCommentColumn = col.Name
+					m.openCommentEditor("column", col.Comment)
+				})
+			}
+		})
+	}
+	_ = theme
 }
 
 // detailIndexesTab renders the table's indexes.

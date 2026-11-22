@@ -134,3 +134,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **事务隔离级别**：连接对话框新增「隔离级别」（默认 / READ UNCOMMITTED / READ COMMITTED / REPEATABLE READ / SERIALIZABLE），随连接持久化。连接建立时按引擎方言下发会话语句（MySQL `SET SESSION TRANSACTION ISOLATION LEVEL`、PostgreSQL `SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL`、SQL Server / Oracle `SET TRANSACTION ISOLATION LEVEL`），手动事务的 BEGIN 也带上该级别（内核 `TxMode`）。SQLite 无此语句（隔离由加锁模式决定），界面明确说明而非静默忽略；语句失败只记日志、不阻断连接（`isolation.go`）。
 
 - **数据库监控视图**：「会话」页新增第三个视图「监控」，读取引擎自己的服务器变量（内核 `ServerVariablesReader`：MySQL `SHOW VARIABLES` / PostgreSQL `pg_settings` / MSSQL `sys.configurations`，插件新增 `viva.servervars` 通道）。上方是按引擎挑选的关键指标卡（连接数、运行中查询、缓存命中、慢查询、事务数、数据库大小…），下方是全部变量列表（可按名称/值/说明过滤）。**引擎没报的指标显示为「—」而不是 0**——不把「没有」说成「零」；无此能力的引擎（如 SQLite）明确说明原因（`monitor.go` / `monitor_ui.go`）。
+
+- **对象注释编辑**：结构页「属性」子标签下方列出表注释与各列注释，各自带「编辑」。对话框显示将要执行的语句（PostgreSQL / Oracle / DM8 的 `COMMENT ON TABLE|COLUMN`，SQL Server 的 `sp_addextendedproperty` / `sp_dropextendedproperty`），可「清除注释」。**MySQL 与 SQLite 明确说明限制**：MySQL 的注释在表/列定义里，需重写定义（归表设计器），SQLite 无此概念——不发出会失败的语句（`comment.go` / `comment_ui.go`）。
