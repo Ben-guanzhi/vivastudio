@@ -95,3 +95,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **会话管理**：新"会话"页（`sessions.go` / `sessions_ui.go`）列出当前连接的其他会话（MySQL `information_schema.processlist`、PG `pg_stat_activity`、MSSQL `sys.dm_exec_sessions`、Oracle `v$session`），支持两段确认结束会话（`KILL` / `pg_terminate_backend` / `ALTER SYSTEM KILL SESSION`）；SQLite 无会话模型、DM 未接入，显式提示原因。
 
 - **数据传输**：数据页页脚"传输…"打开向导（`transfer_ui.go`）：当前浏览表 → 选目标连接 + 目标表名，后台 effect 完成（`db.go:readTableRows` 分页读源表最多 10000 行，`db.go:transferRows` 在目标库一个事务里建表(缺表全 TEXT)+按列名分块插入+失败整体回滚，与文件导入共用同一写入路径）；同连接内表复制也允许，建表后自动刷新目录。
+
+- **数据对比**：对比页新增 结构/数据 双模式（`diff_ui.go` + `datadiff.go`）。数据模式把当前连接的表与另一活动连接的同名表按键列（主键；无主键退化整行）逐行比对，两侧各取前 5000 行：统计 仅左/仅右/变更/相同 + 差异表（键、差异类型、变更列、两侧行摘要）；公共列大小写不敏感匹配，NULL 与空串严格区分。

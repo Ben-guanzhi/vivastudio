@@ -155,6 +155,18 @@ type searchKey struct {
 	gen    int
 }
 
+// cmpKey names one row-level data comparison: two live connections and the
+// table to read on both, keyed by that table's primary key.
+type cmpKey struct {
+	left       *dbConn
+	right      *dbConn
+	schema     string
+	leftTable  string
+	rightTable string
+	limit      int
+	gen        int
+}
+
 // sessKey names one session-list read for the active connection.
 type sessKey struct {
 	conn *dbConn
@@ -571,6 +583,19 @@ type model struct {
 	diffResult    schemaDiff
 	diffErr       string
 	diffGrid      ui.TableState
+
+	// row-level data comparison (Phase 2/3): two live connections, same-named
+	// table, keyed by primary key.
+	diffMode      string // "struct" (default) | "data"
+	cmpTargetConn string
+	cmpTable      string
+	cmpRunning    bool
+	cmpErr        string
+	cmpGrid       ui.TableState
+	rowDiffReport rowDiffReport
+
+	cmpKey cmpKey
+	cmp    *ui.EffectState[rowDiffReport, cmpKey]
 
 	// session manager (Phase 4): list and kill other sessions on the live
 	// connection, per engine. Two-step kill: 结束 arms, 确认结束 fires.
@@ -1030,6 +1055,21 @@ func newModel() *model {
 		}
 		return k.sql, nil
 	})
+	// The row-level data comparison: read both sides (paged, capped), derive the
+// key columns from the left table's primary key, and diff.
+	m.cmp = ui.NewEffectKeyed(func(ctx context.Context, k cmpKey) (o rowDiffReport, err error) {
+		defer guardEffect("datadiff", &err)
+		leftRows, leftCols, err := k.left.readTableRows(ctx, k.schema, k.leftTable, k.limit)
+		if err != nil {
+			return o, fmt.Errorf("左：%w", err)
+		}
+		rightRows, rightCols, err := k.right.readTableRows(ctx, k.schema, k.rightTable, k.limit)
+		if err != nil {
+			return o, fmt.Errorf("右：%w", err)
+		}
+		keyCols := primaryKeyOf(ctx, k.left, k.schema, k.leftTable)
+		return diffRowsetsReport(rowset{Columns: leftCols, Rows: leftRows}, rowset{Columns: rightCols, Rows: rightRows}, keyCols, 500), nil
+	})
 	// The multi-table export: read each chosen table's first page and write one
 	// file per table into the chosen directory. File I/O and catalog reads stay
 	// off the window thread; the outcome lands as a toast and a status line.
@@ -1355,7 +1395,18 @@ func (m *model) adopt() {
 		m.tab = tabPlan
 		m.requestRepaint()
 	}
-// The transfer lands: report and refresh the catalog when a table was created.
+	// The data comparison lands: keep the report or the reason it failed.
+	if rep, err, ok := m.cmp.Take(); ok {
+		m.cmpRunning = false
+		if err != nil {
+			m.cmpErr = firstLine(err.Error())
+		} else {
+			m.cmpErr = ""
+			m.rowDiffReport = rep
+		}
+		m.requestRepaint()
+	}
+	// The transfer lands: report and refresh the catalog when a table was created.
 	if out, err, ok := m.xfer.Take(); ok {
 		m.xferRunning = false
 		if err != nil {
@@ -2058,6 +2109,63 @@ func (m *model) startSearch() {
 	m.searchRunning = true
 	m.searchErr = ""
 	m.tab = tabSearch
+	m.requestRepaint()
+}
+
+// primaryKeyOf reads a table's primary-key column names through the kernel
+// catalog; a table without one answers nil (the diff falls back to whole-row
+// keys).
+func primaryKeyOf(ctx context.Context, conn *dbConn, schema, table string) []string {
+	cols, ok := conn.tableColumns(ctx, schema, table)
+	if !ok {
+		return nil
+	}
+	var pks []string
+	for _, c := range cols {
+		if c.IsPrimaryKey {
+			pks = append(pks, c.Name)
+		}
+	}
+	return pks
+}
+
+// armDataCompare validates the data-diff form and arms the comparison effect.
+func (m *model) armDataCompare() {
+	if m.cmpRunning {
+		return
+	}
+	left := m.activeConn()
+	if left == nil {
+		m.cmpErr = tr("没有活动连接")
+		m.requestRepaint()
+		return
+	}
+	right := m.conns[m.cmpTargetConn]
+	if right == nil {
+		m.cmpErr = tr("选择对比目标连接")
+		m.requestRepaint()
+		return
+	}
+	table := strings.TrimSpace(m.cmpTable)
+	if table == "" {
+		table = m.browseTable
+	}
+	if table == "" {
+		m.cmpErr = tr("先选择要对比的表")
+		m.requestRepaint()
+		return
+	}
+	m.gen++
+	m.cmpKey = cmpKey{
+		left: left, right: right,
+		schema:     m.browseSchemaOrDefault(),
+		leftTable:  table,
+		rightTable: table,
+		limit:      5000,
+		gen:        m.gen,
+	}
+	m.cmpRunning = true
+	m.cmpErr = ""
 	m.requestRepaint()
 }
 
