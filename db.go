@@ -800,6 +800,76 @@ func csvCellLiteral(text, colType string) string {
 	return sqlLiteral(text, colType)
 }
 
+// ---- table-to-table transfer ----
+//
+// The write half is the SAME worker the file import uses: create-if-absent
+// (every column TEXT), name-mapped chunked INSERTs, one transaction — a
+// failed transfer leaves the target table exactly as it was. The read half
+// walks the kernel's browse path page by page up to a cap.
+
+// readTableRows reads up to limit rows of one table through the browse path,
+// flattening pages — the source half of a table-to-table transfer.
+func (c *dbConn) readTableRows(ctx context.Context, schema, table string, limit int) ([][]string, []string, error) {
+	if limit <= 0 {
+		limit = 10000
+	}
+	const pageSize = 1000
+	var rows [][]string
+	var headers []string
+	for page := 1; len(rows) < limit; page++ {
+		res, err := c.browseRows(ctx, schema, table, page, pageSize, nil, nil, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		if headers == nil {
+			headers = res.Columns
+		}
+		rows = append(rows, res.Rows...)
+		if len(res.Rows) < pageSize {
+			break // last page
+		}
+	}
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows, headers, nil
+}
+
+// transferRows writes rows/headers into one target table inside ONE
+// transaction: create-if-absent, name-mapped chunked INSERTs, commit — or a
+// full rollback on any failure. created reports whether the target table had
+// to be created. Shared by the file import and the transfer wizard.
+func (c *dbConn) transferRows(ctx context.Context, table string, headers []string, rows [][]string) (inserted int, created bool, err error) {
+	if len(rows) == 0 {
+		return 0, false, errors.New(tr("没有可写入的数据行"))
+	}
+	cols, exists := c.tableColumns(ctx, "", table)
+	if !exists {
+		if err = c.createTableForImport(ctx, table, headers); err != nil {
+			return 0, false, err
+		}
+		cols = textColumnsOf(headers)
+		created = true
+	}
+	if err = c.BeginManualTx(ctx); err != nil {
+		return 0, created, fmt.Errorf(tr("开启导入事务：%w"), err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = c.RollbackManualTx(context.WithoutCancel(ctx))
+		}
+	}()
+	if inserted, err = c.insertCSVRows(ctx, table, cols, headers, rows); err != nil {
+		return inserted, created, err
+	}
+	if err = c.CommitManualTx(ctx); err != nil {
+		return inserted, created, err
+	}
+	committed = true
+	return inserted, created, nil
+}
+
 // ---- extra metadata: triggers, routines, sequences, definitions ----
 //
 // Two carriers, one surface: the built-in drivers answer through the kernel's

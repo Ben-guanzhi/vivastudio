@@ -196,6 +196,25 @@ type planOutcome struct {
 	Err    string
 }
 
+// xferKey names one table-to-table transfer: the source connection/table and
+// the destination connection/table. Pointers keep the key comparable.
+type xferKey struct {
+	src       *dbConn
+	dst       *dbConn
+	srcSchema string
+	srcTable  string
+	dstTable  string
+	limit     int
+	gen       int
+}
+
+// xferOutcome reports how many rows landed and whether the target table was
+// created (the catalog then needs a reload).
+type xferOutcome struct {
+	Rows    int
+	Created bool
+}
+
 // multiExportKey names one multi-table export run: the connection, the chosen
 // tables (schema\x00table keys), the format and the output directory.
 type multiExportKey struct {
@@ -494,6 +513,16 @@ type model struct {
 
 	// export menu open flag (the anchor is the button box, declared in-page)
 	exportMenu bool
+
+	xferOpen    bool
+	xferDstConn string
+	xferDstTable string
+	xferRunning bool
+	xferErr     string
+	xferSrcName string // the source connection's name, for the summary line
+
+	xferKey xferKey
+	xfer    *ui.EffectState[xferOutcome, xferKey]
 
 	multiKey multiExportKey
 	multi    *ui.EffectState[multiExportOutcome, multiExportKey]
@@ -851,31 +880,26 @@ func newModel() *model {
 		if len(rows) == 0 {
 			return o, errors.New(tr("文件没有数据行"))
 		}
-		cols, exists := k.conn.tableColumns(ctx, k.schema, k.table)
-		if !exists {
-			if err := k.conn.createTableForImport(ctx, k.table, headers); err != nil {
-				return o, err
-			}
-			cols = textColumnsOf(headers)
-		}
-		if err := k.conn.BeginManualTx(ctx); err != nil {
-			return o, fmt.Errorf(tr("开启导入事务：%w"), err)
-		}
-		committed := false
-		defer func() {
-			if !committed {
-				_ = k.conn.RollbackManualTx(context.WithoutCancel(ctx))
-			}
-		}()
-		inserted, err := k.conn.insertCSVRows(ctx, k.table, cols, headers, rows)
+		inserted, _, err := k.conn.transferRows(ctx, k.table, headers, rows)
 		if err != nil {
 			return o, err
 		}
-		if err := k.conn.CommitManualTx(ctx); err != nil {
+		return importOutcome{Rows: inserted, Table: k.table}, nil
+	})
+	// The transfer wizard: read the source table (paged, capped) and write it
+	// into a target table on the chosen connection — the same transactional
+	// worker the file import uses.
+	m.xfer = ui.NewEffectKeyed(func(ctx context.Context, k xferKey) (o xferOutcome, err error) {
+		defer guardEffect("transfer", &err)
+		rows, headers, err := k.src.readTableRows(ctx, k.srcSchema, k.srcTable, k.limit)
+		if err != nil {
 			return o, err
 		}
-		committed = true
-		return importOutcome{Rows: inserted, Table: k.table}, nil
+		inserted, created, err := k.dst.transferRows(ctx, k.dstTable, headers, rows)
+		if err != nil {
+			return o, err
+		}
+		return xferOutcome{Rows: inserted, Created: created}, nil
 	})
 	// The structured execution plan: run the engine's EXPLAIN recipe and parse
 	// the payload into a tree. A JSON parse failure keeps the raw text so the
@@ -1329,6 +1353,25 @@ func (m *model) adopt() {
 			m.planOutcome = out
 		}
 		m.tab = tabPlan
+		m.requestRepaint()
+	}
+// The transfer lands: report and refresh the catalog when a table was created.
+	if out, err, ok := m.xfer.Take(); ok {
+		m.xferRunning = false
+		if err != nil {
+			m.xferErr = firstLine(err.Error())
+			m.toast.Show(tr("数据传输失败"), m.xferErr, ui.ToastError)
+		} else {
+			m.xferOpen = false
+			note := fmt.Sprintf(tr("%d 行 → %s.%s"), out.Rows, m.xferDstConn, m.xferDstTable)
+			if out.Created {
+				note += tr("（已建表）")
+			}
+			m.toast.Show(tr("传输完成"), note, ui.ToastSuccess)
+			if m.xferDstConn == m.activeKey && out.Created {
+				m.startLoad()
+			}
+		}
 		m.requestRepaint()
 	}
 	// The multi-table export lands: report files written, close the wizard.
@@ -2973,6 +3016,56 @@ func (m *model) armImport() {
 	m.importErr = ""
 	m.gen++
 	m.iKey = importKey{conn: conn, schema: m.browseSchemaOrDefault(), path: m.importPath, table: m.importTable, header: m.importHeader, gen: m.gen}
+	m.requestRepaint()
+}
+
+// openTransfer seeds the transfer wizard from the currently browsed table.
+func (m *model) openTransfer() {
+	conn := m.activeConn()
+	if conn == nil || m.browseTable == "" {
+		m.toast.Show(tr("没有可传输的表"), tr("先在数据页签打开一张表"), ui.ToastWarning)
+		return
+	}
+	m.xferSrcName = conn.Profile.Name
+	m.xferDstConn = ""
+	m.xferDstTable = m.browseTable
+	m.xferErr = ""
+	m.xferOpen = true
+	m.requestRepaint()
+}
+
+// armTransfer validates the wizard and arms the transfer effect. Same-
+// connection transfers are allowed (a table copy inside one database).
+func (m *model) armTransfer() {
+	if m.xferRunning {
+		return
+	}
+	src := m.activeConn()
+	if src == nil {
+		m.xferErr = tr("没有活动连接")
+		m.requestRepaint()
+		return
+	}
+	dst := m.conns[m.xferDstConn]
+	if dst == nil {
+		m.xferErr = tr("选择目标连接")
+		m.requestRepaint()
+		return
+	}
+	m.xferDstTable = strings.TrimSpace(m.xferDstTable)
+	if m.xferDstTable == "" {
+		m.xferErr = tr("给目标表起个名字")
+		m.requestRepaint()
+		return
+	}
+	m.gen++
+	m.xferKey = xferKey{
+		src: src, dst: dst,
+		srcSchema: m.browseSchemaOrDefault(), srcTable: m.browseTable,
+		dstTable: m.xferDstTable, limit: 10000, gen: m.gen,
+	}
+	m.xferRunning = true
+	m.xferErr = ""
 	m.requestRepaint()
 }
 

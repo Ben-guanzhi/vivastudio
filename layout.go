@@ -502,6 +502,9 @@ func (m *model) gridFooter(c ui.C, rows int, filtered bool, cellX, cellY int, ha
 			if ui.Button(c, tr("导入数据")).Ghost().Small().Tooltip(tr("把 CSV / Excel / JSON / XML 文件导入一张表")).Clicked() {
 				c.After(func() { m.importOpen = true; m.requestRepaint() })
 			}
+			if ui.Button(c, tr("传输…")).Ghost().Small().Tooltip(tr("把这张表的数据传输到另一连接的表")).Clicked() {
+				c.After(func() { m.openTransfer() })
+			}
 			ui.Text(c, "·").FontSize(10).Color(theme.Border)
 		}
 		ui.Text(c, tr("←→ 移动单元格 · Ctrl+C 复制 · 右键更多")).FontSize(10).Color(theme.Border)

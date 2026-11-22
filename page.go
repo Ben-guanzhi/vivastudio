@@ -56,6 +56,9 @@ func (m *model) page(c ui.C) {
 	if m.multiKey.gen > 0 && m.multiKey.conn != nil {
 		ui.Effect(c, m.multi, m.multiKey)
 	}
+	if m.xferKey.gen > 0 && m.xferKey.src != nil && m.xferKey.dst != nil {
+		ui.Effect(c, m.xfer, m.xferKey)
+	}
 	if m.planKey.gen > 0 && m.planKey.conn != nil {
 		ui.Effect(c, m.plan, m.planKey)
 	}
@@ -106,6 +109,7 @@ func (m *model) page(c ui.C) {
 	m.exportDialog(c)
 	m.designerDialog(c)
 	m.multiExportDialog(c)
+	m.transferDialog(c)
 	m.virtualFKDialog(c)
 	m.connectionModal(c)
 	ui.Toasts(c, &m.toast)

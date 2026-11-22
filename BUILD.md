@@ -93,3 +93,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **偏好设置**：工具栏 ⚙ 打开"偏好设置"对话框（`prefs_ui.go`）：深色主题、启动时显示高亮视图、语言、每页行数、写防护档位、清目录缓存；所有项即改即存，无独立保存步骤。
 - **会话管理**：新"会话"页（`sessions.go` / `sessions_ui.go`）列出当前连接的其他会话（MySQL `information_schema.processlist`、PG `pg_stat_activity`、MSSQL `sys.dm_exec_sessions`、Oracle `v$session`），支持两段确认结束会话（`KILL` / `pg_terminate_backend` / `ALTER SYSTEM KILL SESSION`）；SQLite 无会话模型、DM 未接入，显式提示原因。
+
+- **数据传输**：数据页页脚"传输…"打开向导（`transfer_ui.go`）：当前浏览表 → 选目标连接 + 目标表名，后台 effect 完成（`db.go:readTableRows` 分页读源表最多 10000 行，`db.go:transferRows` 在目标库一个事务里建表(缺表全 TEXT)+按列名分块插入+失败整体回滚，与文件导入共用同一写入路径）；同连接内表复制也允许，建表后自动刷新目录。
