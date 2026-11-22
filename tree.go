@@ -47,6 +47,15 @@ const (
 	treeSeq
 	treeRoutineGroup
 	treeRoutine
+	// The object kinds the navigator grew afterwards: user-defined enum types
+	// (a schema's own objects, like sequences) and the table's CHECK
+	// constraints and partitions (a table's own objects, like triggers).
+	treeEnumGroup
+	treeEnumType
+	treeCheckGroup
+	treeCheck
+	treePartitionGroup
+	treePartition
 )
 
 // treeRow is one visible row of the object tree.
@@ -60,7 +69,11 @@ type treeRow struct {
 	Trigger  dbcore.TriggerInfo
 	Sequence dbcore.SequenceInfo
 	Routine  dbcore.RoutineInfo
+	Enum     dbcore.EnumTypeInfo
+	Check    dbcore.CheckConstraintInfo
+	Part     dbcore.PartitionInfo
 	Label    string
+	Comment  string // the engine's object comment, when it reported one
 	Rows     string // the row-count text, tables only
 	Depth    int
 	Branch   bool // has children (a schema or a table with columns)
@@ -138,7 +151,7 @@ func (t *treeState) rebuild(schemas []schemaNode, version uint64) {
 			openTable := t.tablesOpen[key]
 			out = append(out, treeRow{
 				Kind: kind, Schema: s.Name, Table: tb.Name, Label: tb.Name,
-				Rows: tb.RowsText, Depth: 1, Branch: openTable,
+				Rows: tb.RowsText, Comment: tb.Comment, Depth: 1, Branch: openTable,
 				Open: openTable,
 			})
 			// The children of an open table: columns (the row's shape), then
@@ -174,9 +187,11 @@ func (t *treeState) appendTableGroups(out []treeRow, schema string, tb tableNode
 		n     int
 	}
 	groups := []group{
-		{treeIndexGroup, treeIndex, "索引", len(tb.Indexes)},
-		{treeFKGroup, treeFK, "外键", len(tb.Foreigns)},
-		{treeTriggerGroup, treeTrigger, "触发器", len(tb.Triggers)},
+		{treeIndexGroup, treeIndex, tr("索引"), len(tb.Indexes)},
+		{treeFKGroup, treeFK, tr("外键"), len(tb.Foreigns)},
+		{treeTriggerGroup, treeTrigger, tr("触发器"), len(tb.Triggers)},
+		{treeCheckGroup, treeCheck, tr("检查约束"), len(tb.Checks)},
+		{treePartitionGroup, treePartition, tr("分区"), len(tb.Partitions)},
 	}
 	for _, g := range groups {
 		if g.n == 0 {
@@ -203,6 +218,12 @@ func (t *treeState) appendTableGroups(out []treeRow, schema string, tb tableNode
 			case treeTrigger:
 				row.Trigger = tb.Triggers[i]
 				row.Label = treeTriggerLabel(tb.Triggers[i])
+			case treeCheck:
+				row.Check = tb.Checks[i]
+				row.Label = treeCheckLabel(tb.Checks[i])
+			case treePartition:
+				row.Part = tb.Partitions[i]
+				row.Label = treePartitionLabel(tb.Partitions[i])
 			}
 			out = append(out, row)
 		}
@@ -224,8 +245,9 @@ func (t *treeState) appendSchemaGroups(out []treeRow, s schemaNode) []treeRow {
 		n     int
 	}
 	groups := []group{
-		{treeSeqGroup, treeSeq, "序列", len(s.Sequences)},
-		{treeRoutineGroup, treeRoutine, "过程与函数", len(s.Routines)},
+		{treeSeqGroup, treeSeq, tr("序列"), len(s.Sequences)},
+		{treeRoutineGroup, treeRoutine, tr("过程与函数"), len(s.Routines)},
+		{treeEnumGroup, treeEnumType, tr("枚举类型"), len(s.EnumTypes)},
 	}
 	for _, g := range groups {
 		if g.n == 0 {
@@ -249,6 +271,9 @@ func (t *treeState) appendSchemaGroups(out []treeRow, s schemaNode) []treeRow {
 			case treeRoutine:
 				row.Routine = s.Routines[i]
 				row.Label = treeRoutineLabel(s.Routines[i])
+			case treeEnumType:
+				row.Enum = s.EnumTypes[i]
+				row.Label = treeEnumLabel(s.EnumTypes[i])
 			}
 			out = append(out, row)
 		}
@@ -297,6 +322,34 @@ func treeRoutineLabel(r dbcore.RoutineInfo) string {
 	return kind + " " + r.Name
 }
 
+// treeEnumLabel renders one enum type row: the name, then its labels in
+// declaration order — the type's whole definition, in one row.
+func treeEnumLabel(e dbcore.EnumTypeInfo) string {
+	if len(e.Labels) == 0 {
+		return e.Name
+	}
+	return e.Name + " (" + strings.Join(e.Labels, ", ") + ")"
+}
+
+// treeCheckLabel renders one CHECK constraint row: the name, then the
+// expression the engine stores.
+func treeCheckLabel(c dbcore.CheckConstraintInfo) string {
+	if c.Expression == "" {
+		return c.Name
+	}
+	return c.Name + " " + c.Expression
+}
+
+// treePartitionLabel renders one partition row: the name and the bound the
+// engine reports for it.
+func treePartitionLabel(p dbcore.PartitionInfo) string {
+	label := p.Name
+	if p.Bound != "" {
+		label += " (" + p.Bound + ")"
+	}
+	return label
+}
+
 // treeIndexIcon marks an index's shape: a key for the primary, a star for a
 // unique one, a plain mark otherwise.
 func treeIndexIcon(idx dbcore.IndexInfo) string {
@@ -322,11 +375,11 @@ func (m *model) treeGroupSize(schema, table, title string) string {
 					continue
 				}
 				switch title {
-				case "索引":
+				case tr("索引"):
 					return fmt.Sprintf("%d", len(tb.Indexes))
-				case "外键":
+				case tr("外键"):
 					return fmt.Sprintf("%d", len(tb.Foreigns))
-				case "触发器":
+				case tr("触发器"):
 					return fmt.Sprintf("%d", len(tb.Triggers))
 				}
 			}
@@ -338,9 +391,9 @@ func (m *model) treeGroupSize(schema, table, title string) string {
 			continue
 		}
 		switch title {
-		case "序列":
+		case tr("序列"):
 			return fmt.Sprintf("%d", len(s.Sequences))
-		case "过程与函数":
+		case tr("过程与函数"):
 			return fmt.Sprintf("%d", len(s.Routines))
 		}
 	}
@@ -417,6 +470,8 @@ func (t *treeState) setTableDetail(schemas []schemaNode, schema, table string, o
 				schemas[si].Tables[ti].Indexes = o.Indexes
 				schemas[si].Tables[ti].Foreigns = o.Foreigns
 				schemas[si].Tables[ti].Triggers = o.Triggers
+				schemas[si].Tables[ti].Checks = o.Checks
+				schemas[si].Tables[ti].Partitions = o.Partitions
 				t.rebuild(schemas, version)
 				return
 			}
@@ -456,19 +511,25 @@ func objectIcon(kind treeRowKind) string {
 func objectKindLabel(kind treeRowKind) string {
 	switch kind {
 	case treeView:
-		return "视图"
+		return tr("视图")
 	case treeRoutine:
-		return "过程/函数"
+		return tr("过程/函数")
 	case treeIndex:
-		return "索引"
+		return tr("索引")
 	case treeFK:
-		return "外键"
+		return tr("外键")
 	case treeTrigger:
-		return "触发器"
+		return tr("触发器")
 	case treeSeq:
-		return "序列"
+		return tr("序列")
+	case treeEnumType:
+		return tr("枚举类型")
+	case treeCheck:
+		return tr("检查约束")
+	case treePartition:
+		return tr("分区")
 	}
-	return "表"
+	return tr("表")
 }
 
 // columnIcon marks a column's shape: a key for the PK, a plain mark otherwise.
@@ -487,16 +548,23 @@ func treeRowLabel(r treeRow) string {
 	case treeColumn:
 		return fmt.Sprintf("%s (%s)", r.Column.Name, r.Column.Type)
 	case treeIndex:
-		return fmt.Sprintf("索引 %s", r.Index.Name)
+		return fmt.Sprintf(tr("索引 %s"), r.Index.Name)
 	case treeFK:
-		return fmt.Sprintf("外键 %s", r.Foreign.Name)
+		return fmt.Sprintf(tr("外键 %s"), r.Foreign.Name)
 	case treeTrigger:
-		return fmt.Sprintf("触发器 %s", r.Trigger.Name)
+		return fmt.Sprintf(tr("触发器 %s"), r.Trigger.Name)
 	case treeSeq:
-		return fmt.Sprintf("序列 %s", r.Sequence.Name)
+		return fmt.Sprintf(tr("序列 %s"), r.Sequence.Name)
+	case treeEnumType:
+		return fmt.Sprintf(tr("枚举类型 %s"), r.Enum.Name)
+	case treeCheck:
+		return fmt.Sprintf(tr("检查约束 %s"), r.Check.Name)
+	case treePartition:
+		return fmt.Sprintf(tr("分区 %s"), r.Part.Name)
 	case treeRoutine:
 		return fmt.Sprintf("%s (%s)", r.Routine.Name, objectKindLabel(r.Kind))
-	case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup:
+	case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup,
+		treeEnumGroup, treeCheckGroup, treePartitionGroup:
 		return r.Label
 	default:
 		return fmt.Sprintf("%s (%s)", r.Label, objectKindLabel(r.Kind))
@@ -528,12 +596,12 @@ func (m *model) renderCatalogTree(c ui.C) {
 	ui.Column(c).Fill().Gap(4).Children(func() {
 		// The filter box: it asks the catalog, not the loaded rows.
 		ui.Row(c).FillWidth().Gap(4).PadX(8).Items(ui.Center).Children(func() {
-			ui.TextField(c, &m.treeFilter, "过滤对象", "按表名过滤…").Grow(1)
+			ui.TextField(c, &m.treeFilter, tr("过滤对象"), tr("按表名过滤…")).Grow(1)
 			if m.treeFilter != m.tree.filter {
 				m.tree.setFilter(m.treeFilter, m.schemas, m.catalogVersion)
 			}
 			if m.treeFilter != "" {
-				if ui.Button(c, "✕").Ghost().XSmall().Tooltip("清除过滤").Clicked() {
+				if ui.Button(c, "✕").Ghost().XSmall().Tooltip(tr("清除过滤")).Clicked() {
 					m.treeFilter = ""
 					m.tree.setFilter("", m.schemas, m.catalogVersion)
 				}
@@ -541,14 +609,14 @@ func (m *model) renderCatalogTree(c ui.C) {
 		})
 		// The tree's own actions: expand/collapse all.
 		ui.Row(c).FillWidth().Gap(4).PadX(8).Items(ui.Center).Children(func() {
-			if ui.Button(c, "展开全部").Ghost().XSmall().Clicked() {
+			if ui.Button(c, tr("展开全部")).Ghost().XSmall().Clicked() {
 				c.After(func() {
 					m.tree.expandAll()
 					m.tree.rebuild(m.schemas, m.catalogVersion)
 					m.requestRepaint()
 				})
 			}
-			if ui.Button(c, "折叠全部").Ghost().XSmall().Clicked() {
+			if ui.Button(c, tr("折叠全部")).Ghost().XSmall().Clicked() {
 				c.After(func() {
 					m.tree.collapseAll()
 					m.tree.rebuild(m.schemas, m.catalogVersion)
@@ -556,14 +624,14 @@ func (m *model) renderCatalogTree(c ui.C) {
 				})
 			}
 			ui.Spacer(c)
-			ui.Text(c, fmt.Sprintf("%d 个对象", m.catalogObjectCount())).FontSize(10).Color(theme.MutedForeground)
+			ui.Text(c, fmt.Sprintf(tr("%d 个对象"), m.catalogObjectCount())).FontSize(10).Color(theme.MutedForeground)
 		})
 
 		if len(m.tree.rows) == 0 {
 			if strings.TrimSpace(m.tree.filter) != "" {
-				m.emptyState(c, "没有匹配的对象。")
+				m.emptyState(c, tr("没有匹配的对象。"))
 			} else {
-				m.emptyState(c, "没有可浏览的对象。")
+				m.emptyState(c, tr("没有可浏览的对象。"))
 			}
 			return
 		}
@@ -592,7 +660,8 @@ func (m *model) renderCatalogTree(c ui.C) {
 					// runs as an effect and the rows re-derive when it lands.
 					schema, table := r.Schema, r.Table
 					c.After(func() { m.toggleTableColumns(schema, table) })
-				case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup:
+				case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup,
+					treeEnumGroup, treeCheckGroup, treePartitionGroup:
 					schema, table, title := r.Schema, r.Table, r.Label
 					c.After(func() {
 						m.tree.toggleGroup(schema, table, title)
@@ -628,7 +697,8 @@ func (m *model) renderCatalogTree(c ui.C) {
 					// A column press filters the open data grid by it.
 					schema, table, col := r.Schema, r.Table, r.Column.Name
 					c.After(func() { m.sortByColumn(schema, table, col) })
-				case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup:
+				case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup,
+					treeEnumGroup, treeCheckGroup, treePartitionGroup:
 					schema, table, title := r.Schema, r.Table, r.Label
 					c.After(func() {
 						m.tree.toggleGroup(schema, table, title)
@@ -674,12 +744,16 @@ func (m *model) treeRowContent(c ui.C, i int) {
 			ui.Text(c, columnIcon(r.Column)).FontSize(11).Color(theme.MutedForeground)
 			ui.Text(c, r.Column.Name).FontSize(11).Grow(1)
 			ui.Text(c, r.Column.Type).FontSize(10).Color(theme.MutedForeground).Mono()
+			if r.Column.Comment != "" {
+				ui.Text(c, r.Column.Comment).FontSize(10).Color(theme.MutedForeground)
+			}
 			if r.Column.IsPrimaryKey {
 				ui.Text(c, "PK").FontSize(9).Color(theme.Accent)
 			}
 		})
 		return
-	case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup:
+	case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup,
+		treeEnumGroup, treeCheckGroup, treePartitionGroup:
 		// A group row: a folder glyph and the group's size.
 		row.Children(func() {
 			ui.Text(c, "▸").FontSize(10).Color(theme.MutedForeground)
@@ -721,12 +795,35 @@ func (m *model) treeRowContent(c ui.C, i int) {
 		})
 		m.treeRowContext(c, row, r)
 		return
+	case treeEnumType:
+		row.Children(func() {
+			ui.Text(c, "◈").FontSize(11).Color(theme.MutedForeground)
+			ui.Text(c, r.Label).FontSize(11).Grow(1)
+		})
+		return
+	case treeCheck:
+		row.Children(func() {
+			ui.Text(c, "✓").FontSize(11).Color(theme.MutedForeground)
+			ui.Text(c, r.Label).FontSize(11).Grow(1)
+		})
+		return
+	case treePartition:
+		row.Children(func() {
+			ui.Text(c, "▦").FontSize(11).Color(theme.MutedForeground)
+			ui.Text(c, r.Label).FontSize(11).Grow(1)
+		})
+		return
 	}
 	// A table row carries an identity, so the context menu has a target.
 	row = row.Hit(ui.ID(c), "obj-"+r.Schema+"-"+r.Table)
 	row.Children(func() {
 		ui.Text(c, objectIcon(r.Kind)).FontSize(11).Color(theme.MutedForeground)
 		ui.Text(c, r.Label).FontSize(12).Grow(1)
+		if r.Comment != "" {
+			// The engine's own object comment, dimmed: DBeaver shows it
+			// beside the name.
+			ui.Text(c, r.Comment).FontSize(10).Color(theme.MutedForeground)
+		}
 		if r.Rows != "" {
 			ui.Text(c, r.Rows).FontSize(10).Color(theme.MutedForeground).Mono()
 		}
@@ -745,11 +842,11 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 	// A routine's menu: its source is the one thing worth acting on.
 	if r.Kind == treeRoutine {
 		ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
-			if menu.Item("查看源码").Clicked() {
+			if menu.Item(tr("查看源码")).Clicked() {
 				schema, name := r.Schema, r.Routine.Name
 				c.After(func() { m.viewRoutineSource(schema, name) })
 			}
-			if menu.Item("复制名称").Clicked() {
+			if menu.Item(tr("复制名称")).Clicked() {
 				c.After(func() { m.copyTableName(r.Routine.Name) })
 			}
 		})
@@ -758,11 +855,11 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 	// A trigger's menu: its definition (DBeaver's "view trigger source").
 	if r.Kind == treeTrigger {
 		ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
-			if menu.Item("查看源码").Clicked() {
+			if menu.Item(tr("查看源码")).Clicked() {
 				schema, name := r.Schema, r.Trigger.Name
 				c.After(func() { m.viewObjectSource("trigger", schema, name) })
 			}
-			if menu.Item("复制名称").Clicked() {
+			if menu.Item(tr("复制名称")).Clicked() {
 				c.After(func() { m.copyTableName(r.Trigger.Name) })
 			}
 		})
@@ -771,14 +868,14 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 	// A view's menu: the data like a table's, plus its CREATE VIEW text.
 	if r.Kind == treeView {
 		ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
-			if menu.Item("打开数据").Clicked() {
+			if menu.Item(tr("打开数据")).Clicked() {
 				c.After(func() { m.openTable(r.Schema, r.Table) })
 			}
-			if menu.Item("查看源码").Clicked() {
+			if menu.Item(tr("查看源码")).Clicked() {
 				schema, name := r.Schema, r.Table
 				c.After(func() { m.viewObjectSource("view", schema, name) })
 			}
-			if menu.Item("在新控制台打开 SELECT").Clicked() {
+			if menu.Item(tr("在新控制台打开 SELECT")).Clicked() {
 				c.After(func() {
 					m.tab = tabQuery
 					m.newConsole()
@@ -788,17 +885,17 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 					m.requestRepaint()
 				})
 			}
-			if menu.Item("复制名称").Clicked() {
+			if menu.Item(tr("复制名称")).Clicked() {
 				c.After(func() { m.copyTableName(r.Table) })
 			}
 		})
 		return
 	}
 	ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
-		if menu.Item("打开数据").Clicked() {
+		if menu.Item(tr("打开数据")).Clicked() {
 			c.After(func() { m.openTable(r.Schema, r.Table) })
 		}
-		if menu.Item("查看结构").Clicked() {
+		if menu.Item(tr("查看结构")).Clicked() {
 			c.After(func() {
 				m.tab = tabStructure
 				m.startDetail(r.Schema, r.Table)
@@ -813,7 +910,7 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 		}
 		// Open a table's SELECT in a NEW console (DBeaver's "Open SQL
 		// console for table"), leaving the console being typed intact.
-		if menu.Item("在新控制台打开 SELECT").Clicked() {
+		if menu.Item(tr("在新控制台打开 SELECT")).Clicked() {
 			c.After(func() {
 				m.tab = tabQuery
 				m.newConsole()
@@ -823,34 +920,34 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 				m.requestRepaint()
 			})
 		}
-		if menu.Item("复制表名").Clicked() {
+		if menu.Item(tr("复制表名")).Clicked() {
 			c.After(func() { m.copyTableName(r.Table) })
 		}
 		// Generate SQL (DBeaver's most-used context group): the statement
 		// skeletons for this table, written into a NEW console so the one
 		// being typed into is not disturbed.
-		if menu.Item("生成 SQL ▸").Clicked() {
+		if menu.Item(tr("生成 SQL ▸")).Clicked() {
 			// handled below as a nested group
 		}
-		if menu.Item("生成 SELECT").Clicked() {
+		if menu.Item(tr("生成 SELECT")).Clicked() {
 			c.After(func() { m.generateSQL(genSelect, r.Schema, r.Table) })
 		}
-		if menu.Item("生成 INSERT").Clicked() {
+		if menu.Item(tr("生成 INSERT")).Clicked() {
 			c.After(func() { m.generateSQL(genInsert, r.Schema, r.Table) })
 		}
 		// The data-bearing variant: the browse page's rows serialized as
 		// INSERTs (DBeaver's "SQL INSERT" generation with data). What lands
 		// is what the data tab holds — the first browse page.
-		if menu.Item("生成全部 INSERT（含数据）").Clicked() {
+		if menu.Item(tr("生成全部 INSERT（含数据）")).Clicked() {
 			c.After(func() { m.generateInsertsFromBrowse(r.Schema, r.Table) })
 		}
-		if menu.Item("生成 UPDATE").Clicked() {
+		if menu.Item(tr("生成 UPDATE")).Clicked() {
 			c.After(func() { m.generateSQL(genUpdate, r.Schema, r.Table) })
 		}
-		if menu.Item("生成 DELETE").Clicked() {
+		if menu.Item(tr("生成 DELETE")).Clicked() {
 			c.After(func() { m.generateSQL(genDelete, r.Schema, r.Table) })
 		}
-		if menu.Item("生成 DDL").Clicked() {
+		if menu.Item(tr("生成 DDL")).Clicked() {
 			c.After(func() { m.generateSQL(genDDL, r.Schema, r.Table) })
 		}
 	})
@@ -951,7 +1048,7 @@ func (m *model) generateSQL(kind genKind, schema, table string) {
 		if m.detail != nil && m.tabDetailTable == table && m.detail.DDL != "" {
 			text = m.detail.DDL
 		} else {
-			text = "-- " + table + " 的 DDL 在「结构」页签；右键 → 查看结构 即可查看。"
+			text = "-- " + table + tr(" 的 DDL 在「结构」页签；右键 → 查看结构 即可查看。")
 			m.startDetail(schema, table)
 		}
 	}

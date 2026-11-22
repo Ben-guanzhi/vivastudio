@@ -52,6 +52,9 @@ type schemaNode struct {
 	// tree then never asks again.
 	Sequences   []dbcore.SequenceInfo
 	Routines    []dbcore.RoutineInfo
+	// EnumTypes are the schema's user-defined enum types — the third
+	// schema-level object kind (after sequences and routines).
+	EnumTypes   []dbcore.EnumTypeInfo
 	ExtraLoaded bool
 }
 
@@ -63,6 +66,9 @@ type tableNode struct {
 	// RowsText is the pre-formatted row estimate (humanRows computed once at
 	// catalog load, not once per frame per visible table).
 	RowsText string
+	// Comment is the engine's object comment (PostgreSQL's COMMENT ON), empty
+	// when the engine has none or reported none.
+	Comment string
 	// Columns is set when the tree has expanded this table: the navigator
 	// loads columns lazily (DBeaver's tree asks the server on first open),
 	// not during the catalog pass — a 200-table catalog would be 200 column
@@ -74,6 +80,10 @@ type tableNode struct {
 	Indexes  []dbcore.IndexInfo
 	Foreigns []dbcore.ForeignKeyInfo
 	Triggers []dbcore.TriggerInfo
+	// Checks and Partitions are the table's remaining object kinds: the
+	// CHECK constraints and the partition list the engine reports.
+	Checks     []dbcore.CheckConstraintInfo
+	Partitions []dbcore.PartitionInfo
 }
 
 // resultView is a plain-text snapshot of a query result for the grid: the
@@ -1077,6 +1087,46 @@ func (c *dbConn) viewDefinition(ctx context.Context, schema, view string) (strin
 	return "", dbcore.ErrNotSupported
 }
 
+// The three remaining object kinds the navigator did not show yet: user-defined
+// enum types (PostgreSQL), CHECK constraints and table partitions. Each reads
+// through the extra-metadata capability; an engine without the concept answers
+// ErrNotSupported, which the tree treats as "this group does not exist here".
+func (c *dbConn) listEnumTypes(ctx context.Context, schema string) ([]dbcore.EnumTypeInfo, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.EnumTypeInfo
+		err := c.pluginHost.Call(ctx, "viva.enumtypes", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		return out, err
+	}
+	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
+		return em.EnumTypes(ctx, schema)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
+func (c *dbConn) listCheckConstraints(ctx context.Context, schema, table string) ([]dbcore.CheckConstraintInfo, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.CheckConstraintInfo
+		err := c.pluginHost.Call(ctx, "viva.checks", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
+		return out, err
+	}
+	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
+		return em.CheckConstraints(ctx, schema, table)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
+func (c *dbConn) listPartitions(ctx context.Context, schema, table string) ([]dbcore.PartitionInfo, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.PartitionInfo
+		err := c.pluginHost.Call(ctx, "viva.partitions", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
+		return out, err
+	}
+	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
+		return em.Partitions(ctx, schema, table)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
 // catalog reads schemas and tables in one pass (the sidebar's tree).
 func (c *dbConn) listSchemas(ctx context.Context) ([]schemaNode, error) {
 	sqlD, ok := c.Driver.AsSQL()
@@ -1104,7 +1154,7 @@ func (c *dbConn) listSchemas(ctx context.Context) ([]schemaNode, error) {
 			for _, t := range tables {
 				node.Tables = append(node.Tables, tableNode{
 					Schema: t.Schema, Name: t.Name, Type: t.Type, Rows: t.Rows,
-					RowsText: humanRows(t.Rows),
+					RowsText: humanRows(t.Rows), Comment: t.Comment,
 				})
 			}
 		}
@@ -1120,6 +1170,8 @@ type tableDetail struct {
 	Indexes  []dbcore.IndexInfo
 	Foreigns []dbcore.ForeignKeyInfo
 	Triggers []dbcore.TriggerInfo
+	Checks     []dbcore.CheckConstraintInfo
+	Partitions []dbcore.PartitionInfo
 	DDL      string
 }
 
@@ -1145,6 +1197,12 @@ func (c *dbConn) describeTable(ctx context.Context, schema, table string) (*tabl
 	}
 	if trs, err := c.listTriggers(ctx, schema, table); err == nil {
 		d.Triggers = trs
+	}
+	if checks, err := c.listCheckConstraints(ctx, schema, table); err == nil {
+		d.Checks = checks
+	}
+	if parts, err := c.listPartitions(ctx, schema, table); err == nil {
+		d.Partitions = parts
 	}
 	if ddl, err := sqlD.CreateTableSQL(ctx, schema, table); err == nil {
 		d.DDL = ddl

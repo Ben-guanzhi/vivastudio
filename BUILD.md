@@ -110,3 +110,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **Redis 元素级编辑**：在键页直接改写集合内部元素，走 dbcore 的元素级能力接口。string 整值可编辑（Identity=key，保留 TTL）；hash 字段改值/删除/新增；list 按索引覆盖；set 成员增删（AppendRow/DeleteElement）；zset 成员改分数/增删（SetElement=ZADD）；stream 追加条目（name=value 逗号分隔解析，AppendRow）。删除统一两段确认，操作后值面板自动重读显示变更。不支持的驱动明确报错。
 
 - **Redis 命令控制台**：键页底部的原始命令终端。命令行按引号感知切分（`SET name "ann lee"` → 3 个参数），经内核 `ExecCommand` 下发，逐条保留命令与服务器回复（成功绿色 / 失败红色），可清空历史。非 KV 连接明确拒绝。
+
+- **对象类型覆盖**：导航树补齐内核已有但未展示的对象类型——**检查约束**（表级，含表达式）、**分区**（表级，含边界）、**枚举类型**（schema 级，含标签列表，PostgreSQL 独有能力）；表与列的**引擎注释**（COMMENT ON）现在随对象名展示。同时修复一个真实缺陷：表的惰性加载只回填了列，索引/外键/触发器组在真实运行时永远是空的——现在一次取回全部对象类型。此外 tree.go 的 51 处界面文案纳入 tr() 翻译体系。

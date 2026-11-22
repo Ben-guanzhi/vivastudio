@@ -26,11 +26,18 @@ func metaCatalog() []schemaNode {
 				Name: "fk_org", Columns: []string{"org_id"}, RefTable: "orgs",
 			}},
 			Triggers: []dbcore.TriggerInfo{{Name: "tr_created", Timing: "BEFORE", Event: "INSERT"}},
+			Checks:   []dbcore.CheckConstraintInfo{{Name: "chk_age", Expression: "age > 0"}},
+			Partitions: []dbcore.PartitionInfo{
+				{Name: "p2024", Bound: "FOR VALUES FROM ('2024-01-01')"},
+			},
 		}},
 		Sequences: []dbcore.SequenceInfo{{Name: "user_seq", Start: 1, Increment: 1}},
 		Routines: []dbcore.RoutineInfo{
 			{Name: "add_user", Kind: dbcore.RoutineProcedure},
 			{Name: "total", Kind: dbcore.RoutineFunction},
+		},
+		EnumTypes: []dbcore.EnumTypeInfo{
+			{Name: "mood", Labels: []string{"sad", "ok", "happy"}},
 		},
 		ExtraLoaded: true,
 	}}
@@ -146,5 +153,80 @@ func TestTreeGroupToggleNeverHitsTheServer(t *testing.T) {
 	tr.rebuild(metaCatalog(), 4)
 	if findRow(t, tr, treeIndex, "PRIMARY (id)") == nil {
 		t.Fatal("group toggle did not reveal its leaves")
+	}
+}
+
+// TestTreeShowsCheckAndPartitionGroups covers the table's remaining object
+// kinds: the CHECK constraints and the partitions.
+func TestTreeShowsCheckAndPartitionGroups(t *testing.T) {
+	tr := openRows(t)
+	if findRow(t, tr, treeCheckGroup, "检查约束") == nil {
+		t.Fatal("check constraint group missing from the table branch")
+	}
+	if findRow(t, tr, treePartitionGroup, "分区") == nil {
+		t.Fatal("partition group missing from the table branch")
+	}
+	// The leaves appear with their expression and bound once opened.
+	tr.toggleGroup("app", "users", "检查约束")
+	tr.rebuild(metaCatalog(), 4)
+	if findRow(t, tr, treeCheck, "chk_age age > 0") == nil {
+		t.Fatal("check constraint leaf missing or mislabeled")
+	}
+	tr.toggleGroup("app", "users", "分区")
+	tr.rebuild(metaCatalog(), 5)
+	if findRow(t, tr, treePartition, "p2024 (FOR VALUES FROM ('2024-01-01'))") == nil {
+		t.Fatal("partition leaf missing or mislabeled")
+	}
+}
+
+// TestTreeShowsEnumTypes covers the schema's third object kind: the
+// user-defined enum types, with their labels in declaration order.
+func TestTreeShowsEnumTypes(t *testing.T) {
+	tr := openRows(t)
+	if findRow(t, tr, treeEnumGroup, "枚举类型") == nil {
+		t.Fatal("enum type group missing from the schema branch")
+	}
+	tr.toggleGroup("app", "", "枚举类型")
+	tr.rebuild(metaCatalog(), 4)
+	if findRow(t, tr, treeEnumType, "mood (sad, ok, happy)") == nil {
+		t.Fatal("enum type leaf missing or mislabeled")
+	}
+}
+
+// TestTreeShowsObjectComments covers the engine's own comments: the table's
+// beside its name, the column's beside its type.
+func TestTreeShowsObjectComments(t *testing.T) {
+	catalog := metaCatalog()
+	catalog[0].Tables[0].Comment = "people table"
+	catalog[0].Tables[0].Columns[0].Comment = "primary key"
+	tr := &treeState{}
+	tr.rebuild(catalog, 1)
+	tr.toggle("app")
+	tr.toggleTable("app", "users")
+	tr.rebuild(catalog, 2)
+
+	var table *treeRow
+	for i := range tr.rows {
+		if tr.rows[i].Kind == treeTable && tr.rows[i].Label == "users" {
+			table = &tr.rows[i]
+		}
+	}
+	if table == nil {
+		t.Fatal("table row missing")
+	}
+	if table.Comment != "people table" {
+		t.Fatalf("table comment = %q", table.Comment)
+	}
+	var col *treeRow
+	for i := range tr.rows {
+		if tr.rows[i].Kind == treeColumn {
+			col = &tr.rows[i]
+		}
+	}
+	if col == nil {
+		t.Fatal("column row missing")
+	}
+	if col.Column.Comment != "primary key" {
+		t.Fatalf("column comment = %q", col.Column.Comment)
 	}
 }

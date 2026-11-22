@@ -835,6 +835,8 @@ type colsOutcome struct {
 	Indexes  []dbcore.IndexInfo
 	Foreigns []dbcore.ForeignKeyInfo
 	Triggers []dbcore.TriggerInfo
+	Checks     []dbcore.CheckConstraintInfo
+	Partitions []dbcore.PartitionInfo
 }
 
 // metaOutcome is one schema's extra metadata (sequences, routines), loaded
@@ -844,6 +846,7 @@ type metaOutcome struct {
 	Schema    string
 	Sequences []dbcore.SequenceInfo
 	Routines  []dbcore.RoutineInfo
+	EnumTypes []dbcore.EnumTypeInfo
 	Supported bool
 }
 
@@ -1010,7 +1013,14 @@ func newModel() *model {
 		defer guardEffect("columns", &err)
 		d, err := k.conn.describeTable(ctx, k.schema, k.table)
 		if d != nil {
-			return colsOutcome{Schema: k.schema, Table: k.table, Columns: d.Columns}, err
+			// The whole lazy fetch travels together: the tree's index,
+			// foreign-key and trigger groups ride the same expansion as
+			// the columns (one round trip, one expansion).
+			return colsOutcome{
+				Schema: k.schema, Table: k.table, Columns: d.Columns,
+				Indexes: d.Indexes, Foreigns: d.Foreigns, Triggers: d.Triggers,
+				Checks: d.Checks, Partitions: d.Partitions,
+			}, err
 		}
 		return o, err
 	})
@@ -1034,11 +1044,12 @@ func newModel() *model {
 		defer guardEffect("meta", &err)
 		seqs, seqErr := k.conn.listSequences(ctx, k.schema)
 		routines, routineErr := k.conn.listRoutines(ctx, k.schema)
+		enums, enumErr := k.conn.listEnumTypes(ctx, k.schema)
 		notSupported := func(e error) bool {
 			var de *dbcore.Error
 			return errors.As(e, &de) && de.Code == dbcore.ErrCodeNotSupported
 		}
-		if notSupported(seqErr) && notSupported(routineErr) {
+		if notSupported(seqErr) && notSupported(routineErr) && notSupported(enumErr) {
 			return metaOutcome{Schema: k.schema, Supported: false}, nil
 		}
 		if seqErr != nil && !notSupported(seqErr) {
@@ -1047,7 +1058,10 @@ func newModel() *model {
 		if routineErr != nil && !notSupported(routineErr) {
 			return o, routineErr
 		}
-		return metaOutcome{Schema: k.schema, Sequences: seqs, Routines: routines, Supported: true}, nil
+		if enumErr != nil && !notSupported(enumErr) {
+			return o, enumErr
+		}
+		return metaOutcome{Schema: k.schema, Sequences: seqs, Routines: routines, EnumTypes: enums, Supported: true}, nil
 	})
 	// One object's source text (trigger/routine/view DDL), fetched for the
 	// tree's 查看源码. The result lands in a NEW console (adopt), leaving the
@@ -1592,6 +1606,7 @@ func (m *model) adopt() {
 				if m.schemas[si].Name == mo.Schema {
 					m.schemas[si].Sequences = mo.Sequences
 					m.schemas[si].Routines = mo.Routines
+					m.schemas[si].EnumTypes = mo.EnumTypes
 					m.schemas[si].ExtraLoaded = true
 					break
 				}
