@@ -142,3 +142,7 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **CHECK 约束编辑器**：结构页新增「约束」子标签，列出表的 CHECK 约束并可新建/删除（两段确认）。对话框实时显示将要执行的语句（`ALTER TABLE … ADD CONSTRAINT … CHECK (…)`），删除按引擎方言（MySQL 用 `DROP CHECK`，其余 `DROP CONSTRAINT`）。**SQLite 明确说明限制**——它的 CHECK 子句写在表定义里、没有约束目录，增删需重建表（归表设计器），不发出会失败的语句（`checkfk.go` / `checkfk_ui.go`）。
 
 - **SQL 编辑器代码模式**：编辑器进入内核的代码模式——**回车保持上一行缩进、括号自动配对**；快捷键 **Tab 缩进 / Shift+Tab 反缩进 / Ctrl+/ 切换行注释 / Alt+↑/↓ 上下移动行**，工具栏也有「缩进」「注释」两个按钮。行为由内核的 `text.CodeOptions` 与 `CodeEditorCommand` 提供，与平台上的其它代码编辑器一致（`sqlcode.go`）。
+
+- **枚举类型源码查看**：树中枚举类型节点右键「查看源码」→ 新控制台打开 `CREATE TYPE … AS ENUM (…)`。定义由内核报告的标签（按声明顺序）合成，标签中的单引号按字面量规则转义；无标签的类型只给出说明而不写出半截语句（`enumsrc.go`）。视图源码此前已具备（内核 `ViewDefinition`，含物化视图）。
+
+- **分区级数据浏览**：树中分区节点右键「浏览数据」。**分区在各引擎不是同一回事**，因此按引擎决定读法：**PostgreSQL** 的分区是子表 → 走完整浏览路径（排序/过滤/分页俱全）；**MySQL** 的分区是表的一部分 → 用分区子句 `SELECT … PARTITION (p)` 读取；**Oracle / SQL Server** 无法单独读出一个分区 → 明确提示，不把父表的行冒充成分区的行（`partition_ui.go`）。

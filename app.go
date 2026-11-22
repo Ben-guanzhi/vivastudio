@@ -4268,6 +4268,35 @@ func (m *model) viewRoutineSource(schema, name string) {
 	m.viewObjectSource("routine", schema, name)
 }
 
+// viewEnumTypeSource opens an enum type's CREATE statement in a new console.
+// The definition is composed from the type's labels: the kernel reports the
+// labels in declaration order, and that is the whole type.
+func (m *model) viewEnumTypeSource(schema, name string) {
+	conn := m.activeConn()
+	if conn == nil {
+		return
+	}
+	// The labels come from the catalog the tree already holds; a type that
+	// is not there cannot be shown.
+	for _, s := range m.schemas {
+		if s.Name != schema {
+			continue
+		}
+		for _, e := range s.EnumTypes {
+			if !strings.EqualFold(e.Name, name) {
+				continue
+			}
+			text := enumTypeDDL(schema, e)
+			m.tab = tabQuery
+			m.newConsole()
+			m.activeConsole().Text = text
+			m.setEditorText(text)
+			m.requestRepaint()
+			return
+		}
+	}
+}
+
 // pickImportFile opens the native picker and previews the chosen file (CSV /
 // XLSX / JSON / XML by extension): the header (first row) and the row count,
 // so the dialog shows what will land before anything is written.

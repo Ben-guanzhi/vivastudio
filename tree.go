@@ -796,9 +796,21 @@ func (m *model) treeRowContent(c ui.C, i int) {
 		m.treeRowContext(c, row, r)
 		return
 	case treeEnumType:
+		row = row.Hit(ui.ID(c), "enum-"+r.Schema+"-"+r.Enum.Name)
 		row.Children(func() {
 			ui.Text(c, "◈").FontSize(11).Color(theme.MutedForeground)
 			ui.Text(c, r.Label).FontSize(11).Grow(1)
+		})
+		// An enum type's menu: its definition (DBeaver's "view source" for
+		// every object kind) and its name.
+		ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
+			if menu.Item(tr("查看源码")).Clicked() {
+				schema, name := r.Schema, r.Enum.Name
+				c.After(func() { m.viewEnumTypeSource(schema, name) })
+			}
+			if menu.Item(tr("复制名称")).Clicked() {
+				c.After(func() { m.copyTableName(r.Enum.Name) })
+			}
 		})
 		return
 	case treeCheck:
@@ -808,9 +820,22 @@ func (m *model) treeRowContent(c ui.C, i int) {
 		})
 		return
 	case treePartition:
+		row = row.Hit(ui.ID(c), "part-"+r.Schema+"-"+r.Table+"-"+r.Part.Name)
 		row.Children(func() {
 			ui.Text(c, "▦").FontSize(11).Color(theme.MutedForeground)
 			ui.Text(c, r.Label).FontSize(11).Grow(1)
+		})
+		// A partition's menu: its rows (the engine decides whether a
+		// partition can be read alone) and its name.
+		ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
+			if menu.Item(tr("浏览数据")).Clicked() {
+				schema, table := r.Schema, r.Table
+				name, bound := r.Part.Name, r.Part.Bound
+				c.After(func() { m.browsePartition(schema, table, name, bound) })
+			}
+			if menu.Item(tr("复制名称")).Clicked() {
+				c.After(func() { m.copyTableName(r.Part.Name) })
+			}
 		})
 		return
 	}

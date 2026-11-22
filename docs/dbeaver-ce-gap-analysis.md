@@ -51,8 +51,8 @@
 | 13 | 数据对比 | 行级差异 | **两连接/两表行级差异**（主键匹配 + 差异列） | ✅ | [datadiff.go](../datadiff.go)、[diff_ui.go](../diff_ui.go) |
 | 14 | 结构对比 | 表/列/索引/FK 对比，可生成迁移 | 表/列差异展示 + **迁移 SQL 生成**（列的新增/删除/改类型、表的新增/删除，按引擎方言） | 🟡 | [structdiff.go](../structdiff.go)、[diff_ui.go](../diff_ui.go)、[ddlgen.go](../ddlgen.go)；索引/FK 差异未比对 |
 | 15 | 表设计器 | 建表/改列/索引/FK/约束/注释，可执行 | 改列/加列/删列、DDL 预览、**真正执行**（两步确认、失败回滚）；**索引/外键/CHECK 约束与注释另有编辑器** | ✅ | [designer.go](../designer.go)、[designer_ui.go](../designer_ui.go)、[indexfk.go](../indexfk.go)、[checkfk.go](../checkfk.go)、[comment.go](../comment.go)、[app.go](../app.go) `designApply` |
-| 16 | 元数据树 | 表/视图/索引/FK/触发器/过程/函数/序列/类型/包/作业… | 表/视图/索引/FK/触发器/序列/过程/函数/**检查约束**/**分区**/**枚举类型**/**对象与列注释** | 🟡 | [tree.go](../tree.go)、[db.go](../db.go) `listEnumTypes`/`listCheckConstraints`/`listPartitions`；缺包/作业/同义词（内核无该能力） |
-| 17 | 对象源码 | 有 | 触发器/过程/视图源码 | ✅ | [tree.go](../tree.go) 查看源码 |
+| 16 | 元数据树 | 表/视图/索引/FK/触发器/过程/函数/序列/类型/包/作业… | 表/视图/索引/FK/触发器/序列/过程/函数/**检查约束**/**分区**/**枚举类型**/**对象与列注释**；**分区可浏览其数据**（按引擎形态：PG 子表 / MySQL 分区子句 / 其余明确说明） | 🟡 | [tree.go](../tree.go)、[partition_ui.go](../partition_ui.go)、[db.go](../db.go) `listEnumTypes`/`listCheckConstraints`/`listPartitions`；缺包/作业/同义词（内核无该能力） |
+| 17 | 对象源码 | 有 | 触发器/过程/视图（含物化视图）/**枚举类型**源码 | ✅ | [tree.go](../tree.go) 查看源码、[enumsrc.go](../enumsrc.go)（枚举类型由标签合成 `CREATE TYPE … AS ENUM`） |
 | 18 | ER 图 | 布局、导出、保存 | 网格布局、缩放、虚拟外键、**SVG 导出** | 🟡 | [er.go](../er.go)、[er_ui.go](../er_ui.go)、[er_export.go](../er_export.go)；缺自动布局，PNG 受阻（画布无像素回读） |
 | 19 | 元数据搜索 | 对象名搜索 | 树过滤 + 跨表全文搜索（参数化） | ✅➕ | [search.go](../search.go)、[tree.go](../tree.go) |
 | 20 | 历史 | 查询历史 | 持久化历史 + 过滤/搜索 | ✅ | [history.go](../history.go) |

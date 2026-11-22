@@ -7,6 +7,8 @@ package main
 
 import (
 	"testing"
+
+	"github.com/Ben-guanzhi/dbcore"
 )
 
 func TestTreeRendersWithRealCatalog(t *testing.T) {
@@ -37,6 +39,39 @@ func TestTreeRendersWithRealCatalog(t *testing.T) {
 	}
 	if shows(driver, "campus_imaotai.sys_user") {
 		t.Fatal("the table name carries a redundant schema prefix")
+	}
+}
+
+// TestTreeRendersEnumTypesAndPartitions covers the rows that carry their own
+// context menu: a context menu needs a target with an identity, so a row that
+// has one must be given a Hit — a missing one panics the paint.
+func TestTreeRendersEnumTypesAndPartitions(t *testing.T) {
+	m := newTestModel(t)
+	driver := open(t, m)
+	m.conns["objs"] = &dbConn{Profile: connProfile{Name: "objs", Kind: "postgresql"}}
+	m.activeKey = "objs"
+	m.schemas = []schemaNode{{
+		Name: "app",
+		Tables: []tableNode{{
+			Schema: "app", Name: "events", Type: "table",
+			Partitions: []dbcore.PartitionInfo{{Name: "events_2024", Bound: "FOR VALUES FROM ('2024-01-01')"}},
+		}},
+		EnumTypes: []dbcore.EnumTypeInfo{{Name: "mood", Labels: []string{"ok"}}},
+		ExtraLoaded: true,
+	}}
+	m.catalogVersion++
+	m.tree.rebuild(m.schemas, m.catalogVersion)
+	m.tree.toggle("app")
+	m.tree.rebuild(m.schemas, m.catalogVersion+1)
+	m.tree.toggleTable("app", "events")
+	m.tree.rebuild(m.schemas, m.catalogVersion+2)
+	m.tree.toggleGroup("app", "events", "分区")
+	m.tree.rebuild(m.schemas, m.catalogVersion+3)
+	m.tree.toggleGroup("app", "", "枚举类型")
+	m.tree.rebuild(m.schemas, m.catalogVersion+4)
+
+	if err := driver.Paint(); err != nil {
+		t.Fatalf("paint: %v", err)
 	}
 }
 
