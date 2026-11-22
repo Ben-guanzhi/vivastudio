@@ -89,6 +89,9 @@ func (m *model) page(c ui.C) {
 	if m.kvAdminKey.gen > 0 && m.kvAdminKey.conn != nil {
 		ui.Effect(c, m.kvAdminState, m.kvAdminKey)
 	}
+	if m.kvElemKey.gen > 0 && m.kvElemKey.conn != nil {
+		ui.Effect(c, m.kvElem, m.kvElemKey)
+	}
 	if m.searchKey.gen > 0 && m.searchKey.conn != nil {
 		ui.Effect(c, m.search, m.searchKey)
 	}
@@ -126,6 +129,7 @@ func (m *model) page(c ui.C) {
 	m.cellViewerDialog(c)
 	m.kvRenameDialog(c)
 	m.kvTTLDialog(c)
+	m.kvElementDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)

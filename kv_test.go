@@ -20,6 +20,11 @@ type kvStubDriver struct {
 	deleted []string
 	renamed [][2]string
 	ttls    map[string]int64
+
+	// element-level capability recording
+	sets    []dbcore.RedisElement
+	elems   []dbcore.RedisElement
+	appends []dbcore.RedisRow
 }
 
 func (d *kvStubDriver) Kind() dbcore.DatabaseKind      { return dbcore.KindRedis }
@@ -61,6 +66,18 @@ func (d *kvStubDriver) RenameKey(_ context.Context, oldKey, newKey string) error
 func (d *kvStubDriver) SetTTL(_ context.Context, key string, ttl time.Duration) error {
 	d.ttls[key] = int64(ttl / time.Second)
 	return nil
+}
+func (d *kvStubDriver) SetElement(_ context.Context, elem dbcore.RedisElement) error {
+	d.sets = append(d.sets, elem)
+	return nil
+}
+func (d *kvStubDriver) DeleteElement(_ context.Context, elem dbcore.RedisElement) error {
+	d.elems = append(d.elems, elem)
+	return nil
+}
+func (d *kvStubDriver) AppendRow(_ context.Context, row dbcore.RedisRow) (string, error) {
+	d.appends = append(d.appends, row)
+	return row.Member, nil
 }
 
 func kvTestModel(t *testing.T) (*model, *kvStubDriver) {
@@ -189,5 +206,124 @@ func TestKVPaneStateMachine(t *testing.T) {
 	m.kvPrevPage()
 	if m.kvScanKey.cursor != 0 || len(m.kvPrevCursor) != 0 {
 		t.Fatalf("prev page: cursor=%d stack=%v", m.kvScanKey.cursor, m.kvPrevCursor)
+	}
+}
+
+// TestKVElementCapabilities checks the capability accessors: the stub answers
+// all three element surfaces, a plain SQL connection refuses them.
+func TestKVElementCapabilities(t *testing.T) {
+	m, _ := kvTestModel(t)
+	conn := m.activeConn()
+	ctx := context.Background()
+	if _, err := conn.kvElementWriter(ctx); err != nil {
+		t.Fatalf("writer: %v", err)
+	}
+	if _, err := conn.kvElementDeleter(ctx); err != nil {
+		t.Fatalf("deleter: %v", err)
+	}
+	if _, err := conn.kvRowAppender(ctx); err != nil {
+		t.Fatalf("appender: %v", err)
+	}
+	// A SQL-only connection has no KV surface at all.
+	sqlConn := &dbConn{Profile: connProfile{Name: "sql", Kind: builtInKind}, Driver: &stubDriver{kind: dbcore.KindSQLite}}
+	if _, err := sqlConn.kvElementWriter(ctx); err == nil {
+		t.Fatal("a SQL connection should refuse kvElementWriter")
+	}
+}
+
+// TestKVElementDispatch walks the element-edit state machine end to end: edit,
+// add (per key type), and two-step delete, recording each against the stub.
+func TestKVElementDispatch(t *testing.T) {
+	m, drv := kvTestModel(t)
+	conn := m.activeConn()
+	m.kvSel = "user:1"
+	m.kvSelKind = dbcore.RedisHash
+
+	// Edit a hash field: the dialog pre-seeds the current value and the
+	// submit arms a "set" with identity "field".
+	m.openKVElementEdit("field", "name", "ann")
+	if !m.kvElemOpen || m.kvElemOp != "edit" || m.kvElemValue != "ann" {
+		t.Fatalf("edit dialog not seeded: open=%v op=%q value=%q", m.kvElemOpen, m.kvElemOp, m.kvElemValue)
+	}
+	m.kvElemValue = "bob"
+	m.submitKVElement()
+	if m.kvElemOpen || m.kvElemKey.op != "set" || m.kvElemKey.identity != "field" || m.kvElemKey.id != "name" || m.kvElemKey.value != "bob" {
+		t.Fatalf("edit not armed: open=%v key=%+v", m.kvElemOpen, m.kvElemKey)
+	}
+
+	// Run the armed effect against the live stub and confirm the write.
+	m.kvElemApplying = false
+	ctx := context.Background()
+	ew, _ := conn.kvElementWriter(ctx)
+	_ = ew.SetElement(ctx, dbcore.RedisElement{Key: m.kvElemKey.key, Identity: m.kvElemKey.identity, ID: m.kvElemKey.id, Column: m.kvElemKey.column, Value: m.kvElemKey.value})
+	if len(drv.sets) != 1 || drv.sets[0].ID != "name" || drv.sets[0].Value != "bob" {
+		t.Fatalf("set not recorded: %+v", drv.sets)
+	}
+
+	// Add a hash field: add mode keeps the identity editable.
+	m.kvElemApplying = false
+	m.openKVElementAdd()
+	if m.kvElemOp != "add" || !m.kvElemOpen {
+		t.Fatalf("add dialog not opened")
+	}
+	m.kvElemID = "age"
+	m.kvElemValue = "33"
+	m.submitKVElementAdd()
+	if m.kvElemKey.op != "set" || m.kvElemKey.identity != "field" || m.kvElemKey.id != "age" {
+		t.Fatalf("hash add not armed: key=%+v", m.kvElemKey)
+	}
+
+	// Add a set member: routed to AppendRow with the set kind.
+	m.kvElemApplying = false
+	m.kvSel = "tags"
+	m.kvSelKind = dbcore.RedisSet
+	m.openKVElementAdd()
+	m.kvElemID = "go"
+	m.submitKVElementAdd()
+	if m.kvElemKey.op != "append" || m.kvElemKey.rowKind != "set" || m.kvElemKey.id != "go" {
+		t.Fatalf("set add not armed: key=%+v", m.kvElemKey)
+	}
+
+	// Add a stream entry: fields parse into name=value pairs.
+	m.kvElemApplying = false
+	m.kvSel = "events"
+	m.kvSelKind = dbcore.RedisStream
+	m.openKVElementAdd()
+	m.kvElemID = "*"
+	m.kvElemFields = "type=login, ok=true"
+	m.submitKVElementAdd()
+	if m.kvElemKey.op != "append" || m.kvElemKey.rowKind != "stream" || m.kvElemKey.fields != "type=login, ok=true" {
+		t.Fatalf("stream add not armed: key=%+v", m.kvElemKey)
+	}
+	fields := parseStreamFields(m.kvElemKey.fields)
+	if len(fields) != 2 || fields[0] != (dbcore.RedisField{Name: "type", Value: "login"}) || fields[1] != (dbcore.RedisField{Name: "ok", Value: "true"}) {
+		t.Fatalf("stream fields parsed = %+v", fields)
+	}
+
+	// Two-step delete: arm only on the confirm click.
+	m.kvElemApplying = false
+	m.kvSel = "user:1"
+	m.kvSelKind = dbcore.RedisHash
+	m.kvElemDeletePending = "field\x00name"
+	m.armKVElementDelete("field", "name")
+	if m.kvElemDeletePending != "" || m.kvElemKey.op != "delete" || m.kvElemKey.identity != "field" || m.kvElemKey.id != "name" {
+		t.Fatalf("delete not armed: pending=%q key=%+v", m.kvElemDeletePending, m.kvElemKey)
+	}
+
+	// Run the delete and the appends against the stub to confirm recording.
+	ed, _ := conn.kvElementDeleter(ctx)
+	_ = ed.DeleteElement(ctx, dbcore.RedisElement{Key: m.kvElemKey.key, Identity: m.kvElemKey.identity, ID: m.kvElemKey.id})
+	if len(drv.elems) != 1 || drv.elems[0].ID != "name" {
+		t.Fatalf("delete not recorded: %+v", drv.elems)
+	}
+	ra, _ := conn.kvRowAppender(ctx)
+	if _, err := ra.AppendRow(ctx, dbcore.RedisRow{Key: "tags", Kind: dbcore.RedisSet, Member: "go"}); err != nil {
+		t.Fatalf("append set: %v", err)
+	}
+	if _, err := ra.AppendRow(ctx, dbcore.RedisRow{Key: "events", Kind: dbcore.RedisStream, ID: "*", Fields: fields}); err != nil {
+		t.Fatalf("append stream: %v", err)
+	}
+	if len(drv.appends) != 2 || drv.appends[0].Member != "go" || drv.appends[1].Kind != dbcore.RedisStream {
+		t.Fatalf("appends recorded = %+v", drv.appends)
 	}
 }

@@ -948,6 +948,47 @@ func (c *dbConn) kvAdmin(ctx context.Context) (dbcore.KeyAdmin, error) {
 	return ka, nil
 }
 
+// The element-level capabilities: overwrite one cell (hash field, list index,
+// set/zset member, stream entry id or the whole string value), remove one
+// element, and append rows to keys whose elements have no writable value
+// (set member, stream entry). Each answers a clear error when the driver
+// lacks the capability.
+func (c *dbConn) kvElementWriter(ctx context.Context) (dbcore.ElementWriter, error) {
+	kv, ok := c.Driver.AsKV()
+	if !ok {
+		return nil, fmt.Errorf("%s 当前连接没有 KV 能力", c.Profile.Kind)
+	}
+	ew, ok := kv.(dbcore.ElementWriter)
+	if !ok {
+		return nil, errors.New(tr("此驱动不支持元素写入"))
+	}
+	return ew, nil
+}
+
+func (c *dbConn) kvElementDeleter(ctx context.Context) (dbcore.ElementDeleter, error) {
+	kv, ok := c.Driver.AsKV()
+	if !ok {
+		return nil, fmt.Errorf("%s 当前连接没有 KV 能力", c.Profile.Kind)
+	}
+	ed, ok := kv.(dbcore.ElementDeleter)
+	if !ok {
+		return nil, errors.New(tr("此驱动不支持元素删除"))
+	}
+	return ed, nil
+}
+
+func (c *dbConn) kvRowAppender(ctx context.Context) (dbcore.RowAppender, error) {
+	kv, ok := c.Driver.AsKV()
+	if !ok {
+		return nil, fmt.Errorf("%s 当前连接没有 KV 能力", c.Profile.Kind)
+	}
+	ra, ok := kv.(dbcore.RowAppender)
+	if !ok {
+		return nil, errors.New(tr("此驱动不支持追加元素"))
+	}
+	return ra, nil
+}
+
 // ---- extra metadata: triggers, routines, sequences, definitions ----
 //
 // Two carriers, one surface: the built-in drivers answer through the kernel's

@@ -188,6 +188,21 @@ type kvAdminKey struct {
 	gen  int
 }
 
+// kvElemKey names one element-level operation on one key: overwrite a cell
+// ("set"), remove one element ("delete"), or append a row ("append").
+type kvElemKey struct {
+	conn     *dbConn
+	op       string
+	key      string
+	identity string // "key" | "field" | "index" | "member" | "id"
+	id       string
+	column   string // "value" | "score"
+	value    string
+	rowKind  string // append: the target key type ("set" | "stream")
+	fields   string // append stream: "name=value, name=value"
+	gen      int
+}
+
 // cmpKey names one row-level data comparison: two live connections and the
 // table to read on both, keyed by that table's primary key.
 type cmpKey struct {
@@ -706,6 +721,21 @@ type model struct {
 	kvLoading      bool
 	kvValueLoading bool
 	kvDeletePending string
+	kvSelKind       dbcore.RedisKeyType // the selected key's type (drives element ops)
+
+	// element-level editing: one dialog serves edit/add per key type, and the
+	// delete takes a two-step confirm per row.
+	kvElemOpen          bool
+	kvElemOp            string // "edit" | "add"
+	kvElemID            string // field name / index / member / stream id
+	kvElemValue         string // the writable value or score
+	kvElemFields        string // stream append: "name=value, name=value"
+	kvElemErr           string
+	kvElemApplying      bool
+	kvElemDeletePending string
+
+	kvElemKey   kvElemKey
+	kvElem      *ui.EffectState[string, kvElemKey]
 	kvRenameOpen   bool
 	kvRenameText   string
 	kvTTLOpen      bool
@@ -1057,6 +1087,45 @@ func newModel() *model {
 			err = ka.SetTTL(ctx, k.key, time.Duration(n)*time.Second) // <=0 = 持久化
 		default:
 			return "", fmt.Errorf("unknown kv op %q", k.op)
+		}
+		if err != nil {
+			return "", err
+		}
+		return k.op, nil
+	})
+	// The element-level operations: overwrite / delete / append through the
+	// kernel's capability interfaces; the stream append carries parsed fields.
+	m.kvElem = ui.NewEffectKeyed(func(ctx context.Context, k kvElemKey) (s string, err error) {
+		defer guardEffect("kvelem", &err)
+		switch k.op {
+		case "set":
+			ew, werr := k.conn.kvElementWriter(ctx)
+			if werr != nil {
+				return "", werr
+			}
+			err = ew.SetElement(ctx, dbcore.RedisElement{
+				Key: k.key, Identity: k.identity, ID: k.id, Column: k.column, Value: k.value,
+			})
+		case "delete":
+			ed, derr := k.conn.kvElementDeleter(ctx)
+			if derr != nil {
+				return "", derr
+			}
+			err = ed.DeleteElement(ctx, dbcore.RedisElement{
+				Key: k.key, Identity: k.identity, ID: k.id,
+			})
+		case "append":
+			ra, aerr := k.conn.kvRowAppender(ctx)
+			if aerr != nil {
+				return "", aerr
+			}
+			row := dbcore.RedisRow{Key: k.key, Kind: dbcore.RedisKeyType(k.rowKind), Member: k.id, ID: k.id}
+			if k.rowKind == string(dbcore.RedisStream) {
+				row.Fields = parseStreamFields(k.fields)
+			}
+			_, err = ra.AppendRow(ctx, row)
+		default:
+			return "", fmt.Errorf("unknown kv element op %q", k.op)
 		}
 		if err != nil {
 			return "", err
@@ -1603,6 +1672,38 @@ func (m *model) adopt() {
 		m.tab = tabPlan
 		m.requestRepaint()
 	}
+	// The element operation lands: report and re-read the selected key.
+	if op, err, ok := m.kvElem.Take(); ok {
+		m.kvElemApplying = false
+		switch op {
+		case "set":
+			note := ""
+			if err == nil {
+				note = m.kvSel
+			}
+			if err != nil {
+				m.toast.Show(tr("元素写入失败"), firstLine(err.Error()), ui.ToastError)
+			} else {
+				m.toast.Show(tr("元素已更新"), note, ui.ToastSuccess)
+			}
+		case "delete":
+			if err != nil {
+				m.toast.Show(tr("元素删除失败"), firstLine(err.Error()), ui.ToastError)
+			} else {
+				m.toast.Show(tr("元素已删除"), m.kvSel, ui.ToastSuccess)
+			}
+		case "append":
+			if err != nil {
+				m.toast.Show(tr("添加失败"), firstLine(err.Error()), ui.ToastError)
+			} else {
+				m.toast.Show(tr("已添加"), m.kvSel, ui.ToastSuccess)
+			}
+		}
+		if err == nil {
+			m.kvSelectKey(m.kvSel) // the value pane re-reads and shows the change
+		}
+		m.requestRepaint()
+	}
 	// The KV scan lands: adopt the page and drop the selection (a stale key
 	// from another page would read against the wrong keyspace state).
 	if out, err, ok := m.kvScan.Take(); ok {
@@ -1626,6 +1727,7 @@ func (m *model) adopt() {
 		} else {
 			m.kvErr = ""
 			m.kvValue = v
+			m.kvSelKind = v.Value.Type
 		}
 		m.requestRepaint()
 	}
@@ -2666,6 +2768,88 @@ func (m *model) submitKVTTL() {
 		return
 	}
 	m.armKVAdmin("ttl", m.kvSel, text)
+}
+
+// parseStreamFields splits a "name=value, name=value" text into stream fields;
+// a malformed pair is skipped rather than aborting the append.
+func parseStreamFields(text string) []dbcore.RedisField {
+	var out []dbcore.RedisField
+	for _, pair := range strings.Split(text, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		name, value, ok := strings.Cut(pair, "=")
+		if !ok {
+			continue
+		}
+		out = append(out, dbcore.RedisField{Name: strings.TrimSpace(name), Value: strings.TrimSpace(value)})
+	}
+	return out
+}
+
+// armKVElement fires one element-level operation on the worker.
+func (m *model) armKVElement(k kvElemKey) {
+	conn := m.activeConn()
+	if conn == nil || k.key == "" {
+		return
+	}
+	k.conn = conn
+	m.gen++
+	k.gen = m.gen
+	m.kvElemKey = k
+	m.kvElemApplying = true
+	m.requestRepaint()
+}
+
+// submitKVElement applies the element edit/add dialog.
+func (m *model) submitKVElement() {
+	if m.kvElemApplying {
+		return
+	}
+	if strings.TrimSpace(m.kvElemValue) == "" && m.kvElemOp == "edit" && m.kvSelKind != dbcore.RedisStream {
+		m.kvElemErr = tr("值不能为空")
+		m.requestRepaint()
+		return
+	}
+	m.kvElemOpen = false
+	switch m.kvSelKind {
+	case dbcore.RedisStr:
+		m.armKVElement(kvElemKey{op: "set", key: m.kvSel, identity: "key", id: m.kvSel, column: "value", value: m.kvElemValue})
+	case dbcore.RedisHash:
+		m.armKVElement(kvElemKey{op: "set", key: m.kvSel, identity: "field", id: m.kvElemID, column: "value", value: m.kvElemValue})
+	case dbcore.RedisList:
+		m.armKVElement(kvElemKey{op: "set", key: m.kvSel, identity: "index", id: m.kvElemID, column: "value", value: m.kvElemValue})
+	case dbcore.RedisZSet:
+		m.armKVElement(kvElemKey{op: "set", key: m.kvSel, identity: "member", id: m.kvElemID, column: "score", value: m.kvElemValue})
+	default:
+		return
+	}
+}
+
+// submitKVElementAdd applies the add dialog per key type: hash/zset overwrite
+// (SetElement is add-or-update), set/stream append rows (AppendRow).
+func (m *model) submitKVElementAdd() {
+	if m.kvElemApplying {
+		return
+	}
+	m.kvElemOpen = false
+	switch m.kvSelKind {
+	case dbcore.RedisSet:
+		m.armKVElement(kvElemKey{op: "append", key: m.kvSel, rowKind: string(dbcore.RedisSet), id: strings.TrimSpace(m.kvElemID)})
+	case dbcore.RedisStream:
+		m.armKVElement(kvElemKey{op: "append", key: m.kvSel, rowKind: string(dbcore.RedisStream), id: strings.TrimSpace(m.kvElemID), fields: m.kvElemFields})
+	case dbcore.RedisHash:
+		m.armKVElement(kvElemKey{op: "set", key: m.kvSel, identity: "field", id: strings.TrimSpace(m.kvElemID), column: "value", value: m.kvElemValue})
+	case dbcore.RedisZSet:
+		m.armKVElement(kvElemKey{op: "set", key: m.kvSel, identity: "member", id: strings.TrimSpace(m.kvElemID), column: "score", value: m.kvElemValue})
+	}
+}
+
+// armKVElementDelete fires the two-step confirmed element delete.
+func (m *model) armKVElementDelete(identity, id string) {
+	m.kvElemDeletePending = ""
+	m.armKVElement(kvElemKey{op: "delete", key: m.kvSel, identity: identity, id: id})
 }
 
 // startSessions arms the session-list read and switches to its tab.

@@ -6,11 +6,11 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/Ben-guanzhi/dbcore"
-	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -124,23 +124,40 @@ func (m *model) kvValuePane(c ui.C, theme *ui.Theme) {
 	}
 	switch v.Type {
 	case "string":
-		ui.Text(c, tr("string")+totalNote).FontSize(10).Muted().Mono()
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, tr("string")+totalNote).FontSize(10).Muted().Mono().Grow(1)
+			if ui.Button(c, tr("编辑值")).Outline().Small().Clicked() {
+				c.After(func() { m.openKVElementEdit("key", m.kvSel, v.Str) })
+			}
+		})
 		ui.Scroll(c).Height(220).FillWidth().Children(func() {
 			ui.Paragraph(c, v.Str, 500).FontSize(11).Mono()
 		})
 	case "list", "set", "zset":
-		ui.Text(c, string(v.Type)+fmt.Sprintf(tr(" · %d 项"), len(v.Items))+totalNote).FontSize(10).Muted().Mono()
-		m.kvItemsTable(c, v.Items, v.Scores)
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, string(v.Type)+fmt.Sprintf(tr(" · %d 项"), len(v.Items))+totalNote).FontSize(10).Muted().Mono().Grow(1)
+			m.kvElementAddButton(c)
+		})
+		m.kvItemsRows(c, v)
 	case "hash":
-		ui.Text(c, tr("hash")+fmt.Sprintf(tr(" · %d 字段"), len(v.Hash))+totalNote).FontSize(10).Muted().Mono()
-		m.kvHashTable(c, v.Hash)
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, tr("hash")+fmt.Sprintf(tr(" · %d 字段"), len(v.Hash))+totalNote).FontSize(10).Muted().Mono().Grow(1)
+			m.kvElementAddButton(c)
+		})
+		m.kvHashRows(c, v.Hash)
 	case "stream":
-		ui.Text(c, tr("stream")+fmt.Sprintf(tr(" · %d 条"), len(v.Stream))+totalNote).FontSize(10).Muted().Mono()
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, tr("stream")+fmt.Sprintf(tr(" · %d 条"), len(v.Stream))+totalNote).FontSize(10).Muted().Mono().Grow(1)
+			m.kvElementAddButton(c)
+		})
 		ui.Scroll(c).Height(220).FillWidth().Gap(2).Children(func() {
 			for i, entry := range v.Stream {
 				ui.Row(c.KeyInt(i)).FillWidth().Gap(8).Items(ui.Center).PadY(2).Children(func() {
 					ui.Text(c, entry.ID).FontSize(11).Mono().Width(140)
 					ui.Text(c, redisFieldsText(entry.Fields)).FontSize(11).Muted().Grow(1)
+					// Streams delete by entry id; entries have no writable
+					// value cell, so there is no edit control here.
+					m.kvElementDeleteControls(c, "id", entry.ID)
 				})
 			}
 		})
@@ -151,41 +168,210 @@ func (m *model) kvValuePane(c ui.C, theme *ui.Theme) {
 	}
 }
 
-// kvItemsTable renders list/set/zset members (zset adds its score column).
-func (m *model) kvItemsTable(c ui.C, items []string, scores []float64) {
-	headers := []string{"#", tr("成员")}
-	withScore := len(scores) == len(items)
-	if withScore {
-		headers = append(headers, tr("分数"))
-	}
-	rows := ui.TableRows{}
-	for i, item := range items {
-		cells := []string{strconv.Itoa(i + 1), item}
-		if withScore {
-			cells = append(cells, strconv.FormatFloat(scores[i], 'f', -1, 64))
+// kvItemsRows renders list/set/zset members with their element controls: list
+// items overwrite by index (no per-element delete — Redis deletes lists by
+// value), set members delete by member, zset members edit their score.
+func (m *model) kvItemsRows(c ui.C, v dbcore.RedisValue) {
+	theme := c.Theme()
+	zset := v.Type == "zset"
+	ui.Scroll(c).Height(220).FillWidth().Gap(2).Children(func() {
+		for i, item := range v.Items {
+			i, item := i, item
+			ui.Row(c.KeyInt(i)).FillWidth().Gap(8).Items(ui.Center).PadY(3).
+				Radius(6).Hover(ui.Look{}.Background(theme.Hover)).Children(func() {
+				ui.Text(c, strconv.Itoa(i+1)).FontSize(10).Muted().Mono().Width(48)
+				ui.Text(c, item).FontSize(11).Mono().Grow(1)
+				if zset && i < len(v.Scores) {
+					ui.Text(c, strconv.FormatFloat(v.Scores[i], 'f', -1, 64)).FontSize(10).Muted().Mono().Width(100)
+				}
+				switch {
+				case v.Type == "list":
+					if ui.Button(c, "✎").Ghost().XSmall().Tooltip(tr("按索引覆盖此项")).Clicked() {
+						c.After(func() { m.openKVElementEdit("index", strconv.Itoa(i), item) })
+					}
+				case v.Type == "zset":
+					if ui.Button(c, "✎").Ghost().XSmall().Tooltip(tr("编辑分数")).Clicked() {
+						score := ""
+						if i < len(v.Scores) {
+							score = strconv.FormatFloat(v.Scores[i], 'f', -1, 64)
+						}
+						c.After(func() { m.openKVElementEdit("member", item, score) })
+					}
+					m.kvElementDeleteControls(c, "member", item)
+				case v.Type == "set":
+					m.kvElementDeleteControls(c, "member", item)
+				}
+			})
 		}
-		rows = append(rows, cells)
-	}
-	cols := []components.TableColumn{{Width: 60}, {}}
-	if withScore {
-		cols = append(cols, components.TableColumn{Width: 120})
-	}
-	ui.Table(c, &m.kvGrid, ui.TableSpec{
-		Headers: headers, Columns: cols, Source: &rows, Striped: true,
-	}).Height(float32(minInt(220, 30*(len(rows)+1))))
+	})
 }
 
-// kvHashTable renders a hash's field/value pairs.
-func (m *model) kvHashTable(c ui.C, hash map[string]string) {
-	rows := ui.TableRows{}
-	for name, value := range hash {
-		rows = append(rows, []string{name, value})
+// kvHashRows renders a hash's field/value pairs with edit and delete controls.
+func (m *model) kvHashRows(c ui.C, hash map[string]string) {
+	theme := c.Theme()
+	names := make([]string, 0, len(hash))
+	for name := range hash {
+		names = append(names, name)
 	}
-	ui.Table(c, &m.kvGrid, ui.TableSpec{
-		Headers: []string{tr("字段"), tr("值")},
-		Columns: []components.TableColumn{{Width: 200}, {}},
-		Source:  &rows, Striped: true,
-	}).Height(float32(minInt(220, 30*(len(rows)+1))))
+	sort.Strings(names)
+	ui.Scroll(c).Height(220).FillWidth().Gap(2).Children(func() {
+		for i, name := range names {
+			i, name, value := i, name, hash[name]
+			ui.Row(c.KeyInt(i)).FillWidth().Gap(8).Items(ui.Center).PadY(3).
+				Radius(6).Hover(ui.Look{}.Background(theme.Hover)).Children(func() {
+				ui.Text(c, name).FontSize(11).Mono().Width(200)
+				ui.Text(c, value).FontSize(11).Muted().Grow(1)
+				if ui.Button(c, "✎").Ghost().XSmall().Tooltip(tr("编辑字段值")).Clicked() {
+					c.After(func() { m.openKVElementEdit("field", name, value) })
+				}
+				m.kvElementDeleteControls(c, "field", name)
+			})
+		}
+	})
+}
+
+// kvElementAddButton opens the add dialog when the key's type accepts rows.
+func (m *model) kvElementAddButton(c ui.C) {
+	switch m.kvSelKind {
+	case dbcore.RedisSet, dbcore.RedisStream, dbcore.RedisHash, dbcore.RedisZSet:
+		label := tr("＋ 添加")
+		switch m.kvSelKind {
+		case dbcore.RedisSet:
+			label = tr("＋ 成员")
+		case dbcore.RedisHash:
+			label = tr("＋ 字段")
+		case dbcore.RedisZSet:
+			label = tr("＋ 成员")
+		}
+		if ui.Button(c, label).Outline().Small().Clicked() {
+			c.After(func() { m.openKVElementAdd() })
+		}
+	}
+}
+
+// kvElementDeleteControls is the two-step confirm for one element row.
+func (m *model) kvElementDeleteControls(c ui.C, identity, id string) {
+	pending := m.kvElemDeletePending == identity+"\x00"+id
+	if pending {
+		if ui.Button(c, tr("确认删除")).Destructive().XSmall().Clicked() {
+			c.After(func() { m.armKVElementDelete(identity, id) })
+		}
+		return
+	}
+	if ui.Button(c, "✕").Ghost().XSmall().Tooltip(tr("删除此元素（两段确认）")).Clicked() {
+		m.kvElemDeletePending = identity + "\x00" + id
+	}
+}
+
+// openKVElementEdit seeds the element dialog for an overwrite.
+func (m *model) openKVElementEdit(identity, id, value string) {
+	m.kvElemOp = "edit"
+	m.kvElemID = id
+	m.kvElemValue = value
+	m.kvElemFields = ""
+	m.kvElemErr = ""
+	m.kvElemOpen = true
+	m.requestRepaint()
+}
+
+// openKVElementAdd seeds the add dialog for the selected key's type.
+func (m *model) openKVElementAdd() {
+	m.kvElemOp = "add"
+	m.kvElemID = ""
+	m.kvElemValue = ""
+	m.kvElemFields = ""
+	m.kvElemErr = ""
+	m.kvElemOpen = true
+	m.requestRepaint()
+}
+
+// kvElementDialog serves both edit and add; the labels follow the key's type
+// and the operation.
+func (m *model) kvElementDialog(c ui.C) {
+	theme := c.Theme()
+	if !m.kvElemOpen {
+		return
+	}
+	title := tr("编辑元素")
+	if m.kvElemOp == "add" {
+		title = tr("添加元素")
+	}
+	ui.Modal(c, &m.kvElemOpen, title, func() {
+		ui.Column(c).FillWidth().Gap(8).Children(func() {
+			ui.Text(c, tr("键：")+m.kvSel+" · "+redisKindLabel(string(m.kvSelKind))).FontSize(11).Muted()
+			// The identity cell: editable only when the operation ADDS a
+			// named element (hash field, zset member); stream appends carry
+			// an optional entry id plus fields.
+			switch {
+			case m.kvElemOp == "add" && m.kvSelKind == dbcore.RedisHash:
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("字段名")).FontSize(11).Muted().Width(80)
+					ui.TextField(c, &m.kvElemID, tr("字段名"), "").Grow(1)
+				})
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("值")).FontSize(11).Muted().Width(80)
+					ui.TextField(c, &m.kvElemValue, tr("值"), "").Grow(1)
+				})
+			case m.kvElemOp == "add" && m.kvSelKind == dbcore.RedisZSet:
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("成员")).FontSize(11).Muted().Width(80)
+					ui.TextField(c, &m.kvElemID, tr("成员"), "").Grow(1)
+				})
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("分数")).FontSize(11).Muted().Width(80)
+					ui.TextField(c, &m.kvElemValue, tr("分数"), "1").Grow(1)
+				})
+			case m.kvElemOp == "add" && m.kvSelKind == dbcore.RedisSet:
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("成员")).FontSize(11).Muted().Width(80)
+					ui.TextField(c, &m.kvElemID, tr("成员"), "").Grow(1)
+				})
+			case m.kvElemOp == "add" && m.kvSelKind == dbcore.RedisStream:
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("ID")).FontSize(11).Muted().Width(80)
+					ui.TextField(c, &m.kvElemID, tr("ID"), "*").Grow(1)
+				})
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("字段")).FontSize(11).Muted().Width(80)
+					ui.TextField(c, &m.kvElemFields, tr("字段"), "name=value, tag=x").Grow(1)
+				})
+				ui.Text(c, tr("字段用 name=value 描述，逗号分隔；解析失败的项会被跳过。")).FontSize(10).Muted()
+			default:
+				ui.Text(c, tr("标识：")+m.kvElemID).FontSize(11).Mono()
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("新值")).FontSize(11).Muted().Width(80)
+					ui.TextField(c, &m.kvElemValue, tr("新值"), "").Grow(1)
+				})
+			}
+			if m.kvElemErr != "" {
+				ui.Text(c, m.kvElemErr).FontSize(12).Color(theme.Danger)
+			}
+			if m.kvElemApplying {
+				ui.Row(c).FillWidth().Items(ui.Center).Gap(8).Children(func() {
+					ui.Spinner(c)
+					ui.Text(c, tr("正在执行…")).FontSize(11).Muted()
+				})
+			}
+		})
+	}, func() {
+		ui.Row(c).FillWidth().Gap(8).Children(func() {
+			ui.Spacer(c)
+			if ui.Button(c, tr("取消")).Outline().Clicked() {
+				m.kvElemOpen = false
+			}
+			if m.kvElemApplying {
+				ui.Spinner(c)
+			} else if ui.Button(c, tr("应用")).Clicked() {
+				c.After(func() {
+					if m.kvElemOp == "add" {
+						m.submitKVElementAdd()
+					} else {
+						m.submitKVElement()
+					}
+				})
+			}
+		})
+	})
 }
 
 func redisFieldsText(fields []dbcore.RedisField) string {
