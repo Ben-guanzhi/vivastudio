@@ -696,6 +696,10 @@ type model struct {
 
 	erZoom float32 // ER 图缩放（1 = 原始逻辑尺寸）
 
+	// the ER diagram's SVG export.
+	erExportPath string
+	erExportErr  string
+
 	// preferences dialog (Phase 0): transient Select/Checkbox state.
 	prefOpen       bool
 	prefLang       string

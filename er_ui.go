@@ -47,7 +47,21 @@ func (m *model) erPane(c ui.C) {
 			if ui.Button(c, tr("适应")).Ghost().XSmall().Tooltip(tr("恢复 100%")).Clicked() {
 				m.erZoom = 1
 			}
+			if ui.Button(c, tr("导出 SVG")).Ghost().XSmall().Tooltip(tr("把 ER 图导出为矢量文件")).Clicked() {
+				c.After(func() { m.pickERExportPath() })
+			}
 		})
+		if m.erExportErr != "" {
+			ui.Text(c, m.erExportErr).FontSize(11).Color(theme.Danger)
+		}
+		if m.erExportPath != "" {
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(c, m.erExportPath).FontSize(11).Mono().Muted().Grow(1)
+				if ui.Button(c, tr("写出")).Outline().XSmall().Clicked() {
+					c.After(func() { m.exportERDiagram() })
+				}
+			})
+		}
 		if len(entities) == 0 {
 			ui.Text(c, tr("没有可显示的实体。连接并在对象树里展开表以加载其列与外键。")).FontSize(12).Muted()
 			return
