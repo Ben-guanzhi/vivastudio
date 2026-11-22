@@ -101,3 +101,6 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **锁监视**：会话页新增 会话/锁 双视图（`locks.go` / `sessions_ui.go`）。锁视图按引擎读取锁与阻塞（PG `pg_locks`+`pg_stat_activity`、MySQL `information_schema.innodb_trx`、MSSQL `sys.dm_exec_requests` 仅等待/阻塞、Oracle `v$session` 仅阻塞），显示 等待/已授予 状态与等待计数；结束持锁会话复用会话 kill 语句（`KILL` / `pg_terminate_backend` / `ALTER SYSTEM KILL SESSION`），同样两段确认；SQLite/DM 显式提示不支持。
 
 - **数据编辑增强**：修复 browse 网格的列感知缺陷（Viva Table 只报行点击，编辑/复制/过滤三个菜单项此前实际不可用）——新增列选择 popover（`pickColumnFor`/`chooseColumn`），单元格格动作先选列再分发。新增 批量编辑（选中多行 + 一列统一改值，逐行生成主键定位的 UPDATE，␀→NULL、数字列裸数字，后台 effect 顺序执行后刷新当前页）与 单元格全文查看器（长文本/BLOB 值的只读弹窗，带字符数与复制全文）。
+
+- **MariaDB 引擎**：引擎列表/插件 argv/内核映射新增 `mariadb`（走内核 MySQL 线协议驱动，驱动本身显式支持 MariaDB），默认端口 3306（`portDefault` 先经宿主别名映射解析）。
+- **引擎与插件管理**（偏好设置新增"引擎与插件"区）：列出全部引擎的插件注册状态，支持按引擎设置自定义插件路径并持久化（`settings.pluginPaths`）；优先级为 环境变量 > 设置 > 内置插件自动注册，保存后注册表即时重建。

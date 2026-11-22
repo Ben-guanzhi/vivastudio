@@ -1447,8 +1447,14 @@ func isWordByte(c byte) bool {
 }
 
 // portDefault returns the engine's default port as text ("" for none), for
-// the dialog's placeholder.
+// the dialog's placeholder. Aliased engine kinds (MariaDB → the kernel's MySQL
+// kind) resolve through the host's mapping first.
 func portDefault(kind string) string {
+	if k, ok := dbcoreKind(kind); ok {
+		if p := dbcore.DefaultPort(k); p > 0 {
+			return strconv.Itoa(p)
+		}
+	}
 	if p := dbcore.DefaultPort(dbcore.DatabaseKind(kind)); p > 0 {
 		return strconv.Itoa(p)
 	}

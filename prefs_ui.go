@@ -6,6 +6,7 @@ package main
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/vivaui/viva/ui"
 )
@@ -17,7 +18,42 @@ func (m *model) openPrefs() {
 	}
 	m.prefPageSize = strconv.Itoa(m.pageSize())
 	m.prefGuard = strconv.Itoa(m.settings.GuardLevel)
+	m.prefEngine = "postgresql"
+	m.prefPluginPath = m.settings.PluginPaths[m.prefEngine]
 	m.prefOpen = true
+}
+
+// engineStatusText is one engine's plugin registration status.
+func (m *model) engineStatusText(kind string) string {
+	if kind == builtInKind {
+		return tr("内置引擎，无需插件。")
+	}
+	if spec, ok := pluginFor(kind); ok {
+		return tr("插件已注册：") + spec.Path
+	}
+	return tr("未注册插件：选它将无法连接。")
+}
+
+// saveEnginePlugin persists one engine's custom plugin path (an empty value
+// clears it) and re-runs the registry so the dialog's status follows.
+func (m *model) saveEnginePlugin() {
+	kind := m.prefEngine
+	if kind == "" || kind == builtInKind {
+		return
+	}
+	path := strings.TrimSpace(m.prefPluginPath)
+	if m.settings.PluginPaths == nil {
+		m.settings.PluginPaths = map[string]string{}
+	}
+	if path == "" {
+		delete(m.settings.PluginPaths, kind)
+	} else {
+		m.settings.PluginPaths[kind] = path
+	}
+	saveSettings(m.settings)
+	plugins.loadWith(m.settings.PluginPaths)
+	m.toast.Show(tr("插件路径已保存"), engineLabel(kind), ui.ToastSuccess)
+	m.requestRepaint()
 }
 
 // setLanguageChoice applies and persists a language code.
@@ -95,6 +131,28 @@ func (m *model) prefsDialog(c ui.C) {
 					})
 				}
 			})
+
+			// Engines & plugins: one status line per engine plus a custom-path
+			// editor (the driver-manager MVP; env declarations still win).
+			ui.Text(c, tr("引擎与插件")).FontSize(12).Bold().Muted()
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(c, tr("引擎")).FontSize(11).Muted().Width(150)
+				ui.Select(c, &m.prefEngine, engineChoices(), engineLabel).Grow(1)
+				// A different engine selected: show its own path.
+				m.prefPluginPath = m.settings.PluginPaths[m.prefEngine]
+			})
+			ui.Text(c, m.engineStatusText(m.prefEngine)).FontSize(10).Muted()
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(c, tr("插件路径")).FontSize(11).Muted().Width(150)
+				ui.TextField(c, &m.prefPluginPath, tr("插件路径"), "").Grow(1)
+			})
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				ui.Spacer(c)
+				if ui.Button(c, tr("保存该引擎的插件路径")).Outline().Small().Clicked() {
+					c.After(func() { m.saveEnginePlugin() })
+				}
+			})
+			ui.Text(c, tr("优先级：环境变量 VIVASTUDIO_PLUGIN_<TYPE> > 这里的设置 > 内置插件自动注册。")).FontSize(10).Muted()
 		})
 	}, func() {
 		ui.Row(c).FillWidth().Gap(8).Children(func() {

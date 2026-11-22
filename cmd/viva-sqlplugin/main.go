@@ -49,7 +49,7 @@ func main() {
 	}
 	kind, ok := dbcoreKind(engine)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/postgresql/mssql/oracle/dm)\n", engine)
+		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/mariadb/postgresql/mssql/oracle/dm)\n", engine)
 		os.Exit(2)
 	}
 
@@ -81,12 +81,13 @@ func main() {
 }
 
 // dbcoreKind maps the host's engine spelling onto the kernel's enum.
-// "postgresql" (the host's env suffix) is the notable alias for "postgres".
+// "postgresql" (the host's env suffix) is the notable alias for "postgres";
+// "mariadb" rides the kernel's MySQL wire driver, which supports MariaDB.
 func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 	switch engine {
 	case "postgresql", "postgres":
 		return dbcore.KindPostgres, true
-	case "mysql":
+	case "mysql", "mariadb":
 		return dbcore.KindMySQL, true
 	case "mssql":
 		return dbcore.KindMSSQL, true

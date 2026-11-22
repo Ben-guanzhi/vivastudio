@@ -590,10 +590,12 @@ type model struct {
 	erZoom float32 // ER 图缩放（1 = 原始逻辑尺寸）
 
 	// preferences dialog (Phase 0): transient Select/Checkbox state.
-	prefOpen     bool
-	prefLang     string
-	prefPageSize string
-	prefGuard    string
+	prefOpen       bool
+	prefLang       string
+	prefPageSize   string
+	prefGuard      string
+	prefEngine     string
+	prefPluginPath string
 
 	// virtual foreign keys (P2-12): user-defined logical relationships.
 	vFks       []virtualFK
@@ -774,18 +776,21 @@ type afterValue struct {
 func newModel() *model {
 	dir, _ := profileDir()
 	staleTemp()
+	// The saved settings drive the language, the plugin paths and everything
+	// else; load them once here.
+	st := loadSettings()
 	// The UI language is process-wide; apply the saved choice before the first
 	// paint. An unknown code falls back to the source language (Chinese).
-	if s := loadSettings().Language; s != "" {
-		setLanguage(s)
+	if st.Language != "" {
+		setLanguage(st.Language)
 	}
 	m := &model{
 		profiles:    loadProfiles(),
 		editing:     connProfile{Kind: builtInKind},
 		editIndex:   -1,
-		settings:    loadSettings(),
+		settings:    st,
 		conns:       map[string]*dbConn{},
-		pluginErrs:  plugins.load(),
+		pluginErrs:  plugins.loadWith(st.PluginPaths),
 		history:     newHistory(dir),
 		paramValues: map[string]string{},
 		vFks:        loadVirtualFKs(),

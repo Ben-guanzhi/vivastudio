@@ -97,6 +97,11 @@ type settings struct {
 	// HighlightDefault shows the GPU-highlighted SQL view when the window
 	// opens (the toolbar's 高亮 toggle still flips it per session).
 	HighlightDefault bool `json:"highlightDefault,omitempty"`
+
+	// PluginPaths maps an engine kind onto a user-declared plugin path (the
+	// 偏好设置 dialog's 引擎与插件 section). Precedence: an environment
+	// declaration wins, then this, then the bundled auto-registration.
+	PluginPaths map[string]string `json:"pluginPaths,omitempty"`
 }
 
 // editorSession is the serializable shape of the multi-console editor.

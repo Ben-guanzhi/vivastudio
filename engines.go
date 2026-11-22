@@ -38,12 +38,15 @@ const bundledPluginName = "vivastudio-sqlplugin.exe"
 
 // externalEngines are the engines a plugin can provide, in dialog order. The
 // label is what the dialog shows; the value is the env suffix (lower case).
+// MariaDB rides the kernel's MySQL wire driver (the protocol is compatible;
+// the kernel's driver explicitly supports MariaDB).
 var externalEngines = []struct {
 	Env   string
 	Label string
 }{
 	{"postgresql", "PostgreSQL"},
 	{"mysql", "MySQL"},
+	{"mariadb", "MariaDB"},
 	{"mssql", "SQL Server"},
 	{"oracle", "Oracle"},
 	{"dm", "达梦 DM8"},
@@ -56,7 +59,7 @@ func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 	switch strings.ToLower(engine) {
 	case "postgresql", "postgres":
 		return dbcore.KindPostgres, true
-	case "mysql":
+	case "mysql", "mariadb":
 		return dbcore.KindMySQL, true
 	case "mssql":
 		return dbcore.KindMSSQL, true
@@ -97,10 +100,20 @@ var plugins = &pluginRegistry{specs: map[string]pluginSpec{}}
 // silently dropped: the user must be able to tell "no plugin declared" from
 // "the declared one is broken".
 func (r *pluginRegistry) load() []string {
+	return r.loadWith(nil)
+}
+
+// loadWith is load plus the settings' per-engine plugin paths, whose
+// precedence sits between an explicit environment declaration and the bundled
+// auto-registration: env wins, then the 偏好设置 dialog's path, then bundled.
+func (r *pluginRegistry) loadWith(custom map[string]string) []string {
 	var errs []string
 	declared := map[string]string{}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// A reload rebuilds the registry from scratch: env, settings and bundled
+	// are all re-derived, so a removed path or a removed env var is gone.
+	r.specs = map[string]pluginSpec{}
 	for _, kv := range os.Environ() {
 		name, value, ok := strings.Cut(kv, "=")
 		if !ok || !strings.HasPrefix(name, "VIVASTUDIO_PLUGIN_") || value == "" {
@@ -130,6 +143,27 @@ func (r *pluginRegistry) load() []string {
 		}
 		declared[typ] = path
 		r.specs[typ] = pluginSpec{Path: path, Kind: typ, Args: args}
+	}
+
+	// The settings' per-engine paths (the 引擎与插件 section of 偏好设置):
+	// an env declaration wins, this comes next.
+	for _, e := range externalEngines {
+		if _, ok := r.specs[e.Env]; ok {
+			continue
+		}
+		path := strings.TrimSpace(custom[e.Env])
+		if path == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		if _, err := os.Stat(path); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", e.Env, err))
+			continue
+		}
+		declared[e.Env] = path
+		r.specs[e.Env] = pluginSpec{Path: path, Kind: e.Env}
 	}
 
 	// Auto-register the bundled generic SQL plugin for any external engine
@@ -283,6 +317,8 @@ func engineLabel(kind string) string {
 		return "PostgreSQL"
 	case "mysql":
 		return "MySQL"
+	case "mariadb":
+		return "MariaDB"
 	case "mssql":
 		return "SQL Server"
 	case "oracle":
