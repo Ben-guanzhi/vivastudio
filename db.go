@@ -878,8 +878,12 @@ func (c *dbConn) transferRows(ctx context.Context, table string, headers []strin
 // through the kernel's optional KV capability interfaces.
 
 // isKVOnly reports whether this connection has no SQL surface at all — the
-// SQL-shaped panes defer to the KV browser.
+// SQL-shaped panes defer to the KV browser. Nil-safe: a half-built connection
+// (a test's placeholder conn) is not a KV connection.
 func (c *dbConn) isKVOnly() bool {
+	if c == nil || c.Driver == nil {
+		return false
+	}
 	_, ok := c.Driver.AsSQL()
 	return !ok
 }
