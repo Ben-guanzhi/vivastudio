@@ -95,6 +95,9 @@ func (m *model) page(c ui.C) {
 	if m.kvCmdKey.gen > 0 && m.kvCmdKey.conn != nil {
 		ui.Effect(c, m.kvCmd, m.kvCmdKey)
 	}
+	if m.ddlKey.gen > 0 && m.ddlKey.conn != nil {
+		ui.Effect(c, m.ddl, m.ddlKey)
+	}
 	if m.searchKey.gen > 0 && m.searchKey.conn != nil {
 		ui.Effect(c, m.search, m.searchKey)
 	}
@@ -133,6 +136,7 @@ func (m *model) page(c ui.C) {
 	m.kvRenameDialog(c)
 	m.kvTTLDialog(c)
 	m.kvElementDialog(c)
+	m.migrationDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)

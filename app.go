@@ -223,6 +223,15 @@ type kvCmdOutcome struct {
 	Reply string
 }
 
+// ddlKey names one whole-catalog DDL pass: the connection to read and the
+// table list to walk (the pairs joined with "\x01" so the key stays
+// comparable — an effect key must be).
+type ddlKey struct {
+	conn   *dbConn
+	tables string
+	gen    int
+}
+
 // cmpKey names one row-level data comparison: two live connections and the
 // table to read on both, keyed by that table's primary key.
 type cmpKey struct {
@@ -704,6 +713,18 @@ type model struct {
 	cmpErr        string
 	cmpGrid       ui.TableState
 	rowDiffReport rowDiffReport
+
+	// whole-catalog DDL dump (Phase 3): one background pass reads every
+	// table's CREATE statement and assembles a script.
+	ddlRunning bool
+	ddlErr     string
+	ddlScript  ddlScript
+	ddlKey     ddlKey
+	ddl        *ui.EffectState[ddlScript, ddlKey]
+
+	// migration script: the structure diff turned into ALTER statements.
+	migScript migrationScript
+	migOpen   bool
 
 	cmpKey cmpKey
 	cmp    *ui.EffectState[rowDiffReport, cmpKey]
@@ -1193,6 +1214,36 @@ func newModel() *model {
 		o.Reply = reply.Raw
 		return o, nil
 	})
+	// The whole-catalog DDL dump: one background pass reads every table's
+	// CREATE statement through the kernel and assembles the script. A table
+	// the engine cannot describe is recorded as skipped, not as a gap.
+	m.ddl = ui.NewEffectKeyed(func(ctx context.Context, k ddlKey) (s ddlScript, err error) {
+		defer guardEffect("ddl", &err)
+		sqlD, ok := k.conn.Driver.AsSQL()
+		if !ok {
+			return s, errors.New(tr("KV 引擎没有关系目录"))
+		}
+		var statements []ddlStatement
+		for _, pair := range strings.Split(k.tables, "\x01") {
+			if pair == "" {
+				continue
+			}
+			schema, table, _ := strings.Cut(pair, "\x00")
+			ddl, derr := sqlD.CreateTableSQL(ctx, schema, table)
+			if derr != nil || strings.TrimSpace(ddl) == "" {
+				reason := tr("该引擎无法生成 DDL")
+				if derr != nil {
+					reason = firstLine(derr.Error())
+				}
+				statements = append(statements, ddlStatement{
+					Schema: schema, Table: table, Skipped: true, Reason: reason,
+				})
+				continue
+			}
+			statements = append(statements, ddlStatement{Schema: schema, Table: table, SQL: ddl})
+		}
+		return generateCatalogDDL(statements), nil
+	})
 	// The batch column edit: run the generated PK-keyed UPDATE statements in
 	// order; a failed one stops the batch and reports.
 	m.batch = ui.NewEffectKeyed(func(ctx context.Context, k batchKey) (o batchOutcome, err error) {
@@ -1596,6 +1647,24 @@ func (m *model) adopt() {
 		} else {
 			m.tree.setTableDetail(m.schemas, o.Schema, o.Table, o, m.catalogVersion)
 			m.treeErr = ""
+		}
+	}
+	// The whole-catalog DDL dump lands: open it in a new console, the way
+	// Generate SQL does — the console being typed into stays untouched.
+	if script, err, ok := m.ddl.Take(); ok {
+		m.ddlRunning = false
+		if err != nil {
+			m.ddlErr = firstLine(err.Error())
+			m.requestRepaint()
+		} else {
+			m.ddlErr = ""
+			m.ddlScript = script
+			text := renderDDLScript(script)
+			m.tab = tabQuery
+			m.newConsole()
+			m.activeConsole().Text = text
+			m.query.SetText(text)
+			m.requestRepaint()
 		}
 	}
 	// One schema's extra metadata (sequences, routines) lands: store it on

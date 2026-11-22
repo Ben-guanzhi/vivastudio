@@ -39,6 +39,48 @@ func (m *model) runDiff() {
 	m.requestRepaint()
 }
 
+// generateMigration turns the current structure diff into ALTER statements
+// and opens the script for review. The direction is stated in the script's
+// header, so it cannot be run against the wrong side by accident.
+func (m *model) generateMigration() {
+	conn := m.activeConn()
+	if conn == nil {
+		m.diffErr = tr("先连接一个数据库")
+		return
+	}
+	if m.diffResult.Tables == nil {
+		m.diffErr = tr("先做一次结构对比")
+		return
+	}
+	m.migScript = generateMigrationSQL(m.diffResult, conn.Profile.Kind)
+	m.migOpen = true
+	m.requestRepaint()
+}
+
+// generateCatalogDDL arms the whole-catalog DDL pass: every table of the
+// current connection, in a stable order.
+func (m *model) generateCatalogDDL() {
+	conn := m.activeConn()
+	if conn == nil {
+		m.ddlErr = tr("先连接一个数据库")
+		return
+	}
+	if _, ok := conn.Driver.AsSQL(); !ok {
+		m.ddlErr = tr("KV 引擎没有关系目录")
+		return
+	}
+	tables := sortedTableNames(m.schemas)
+	if len(tables) == 0 {
+		m.ddlErr = tr("当前连接没有可导出的表")
+		return
+	}
+	m.gen++
+	m.ddlKey = ddlKey{conn: conn, tables: strings.Join(tables, "\x01"), gen: m.gen}
+	m.ddlRunning = true
+	m.ddlErr = ""
+	m.requestRepaint()
+}
+
 // setDiffMode switches the pane and seeds the data mode's defaults.
 func (m *model) setDiffMode(mode string) {
 	m.diffMode = mode
@@ -102,7 +144,16 @@ func (m *model) structDiffSection(c ui.C, theme *ui.Theme) {
 		if ui.Button(c, tr("对比")).Small().Clicked() {
 			c.After(func() { m.runDiff() })
 		}
+		ui.Spacer(c)
+		if m.ddlRunning {
+			ui.Spinner(c)
+		} else if ui.Button(c, tr("生成全库 DDL")).Outline().Small().Clicked() {
+			c.After(func() { m.generateCatalogDDL() })
+		}
 	})
+	if m.ddlErr != "" {
+		ui.Text(c, m.ddlErr).FontSize(12).Color(theme.Danger)
+	}
 	if m.diffErr != "" {
 		ui.Text(c, m.diffErr).FontSize(12).Color(theme.Danger)
 	}
@@ -117,6 +168,13 @@ func (m *model) structDiffSection(c ui.C, theme *ui.Theme) {
 		ui.Text(c, tr("两端结构一致。")).FontSize(12).Color(theme.Success)
 		return
 	}
+	// The migration script: the same diff, turned into ALTER statements.
+	ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+		if ui.Button(c, tr("生成迁移脚本")).Small().Clicked() {
+			c.After(func() { m.generateMigration() })
+		}
+		ui.Text(c, tr("把左侧结构迁移到右侧：脚本会送到新控制台，执行前请核对。")).FontSize(10).Muted()
+	})
 	// Table-level differences.
 	ui.Text(c, tr("表差异")).FontSize(12).Bold().Muted()
 	tableRows := ui.TableRows{}
@@ -211,6 +269,40 @@ func (m *model) dataDiffSection(c ui.C) {
 	if len(rep.KeyMissing) > 0 {
 		ui.Text(c, tr("键列缺失：")+strings.Join(rep.KeyMissing, ", ")).FontSize(10).Color(theme.Danger)
 	}
+}
+
+// migrationDialog previews the generated migration script and hands it to a
+// new console. Nothing is executed: the script is a proposal the user reads
+// before sending it anywhere.
+func (m *model) migrationDialog(c ui.C) {
+	ui.Modal(c, &m.migOpen, tr("迁移脚本"), func() {
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			ui.Text(c, fmt.Sprintf(tr("表 %d · 列 %d · 新增表 %d · 删除表 %d"),
+				m.migScript.Tables, m.migScript.Columns, m.migScript.Removed, m.migScript.Added)).FontSize(11).Muted()
+			ui.Text(c, tr("方向：把左侧结构迁移到右侧。执行前请核对每条语句。")).FontSize(10).Muted()
+			ui.Scroll(c).Height(300).FillWidth().Children(func() {
+				ui.Paragraph(c, renderMigrationSQL(m.migScript), 4000).FontSize(11).Mono()
+			})
+		})
+	}, func() {
+		ui.Row(c).FillWidth().Gap(8).Children(func() {
+			ui.Spacer(c)
+			if ui.Button(c, tr("关闭")).Outline().Clicked() {
+				m.migOpen = false
+			}
+			if ui.Button(c, tr("送入控制台")).Clicked() {
+				c.After(func() {
+					text := renderMigrationSQL(m.migScript)
+					m.migOpen = false
+					m.tab = tabQuery
+					m.newConsole()
+					m.activeConsole().Text = text
+					m.query.SetText(text)
+					m.requestRepaint()
+				})
+			}
+		})
+	})
 }
 
 func diffKindLabel(kind string) string {
