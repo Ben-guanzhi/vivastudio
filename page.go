@@ -1059,14 +1059,17 @@ func (m *model) historyPane(c ui.C) {
 func (m *model) aboutPane(c ui.C) {
 	ui.Column(c).Fill().Pad(8).Gap(8).Children(func() {
 		ui.Text(c, tr("关于")).FontSize(18).Bold()
+		// The build this binary came from: a crash report that cannot be
+		// tied to a commit cannot be fixed.
+		ui.Text(c, versionLine()).FontSize(11).Muted().Mono()
 		ui.Paragraph(c,
 			tr("VivaStudio 是一个超轻量 Go 数据库查询客户端：窗口由 Viva 框架绘制（GPU，无 WebView），"+
-				"数据库工作全部经过 dbcore 内核。SQLite 为内置引擎；PostgreSQL / MySQL / SQL Server / "+
+				"数据库工作全部经过 dbcore 内核。SQLite 与 Redis 为内置引擎；PostgreSQL / MySQL / SQL Server / "+
 				"Oracle / 达梦 通过进程插件接入（VIVASTUDIO_PLUGIN_<TYPE>=路径[;参数]），插件进程按引擎共享、引用计数回收。"), 7)
-		ui.Text(c, tr("内置: SQLite · 插件: PostgreSQL · MySQL · SQL Server · Oracle · DM8")).FontSize(12).Muted().Mono()
+		ui.Text(c, tr("内置: SQLite · Redis；插件: PostgreSQL · MySQL · MariaDB · SQL Server · Oracle · DM8")).FontSize(12).Muted().Mono()
 		ui.Text(c, tr("写防护: ")+guardLabel(m.settings.GuardLevel)).FontSize(12)
-		ui.Text(c, tr("编辑器: 多控制台 · 别名补全 · 格式化 · 当前语句执行 · GPU 语法高亮视图")).FontSize(11).Muted()
-		ui.Text(c, tr("提示: 点编辑器上方的“高亮”开关，打开带行号与关键字着色的只读 SQL 视图。")).FontSize(10).Muted()
+		ui.Text(c, tr("编辑器: 多控制台 · 别名补全 · 格式化 · 当前语句执行 · 原地语法着色 · 查找替换 · 模板 · 错误定位 · 撤销重做")).FontSize(11).Muted()
+		ui.Text(c, tr("提示: 「着色」开关控制编辑时的原地高亮；「高亮视图」另开一块带行号的只读视图。")).FontSize(10).Muted()
 	})
 }
 

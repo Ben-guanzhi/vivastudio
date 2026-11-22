@@ -4917,7 +4917,12 @@ func main() {
 	// during "保存并连接" with MySQL, and a GUI process has no console.
 	if dir, err := profileDir(); err == nil {
 		_ = os.MkdirAll(dir, 0o700)
-		if f, err := os.OpenFile(filepath.Join(dir, "crash.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		if f, err := os.OpenFile(filepath.Join(dir, "crash.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err != nil {
+			log.SetOutput(os.Stderr) // the file could not open: do not lose the trace
+		} else {
+			// Name the build first: a crash report that cannot be tied to a
+			// commit cannot be fixed.
+			_, _ = f.WriteString(crashLogHeader())
 			log.SetOutput(f)
 			defer f.Close()
 		}
