@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -403,6 +404,12 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			if ui.Button(c, tr("模板")).Ghost().XSmall().Tooltip(tr("SQL 模板 (Ctrl+Shift+T)")).Clicked() {
 				c.After(func() { m.openTemplates() })
 			}
+			if ui.Button(c, "⇥").Ghost().XSmall().Tooltip(tr("缩进 (Tab)")).Clicked() {
+				c.After(func() { m.applySQLCodeCommand(components.CodeEditorIndent) })
+			}
+			if ui.Button(c, "/*").Ghost().XSmall().Tooltip(tr("切换行注释 (Ctrl+/)")).Clicked() {
+				c.After(func() { m.applySQLCodeCommand(components.CodeEditorToggleComment) })
+			}
 			if ui.Button(c, "↶").Ghost().XSmall().Tooltip(tr("撤销 (Ctrl+Z)")).Disabled(!m.canUndo()).Clicked() {
 				c.After(func() { m.undoEditor() })
 			}
@@ -439,6 +446,24 @@ func (m *model) editorPane(c ui.C) ui.Box {
 		}
 		if ui.Shortcut(c, ui.Primary, "y") {
 			m.redoEditor()
+		}
+		// The code commands: indent, outdent, toggle the line comment, move
+		// the line. The kernel owns their behavior; the editor is in its code
+		// mode, so the same commands work everywhere.
+		if ui.Shortcut(c, 0, "tab") {
+			m.applySQLCodeCommand(components.CodeEditorIndent)
+		}
+		if ui.Shortcut(c, ui.Shift, "tab") {
+			m.applySQLCodeCommand(components.CodeEditorOutdent)
+		}
+		if ui.Shortcut(c, ui.Ctrl, "/") {
+			m.applySQLCodeCommand(components.CodeEditorToggleComment)
+		}
+		if ui.Shortcut(c, ui.Alt, "up") {
+			m.applySQLCodeCommand(components.CodeEditorMoveLinesUp)
+		}
+		if ui.Shortcut(c, ui.Alt, "down") {
+			m.applySQLCodeCommand(components.CodeEditorMoveLinesDown)
 		}
 		if ui.Shortcut(c, ui.Primary, "tab") {
 			m.nextConsole()

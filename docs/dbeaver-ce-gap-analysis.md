@@ -40,7 +40,7 @@
 | 2 | 驱动管理 | 驱动管理器、自动下载/更新、驱动属性 | **每引擎插件路径管理器**（设置持久化 + 环境变量 + 内置自动注册），手动路径 | 🟡 | [engines.go](../engines.go) `loadWith`、[prefs_ui.go](../prefs_ui.go) 引擎与插件段；缺自动下载 |
 | 3 | 连接管理 | 多连接、文件夹、颜色、复制、只读、代理、数据库浏览 | 多连接、文件夹、颜色、复制、测试、SSH、SSL 模式、重连 | 🟡 | [store.go](../store.go)、[layout.go](../layout.go)、[page.go](../page.go)；缺只读/代理/证书/库列表 |
 | 4 | 认证 | 密码、SSH（含 Agent）、SSL 客户端证书、Kerberos/LDAP/SSO | 密码、SSH（密码/私钥文件）、SSL 模式 | 🟡 | [ssh.go](../ssh.go)；缺 Agent、证书、企业认证 |
-| 5 | SQL 编辑器 | 着色、补全、格式化、折叠、括号匹配、多光标、参数、模板、错误标记、多结果 | 多控制台、补全（关键字/表/列/别名）、格式化、**只读**着色视图、行号仅高亮视图、**多结果集 tab**、**参数化 `:name`**、**查找/替换**、**SQL 模板**、**错误定位**、**撤销/重做** | 🟡 | [complete.go](../complete.go)、[sqleditor.go](../sqleditor.go)、[highlight.go](../highlight.go)、[params.go](../params.go)、[editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go)、[errloc.go](../errloc.go)、[editor_undo.go](../editor_undo.go)；原地着色仍受 Viva 声明层限制 |
+| 5 | SQL 编辑器 | 着色、补全、格式化、折叠、括号匹配、多光标、参数、模板、错误标记、多结果 | 多控制台、补全（关键字/表/列/别名）、格式化、**只读**着色视图、行号仅高亮视图、**多结果集 tab**、**参数化 `:name`**、**查找/替换**、**SQL 模板**、**错误定位**、**撤销/重做**、**代码模式**（自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动） | 🟡 | [complete.go](../complete.go)、[sqleditor.go](../sqleditor.go)、[highlight.go](../highlight.go)、[params.go](../params.go)、[editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go)、[errloc.go](../errloc.go)、[editor_undo.go](../editor_undo.go)、[sqlcode.go](../sqlcode.go)；原地着色与折叠仍受 Viva 声明层限制 |
 | 6 | 执行 | 脚本/当前语句/停止/事务/隔离级别 | 脚本/当前语句/停止/提交模式、**隔离级别**（连接级，按引擎方言）、**运行中查询面板**（语句/连接/已用时/停止） | 🟡 | [db.go](../db.go) `runScriptViews`、[isolation.go](../isolation.go)、[runpanel_ui.go](../runpanel_ui.go)；无「运行中查询」的历史列表 |
 | 7 | 执行计划 | 图形化（多引擎）+ 文本 | PG/MySQL JSON → 树；SQLite 行集；MSSQL XML/Oracle/DM 未图形化 | 🟡 | [plan.go](../plan.go)、[db.go](../db.go) `explainStructured` |
 | 8 | 结果网格 | 排序、过滤、编辑、多结果、多格式复制、BLOB、行色 | 排序、过滤、转置、列选择、单元格详情、多选、复制 CSV/MD、冻结列、自适应列宽、**多结果 tab**、**长文本/BLOB 只读查看器** | 🟡 | [page.go](../page.go)、[app.go](../app.go) `openCellViewer`；缺 BLOB 导出与行色，复制仅 CSV/MD 两种 |
@@ -115,6 +115,7 @@
 | SQL 模板/片段 | 内置（SELECT/INSERT/UPDATE/JOIN…）+ 用户自定义，按前缀展开 | 输入 `sel` 可展开 | 🟡 内置九条片段 + 占位符对话框 ✅；用户自定义片段 ⬜ |
 | 失败标记与错误定位 | 语句错误映射回编辑器行列 | 错误行高亮 | ✅ [errloc.go](../errloc.go)（错误条显示行号与出错片段，「定位」跳转并选中；无法确定位置时不显示位置） |
 | 编辑器字体/字号/主题 | 偏好设置接入 | 即时生效 | 🟡 偏好设置已存，编辑器侧未接 |
+| 代码模式（缩进/配对/注释/行移动） | 自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动 | 编辑器像代码编辑器 | ✅ [sqlcode.go](../sqlcode.go)（内核 `text.CodeOptions` + `CodeEditorCommand`，工具栏亦有按钮） |
 
 **技术要点**：Viva 0.6.5 自带 `components.CodeEditor`（`Highlight` 回调、`LineNumbers`、`MatchBrackets`、`CurrentLine`），路径可行；关键是把原生输入（键盘/IME/选区/滚动）接到 `text.Editor`，而不是继续用只读镜像。
 
@@ -262,6 +263,7 @@
 | `1662c65` | **对象注释编辑**：表/列注释可改（`COMMENT ON` / 扩展属性），可清除；MySQL 与 SQLite 明确说明限制 |
 | `e5ec3b7` | **运行中查询面板**：编辑器上方常驻运行状态（语句 / 连接 / 已用时 / 停止），取消中如实显示 |
 | `fe51f36` | **CHECK 约束编辑器**：结构页「约束」子标签，增删 CHECK 约束（实时语句预览），SQLite 明确说明需重建表 |
+| `（本轮）` | **SQL 编辑器代码模式**：自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动 |
 
 ### 10.2 剩余差距（按阻塞原因分类）
 

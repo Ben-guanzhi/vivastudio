@@ -140,3 +140,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **运行中查询面板**：编辑器上方常驻一条运行状态——**正在执行的语句、所在连接、已用时**，并带「停止」按钮。一条跑一分钟的查询不再只是转圈的菊花：它说明自己是谁、跑了多久、按哪个能停。点「停止」后面板改显「正在取消」——服务器可能还要一会儿才应答，假装它已经停了是撒谎（`runpanel_ui.go`）。
 
 - **CHECK 约束编辑器**：结构页新增「约束」子标签，列出表的 CHECK 约束并可新建/删除（两段确认）。对话框实时显示将要执行的语句（`ALTER TABLE … ADD CONSTRAINT … CHECK (…)`），删除按引擎方言（MySQL 用 `DROP CHECK`，其余 `DROP CONSTRAINT`）。**SQLite 明确说明限制**——它的 CHECK 子句写在表定义里、没有约束目录，增删需重建表（归表设计器），不发出会失败的语句（`checkfk.go` / `checkfk_ui.go`）。
+
+- **SQL 编辑器代码模式**：编辑器进入内核的代码模式——**回车保持上一行缩进、括号自动配对**；快捷键 **Tab 缩进 / Shift+Tab 反缩进 / Ctrl+/ 切换行注释 / Alt+↑/↓ 上下移动行**，工具栏也有「缩进」「注释」两个按钮。行为由内核的 `text.CodeOptions` 与 `CodeEditorCommand` 提供，与平台上的其它代码编辑器一致（`sqlcode.go`）。

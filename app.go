@@ -1078,6 +1078,9 @@ func newModel() *model {
 	// caret and the selection, which the find bar and the templates need.
 	m.queryEditor = text.NewEditor("")
 	m.query.Bind(m.queryEditor)
+	// The editor's code mode: a new line keeps the indent of the line above,
+	// brackets pair themselves, and Tab indents.
+	m.enableSQLCodeMode()
 	if saved := m.settings.EditorSession.Texts; len(saved) > 0 {
 		m.consoles = make([]sqlConsole, len(saved))
 		for i, text := range saved {
