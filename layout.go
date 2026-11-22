@@ -320,6 +320,8 @@ func (m *model) navigator(c ui.C) ui.Box {
 		switch {
 		case m.activeConn() == nil:
 			m.emptyState(c, tr("连接后可浏览表。"))
+		case m.activeConn().isKVOnly():
+			m.emptyState(c, tr("KV 引擎没有关系目录；键空间请在「键」页浏览。"))
 		case m.schemas == nil && m.schemaErr == "":
 			ui.Row(c).Gap(8).Items(ui.Center).PadX(10).PadY(8).Children(func() {
 				ui.Spinner(c)
@@ -462,6 +464,8 @@ func (m *model) resultsPane(c ui.C) ui.Box {
 				m.diffPane(c)
 			case tabSessions:
 				m.sessionsPane(c)
+			case tabKV:
+				m.kvPane(c)
 			case tabHistory:
 				m.historyPane(c)
 			case tabAbout:

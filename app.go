@@ -39,11 +39,12 @@ const (
 	tabScripts
 	tabDiff
 	tabSessions
+	tabKV
 	tabHistory
 	tabAbout
 )
 
-var tabNames = []string{"SQL", tr("数据"), tr("结构"), tr("ER 图"), tr("计划"), tr("搜索"), tr("脚本"), tr("对比"), tr("会话"), tr("历史"), tr("关于")}
+var tabNames = []string{"SQL", tr("数据"), tr("结构"), tr("ER 图"), tr("计划"), tr("搜索"), tr("脚本"), tr("对比"), tr("会话"), tr("键"), tr("历史"), tr("关于")}
 
 // detailTab is the structure pane's sub-tab: the object detail's sections are
 // separated instead of stacked, so a wide index list never buries the DDL.
@@ -153,6 +154,38 @@ type searchKey struct {
 	tables string // "schema\x00table\x00cols" entries joined with \x01 (comparable)
 	limit  int
 	gen    int
+}
+
+// kvScanKey names one keyspace page: the pattern, the SCAN cursor to resume
+// from and how many keys to fill the page with.
+type kvScanKey struct {
+	conn    *dbConn
+	pattern string
+	cursor  uint64
+	count   int
+	gen     int
+}
+
+type kvScanOutcome struct {
+	Cursor uint64
+	Keys   []dbcore.RedisKeyEntry
+}
+
+// kvValueKey names one key's bounded value read.
+type kvValueKey struct {
+	conn *dbConn
+	key  string
+	gen  int
+}
+
+// kvAdminKey names one key-admin operation: delete / rename / ttl, with arg
+// carrying the rename target or the TTL in seconds.
+type kvAdminKey struct {
+	conn *dbConn
+	op   string
+	key  string
+	arg  string
+	gen  int
 }
 
 // cmpKey names one row-level data comparison: two live connections and the
@@ -660,6 +693,32 @@ type model struct {
 	lockKey  lockKey
 	lockList *ui.EffectState[[]lockInfo, lockKey]
 
+	// KV (Redis) browser: pattern-driven SCAN pages, one selected key's value,
+	// and the key admin ops (delete/rename/TTL).
+	kvPattern      string
+	kvCursor       uint64 // the cursor the current page was read from
+	kvNextCursor   uint64 // the cursor the next page continues from; 0 = exhausted
+	kvPrevCursor   []uint64
+	kvKeys         []dbcore.RedisKeyEntry
+	kvSel          string
+	kvValue        dbcore.BoundedRedisValue
+	kvErr          string
+	kvLoading      bool
+	kvValueLoading bool
+	kvDeletePending string
+	kvRenameOpen   bool
+	kvRenameText   string
+	kvTTLOpen      bool
+	kvTTLText      string
+	kvGrid         ui.TableState
+
+	kvScanKey    kvScanKey
+	kvScan       *ui.EffectState[kvScanOutcome, kvScanKey]
+	kvValueKey   kvValueKey
+	kvValueState *ui.EffectState[dbcore.BoundedRedisValue, kvValueKey]
+	kvAdminKey   kvAdminKey
+	kvAdminState *ui.EffectState[string, kvAdminKey]
+
 	tab   tabKind
 	toast ui.Toaster
 
@@ -965,6 +1024,45 @@ func newModel() *model {
 		}
 		return importOutcome{Rows: inserted, Table: k.table}, nil
 	})
+	// The KV browser's three surfaces: keyspace pages, one key's bounded
+	// value, and the key admin operations (delete/rename/TTL).
+	m.kvScan = ui.NewEffectKeyed(func(ctx context.Context, k kvScanKey) (o kvScanOutcome, err error) {
+		defer guardEffect("kvscan", &err)
+		page, err := k.conn.kvScanPage(ctx, k.pattern, k.cursor, k.count)
+		if err != nil {
+			return o, err
+		}
+		return kvScanOutcome{Cursor: page.Cursor, Keys: page.Keys}, nil
+	})
+	m.kvValueState = ui.NewEffectKeyed(func(ctx context.Context, k kvValueKey) (v dbcore.BoundedRedisValue, err error) {
+		defer guardEffect("kvvalue", &err)
+		return k.conn.kvValue(ctx, k.key, dbcore.RedisValueLimit{MaxStringBytes: 256 << 10, MaxEntries: 1000})
+	})
+	m.kvAdminState = ui.NewEffectKeyed(func(ctx context.Context, k kvAdminKey) (s string, err error) {
+		defer guardEffect("kvadmin", &err)
+		ka, err := k.conn.kvAdmin(ctx)
+		if err != nil {
+			return "", err
+		}
+		switch k.op {
+		case "delete":
+			err = ka.DeleteKeys(ctx, k.key)
+		case "rename":
+			err = ka.RenameKey(ctx, k.key, k.arg)
+		case "ttl":
+			n, perr := strconv.Atoi(k.arg)
+			if perr != nil {
+				return "", errors.New(tr("TTL 必须是整数秒"))
+			}
+			err = ka.SetTTL(ctx, k.key, time.Duration(n)*time.Second) // <=0 = 持久化
+		default:
+			return "", fmt.Errorf("unknown kv op %q", k.op)
+		}
+		if err != nil {
+			return "", err
+		}
+		return k.op, nil
+	})
 	// The batch column edit: run the generated PK-keyed UPDATE statements in
 	// order; a failed one stops the batch and reports.
 	m.batch = ui.NewEffectKeyed(func(ctx context.Context, k batchKey) (o batchOutcome, err error) {
@@ -1244,15 +1342,24 @@ func (m *model) adopt() {
 			m.browseSort = nil
 			m.browseAfter = nil
 			m.detail, m.detailErr = nil, ""
-			m.tab = tabQuery
-			// Seed the navigator from the last catalog snapshot (P2-14): the
-			// tree paints immediately, then startLoad refreshes from the server.
-			if cached := cachedSchemas(c.Profile); len(cached) > 0 {
-				m.schemas = cached
-				m.catalogVersion++
-				m.tree.rebuild(m.schemas, m.catalogVersion)
+			// A KV connection (Redis) has no relational catalog: its tab is
+			// the keyspace browser, seeded for a fresh SCAN.
+			if c.isKVOnly() {
+				m.tab = tabKV
+				m.kvPattern, m.kvCursor, m.kvNextCursor = "*", 0, 0
+				m.kvPrevCursor, m.kvKeys, m.kvSel = nil, nil, ""
+				m.kvValue = dbcore.BoundedRedisValue{}
+			} else {
+				m.tab = tabQuery
+				// Seed the navigator from the last catalog snapshot (P2-14): the
+				// tree paints immediately, then startLoad refreshes from the server.
+				if cached := cachedSchemas(c.Profile); len(cached) > 0 {
+					m.schemas = cached
+					m.catalogVersion++
+					m.tree.rebuild(m.schemas, m.catalogVersion)
+				}
+				m.startLoad()
 			}
-			m.startLoad()
 			m.persistLastConnect(c.Profile.Name)
 			m.toast.Show(tr("已连接"), fmt.Sprintf("%s · %s", engineLabel(c.Profile.Kind), c.Profile.Name), ui.ToastSuccess)
 			// The context menu's 打开数据: re-open this connection's last
@@ -1494,6 +1601,51 @@ func (m *model) adopt() {
 			m.planOutcome = out
 		}
 		m.tab = tabPlan
+		m.requestRepaint()
+	}
+	// The KV scan lands: adopt the page and drop the selection (a stale key
+	// from another page would read against the wrong keyspace state).
+	if out, err, ok := m.kvScan.Take(); ok {
+		m.kvLoading = false
+		if err != nil {
+			m.kvErr = firstLine(err.Error())
+		} else {
+			m.kvErr = ""
+			m.kvNextCursor = out.Cursor
+			m.kvKeys = out.Keys
+			m.kvSel = ""
+			m.kvValue = dbcore.BoundedRedisValue{}
+		}
+		m.requestRepaint()
+	}
+	// The KV value lands.
+	if v, err, ok := m.kvValueState.Take(); ok {
+		m.kvValueLoading = false
+		if err != nil {
+			m.kvErr = firstLine(err.Error())
+		} else {
+			m.kvErr = ""
+			m.kvValue = v
+		}
+		m.requestRepaint()
+	}
+	// The KV admin op lands: report it and refresh the current page.
+	if op, err, ok := m.kvAdminState.Take(); ok {
+		if err != nil {
+			m.toast.Show(tr("键操作失败"), firstLine(err.Error()), ui.ToastError)
+		} else {
+			switch op {
+			case "delete":
+				m.toast.Show(tr("键已删除"), m.kvSel, ui.ToastSuccess)
+				m.kvSel = ""
+			case "rename":
+				m.toast.Show(tr("键已重命名"), m.kvSel+" → "+m.kvRenameText, ui.ToastSuccess)
+				m.kvSel = m.kvRenameText
+			case "ttl":
+				m.toast.Show(tr("TTL 已更新"), m.kvSel, ui.ToastSuccess)
+			}
+			m.startKVScan(m.kvCursor, false)
+		}
 		m.requestRepaint()
 	}
 	// The batch edit lands: report and refresh the browsed page.
@@ -2438,6 +2590,82 @@ func (m *model) submitBatchEdit() {
 	m.batchApplying = true
 	m.batchErr = ""
 	m.requestRepaint()
+}
+
+// startKVScan arms one keyspace page. Forward navigation pushes the current
+// cursor onto the back stack; a fresh pattern or a restart resets it.
+func (m *model) startKVScan(cursor uint64, push bool) {
+	conn := m.activeConn()
+	if conn == nil || m.kvLoading {
+		return
+	}
+	if m.kvPattern == "" {
+		m.kvPattern = "*"
+	}
+	if push {
+		m.kvPrevCursor = append(m.kvPrevCursor, m.kvCursor)
+	}
+	m.gen++
+	m.kvScanKey = kvScanKey{conn: conn, pattern: m.kvPattern, cursor: cursor, count: 100, gen: m.gen}
+	m.kvLoading = true
+	m.kvErr = ""
+	m.requestRepaint()
+}
+
+// kvPrevPage walks back one page (the stack's last cursor), if any.
+func (m *model) kvPrevPage() {
+	if len(m.kvPrevCursor) == 0 {
+		return
+	}
+	prev := m.kvPrevCursor[len(m.kvPrevCursor)-1]
+	m.kvPrevCursor = m.kvPrevCursor[:len(m.kvPrevCursor)-1]
+	m.startKVScan(prev, false)
+}
+
+// kvSelectKey reads the selected key's bounded value.
+func (m *model) kvSelectKey(key string) {
+	conn := m.activeConn()
+	if conn == nil {
+		return
+	}
+	m.kvSel = key
+	m.gen++
+	m.kvValueKey = kvValueKey{conn: conn, key: key, gen: m.gen}
+	m.kvValueLoading = true
+	m.requestRepaint()
+}
+
+// armKVAdmin validates and arms one key-admin operation.
+func (m *model) armKVAdmin(op, key, arg string) {
+	conn := m.activeConn()
+	if conn == nil || key == "" {
+		return
+	}
+	m.gen++
+	m.kvAdminKey = kvAdminKey{conn: conn, op: op, key: key, arg: arg, gen: m.gen}
+	m.requestRepaint()
+}
+
+// submitKVRename applies the rename dialog.
+func (m *model) submitKVRename() {
+	target := strings.TrimSpace(m.kvRenameText)
+	if target == "" || target == m.kvSel {
+		m.kvRenameOpen = false
+		return
+	}
+	m.kvRenameOpen = false
+	m.armKVAdmin("rename", m.kvSel, target)
+}
+
+// submitKVTTL applies the TTL dialog: a number of seconds, 0 or negative
+// persists the key (the driver's SetTTL answers <=0 with PERSIST).
+func (m *model) submitKVTTL() {
+	m.kvTTLOpen = false
+	text := strings.TrimSpace(m.kvTTLText)
+	if text == "" {
+		return
+	}
+	m.armKVAdmin("ttl", m.kvSel, text)
 }
 
 // startSessions arms the session-list read and switches to its tab.

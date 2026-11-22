@@ -17,7 +17,7 @@ import (
 )
 
 // tabValues backs the tab strip (Tabs binds a comparable value).
-var tabValues = []tabKind{tabQuery, tabData, tabStructure, tabER, tabPlan, tabSearch, tabScripts, tabDiff, tabHistory, tabAbout}
+var tabValues = []tabKind{tabQuery, tabData, tabStructure, tabER, tabPlan, tabSearch, tabScripts, tabDiff, tabSessions, tabKV, tabHistory, tabAbout}
 
 func tabLabel(t tabKind) string { return tr(tabNames[t]) }
 
@@ -80,6 +80,15 @@ func (m *model) page(c ui.C) {
 	if m.cmpKey.gen > 0 && m.cmpKey.left != nil && m.cmpKey.right != nil {
 		ui.Effect(c, m.cmp, m.cmpKey)
 	}
+	if m.kvScanKey.gen > 0 && m.kvScanKey.conn != nil {
+		ui.Effect(c, m.kvScan, m.kvScanKey)
+	}
+	if m.kvValueKey.gen > 0 && m.kvValueKey.conn != nil {
+		ui.Effect(c, m.kvValueState, m.kvValueKey)
+	}
+	if m.kvAdminKey.gen > 0 && m.kvAdminKey.conn != nil {
+		ui.Effect(c, m.kvAdminState, m.kvAdminKey)
+	}
 	if m.searchKey.gen > 0 && m.searchKey.conn != nil {
 		ui.Effect(c, m.search, m.searchKey)
 	}
@@ -115,6 +124,8 @@ func (m *model) page(c ui.C) {
 	m.prefsDialog(c)
 	m.batchEditDialog(c)
 	m.cellViewerDialog(c)
+	m.kvRenameDialog(c)
+	m.kvTTLDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
@@ -1130,10 +1141,13 @@ func (m *model) connectionModal(c ui.C) {
 				})
 			} else {
 				declared, hasPlugin := pluginFor(m.editing.Kind)
-				if !hasPlugin {
+				switch {
+				case isBuiltInKind(m.editing.Kind):
+					ui.Text(c, tr("内置引擎，无需插件。")).FontSize(11).Muted()
+				case !hasPlugin:
 					ui.Text(c, fmt.Sprintf(tr("此引擎需要插件：设置 %s 后重启"), engineEnvKey(m.editing.Kind))).
 						FontSize(12).Color(theme.Danger)
-				} else {
+				default:
 					ui.Text(c, tr("插件: ")+declared.Path).FontSize(11).Muted().Mono()
 				}
 				ui.Row(c).FillWidth().Gap(10).Children(func() {

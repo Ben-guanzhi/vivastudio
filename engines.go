@@ -26,8 +26,17 @@ import (
 	"github.com/Ben-guanzhi/dbcore/plugindriver"
 )
 
-// builtInKind is the one engine linked into the binary.
-const builtInKind = "sqlite"
+// builtInKind is the one SQL engine linked into the binary. Redis is the
+// second built-in engine: a KV engine with its own browser pane, linked
+// in-process the same way (no plugin involved).
+const (
+	builtInKind    = "sqlite"
+	builtInKVKind  = "redis"
+)
+
+func isBuiltInKind(kind string) bool {
+	return kind == builtInKind || kind == builtInKVKind
+}
 
 // bundledPluginName is the generic SQL plugin shipped beside the host. The
 // host auto-registers it for every external engine, passing the engine as argv
@@ -69,6 +78,8 @@ func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 		return dbcore.KindDM, true
 	case "sqlite":
 		return dbcore.KindSQLite, true
+	case "redis":
+		return dbcore.KindRedis, true
 	}
 	return "", false
 }
@@ -297,12 +308,12 @@ var (
 	pluginStderr   []string
 )
 
-// engineChoices is what the dialog's engine selector offers: the built-in one
+// engineChoices is what the dialog's engine selector offers: the built-in ones
 // first, then every engine a plugin could provide. Engines whose plugin is
 // declared show "(插件)" so the user can tell which engines will actually
 // connect.
 func engineChoices() []string {
-	out := []string{builtInKind}
+	out := []string{builtInKind, builtInKVKind}
 	for _, e := range externalEngines {
 		out = append(out, e.Env)
 	}
@@ -313,6 +324,8 @@ func engineLabel(kind string) string {
 	switch kind {
 	case builtInKind:
 		return "SQLite"
+	case builtInKVKind:
+		return "Redis"
 	case "postgresql":
 		return "PostgreSQL"
 	case "mysql":

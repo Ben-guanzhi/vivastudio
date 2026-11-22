@@ -104,3 +104,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **MariaDB 引擎**：引擎列表/插件 argv/内核映射新增 `mariadb`（走内核 MySQL 线协议驱动，驱动本身显式支持 MariaDB），默认端口 3306（`portDefault` 先经宿主别名映射解析）。
 - **引擎与插件管理**（偏好设置新增"引擎与插件"区）：列出全部引擎的插件注册状态，支持按引擎设置自定义插件路径并持久化（`settings.pluginPaths`）；优先级为 环境变量 > 设置 > 内置插件自动注册，保存后注册表即时重建。
+
+- **Redis 键浏览器**：Redis 作为第二个内置引擎接入（宿主进程内直连 dbcore/redis，无需插件）。连接对话框支持 主机/端口/密码/DB 索引；新"键"页（`kv_ui.go`）：模式匹配 SCAN 分页（游标回退栈）、键列表（类型/TTL）、按类型渲染的值面板（string/list/set/zset/hash/stream，限界读取 256KiB/1000 条）、键管理（两段确认删除、重命名、TTL 设置，0=持久化）；导航树对 KV 连接提示使用键页。

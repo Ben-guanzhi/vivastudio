@@ -136,11 +136,12 @@ type dbConn struct {
 }
 
 // openConnection dials in the caller's goroutine (an Effect), never on the
-// window thread. SQLite opens in-process; other engines start or reuse the
-// engine's plugin process and open a connection on it. When the profile asks
-// for SSH, the tunnel comes up first and the engine dials its local end.
+// window thread. SQLite and Redis open in-process (their drivers are linked
+// into the binary); every other engine starts or joins the engine's plugin
+// process and opens a connection on it. When the profile asks for SSH, the
+// tunnel comes up first and the engine dials its local end.
 func openConnection(ctx context.Context, p connProfile, password, sshPassword string) (*dbConn, error) {
-	if p.Kind == builtInKind {
+	if p.Kind == builtInKind || p.Kind == builtInKVKind {
 		return openBuiltin(ctx, p, password)
 	}
 	spec, ok := pluginFor(p.Kind)
@@ -868,6 +869,79 @@ func (c *dbConn) transferRows(ctx context.Context, table string, headers []strin
 	}
 	committed = true
 	return inserted, created, nil
+}
+
+// ---- KV (Redis) surface ----
+//
+// Redis is a KV engine: no SQL, no relational catalog. The browser pane walks
+// the keyspace with SCAN, reads one key's value bounded, and administers keys
+// through the kernel's optional KV capability interfaces.
+
+// isKVOnly reports whether this connection has no SQL surface at all — the
+// SQL-shaped panes defer to the KV browser.
+func (c *dbConn) isKVOnly() bool {
+	_, ok := c.Driver.AsSQL()
+	return !ok
+}
+
+// boundedValueReader is a driver that can read one key's value under a limit.
+type boundedValueReader interface {
+	GetValueBounded(ctx context.Context, key string, limit dbcore.RedisValueLimit) (dbcore.BoundedRedisValue, error)
+}
+
+// kvScanPage walks the keyspace one page, preferring the driver's fused
+// enriched scan (type + TTL in one call) and falling back to SCAN + TYPE.
+func (c *dbConn) kvScanPage(ctx context.Context, pattern string, cursor uint64, count int) (*dbcore.EnrichedScanPage, error) {
+	kv, ok := c.Driver.AsKV()
+	if !ok {
+		return nil, fmt.Errorf("%s 当前连接没有 KV 能力", c.Profile.Kind)
+	}
+	if ks, ok := kv.(dbcore.KeyScanner); ok {
+		return ks.ScanKeysEnriched(ctx, cursor, pattern, count)
+	}
+	page, err := kv.ScanKeys(ctx, cursor, pattern, count)
+	if err != nil {
+		return nil, err
+	}
+	out := &dbcore.EnrichedScanPage{Cursor: page.Cursor}
+	for _, key := range page.Keys {
+		kind, terr := kv.KeyType(ctx, key)
+		if terr != nil {
+			kind = dbcore.RedisNone
+		}
+		out.Keys = append(out.Keys, dbcore.RedisKeyEntry{Key: key, Kind: kind})
+	}
+	return out, nil
+}
+
+// kvValue reads one key's value bounded (string bytes / collection entries).
+func (c *dbConn) kvValue(ctx context.Context, key string, limit dbcore.RedisValueLimit) (dbcore.BoundedRedisValue, error) {
+	kv, ok := c.Driver.AsKV()
+	if !ok {
+		return dbcore.BoundedRedisValue{}, fmt.Errorf("%s 当前连接没有 KV 能力", c.Profile.Kind)
+	}
+	if br, ok := kv.(boundedValueReader); ok {
+		return br.GetValueBounded(ctx, key, limit)
+	}
+	v, err := kv.GetValue(ctx, key)
+	if err != nil {
+		return dbcore.BoundedRedisValue{}, err
+	}
+	return dbcore.BoundedRedisValue{Value: v}, nil
+}
+
+// kvAdmin is the key-administration capability (delete/rename/TTL); a driver
+// without it answers a clear error instead of a silent no-op.
+func (c *dbConn) kvAdmin(ctx context.Context) (dbcore.KeyAdmin, error) {
+	kv, ok := c.Driver.AsKV()
+	if !ok {
+		return nil, fmt.Errorf("%s 当前连接没有 KV 能力", c.Profile.Kind)
+	}
+	ka, ok := kv.(dbcore.KeyAdmin)
+	if !ok {
+		return nil, errors.New(tr("此驱动不支持键管理"))
+	}
+	return ka, nil
 }
 
 // ---- extra metadata: triggers, routines, sequences, definitions ----
