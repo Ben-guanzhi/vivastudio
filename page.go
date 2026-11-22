@@ -92,6 +92,9 @@ func (m *model) page(c ui.C) {
 	if m.kvElemKey.gen > 0 && m.kvElemKey.conn != nil {
 		ui.Effect(c, m.kvElem, m.kvElemKey)
 	}
+	if m.kvCmdKey.gen > 0 && m.kvCmdKey.conn != nil {
+		ui.Effect(c, m.kvCmd, m.kvCmdKey)
+	}
 	if m.searchKey.gen > 0 && m.searchKey.conn != nil {
 		ui.Effect(c, m.search, m.searchKey)
 	}

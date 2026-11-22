@@ -108,3 +108,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **Redis 键浏览器**：Redis 作为第二个内置引擎接入（宿主进程内直连 dbcore/redis，无需插件）。连接对话框支持 主机/端口/密码/DB 索引；新"键"页（`kv_ui.go`）：模式匹配 SCAN 分页（游标回退栈）、键列表（类型/TTL）、按类型渲染的值面板（string/list/set/zset/hash/stream，限界读取 256KiB/1000 条）、键管理（两段确认删除、重命名、TTL 设置，0=持久化）；导航树对 KV 连接提示使用键页。
 
 - **Redis 元素级编辑**：在键页直接改写集合内部元素，走 dbcore 的元素级能力接口。string 整值可编辑（Identity=key，保留 TTL）；hash 字段改值/删除/新增；list 按索引覆盖；set 成员增删（AppendRow/DeleteElement）；zset 成员改分数/增删（SetElement=ZADD）；stream 追加条目（name=value 逗号分隔解析，AppendRow）。删除统一两段确认，操作后值面板自动重读显示变更。不支持的驱动明确报错。
+
+- **Redis 命令控制台**：键页底部的原始命令终端。命令行按引号感知切分（`SET name "ann lee"` → 3 个参数），经内核 `ExecCommand` 下发，逐条保留命令与服务器回复（成功绿色 / 失败红色），可清空历史。非 KV 连接明确拒绝。

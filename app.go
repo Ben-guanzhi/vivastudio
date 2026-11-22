@@ -203,6 +203,26 @@ type kvElemKey struct {
 	gen      int
 }
 
+// kvCmdEntry is one line of the command console's history: the command as
+// typed and the raw reply (or error) it produced.
+type kvCmdEntry struct {
+	Cmd    string
+	Reply  string
+	IsErr  bool
+}
+
+// kvCmdKey names one raw Redis command execution.
+type kvCmdKey struct {
+	conn *dbConn
+	cmd  string // the whole command line, tokenized on the worker
+	gen  int
+}
+
+// kvCmdOutcome is what one command produced.
+type kvCmdOutcome struct {
+	Reply string
+}
+
 // cmpKey names one row-level data comparison: two live connections and the
 // table to read on both, keyed by that table's primary key.
 type cmpKey struct {
@@ -736,6 +756,14 @@ type model struct {
 
 	kvElemKey   kvElemKey
 	kvElem      *ui.EffectState[string, kvElemKey]
+
+	// 命令控制台：执行任意 Redis 命令并保留历史。
+	kvCmdInput   string
+	kvCmdRunning bool
+	kvCmdErr     string
+	kvCmdHistory []kvCmdEntry
+	kvCmdKey     kvCmdKey
+	kvCmd        *ui.EffectState[kvCmdOutcome, kvCmdKey]
 	kvRenameOpen   bool
 	kvRenameText   string
 	kvTTLOpen      bool
@@ -1131,6 +1159,25 @@ func newModel() *model {
 			return "", err
 		}
 		return k.op, nil
+	})
+	// The Redis command console: run one raw command and return its reply.
+	// The command line is tokenized here (quote-aware), not by the driver.
+	m.kvCmd = ui.NewEffectKeyed(func(ctx context.Context, k kvCmdKey) (o kvCmdOutcome, err error) {
+		defer guardEffect("kvcmd", &err)
+		kv, ok := k.conn.Driver.AsKV()
+		if !ok {
+			return o, fmt.Errorf("%s 当前连接没有 KV 能力", k.conn.Profile.Kind)
+		}
+		args := tokenizeCommand(k.cmd)
+		if len(args) == 0 {
+			return o, errors.New(tr("命令为空"))
+		}
+		reply, err := kv.ExecCommand(ctx, args)
+		if err != nil {
+			return o, err
+		}
+		o.Reply = reply.Raw
+		return o, nil
 	})
 	// The batch column edit: run the generated PK-keyed UPDATE statements in
 	// order; a failed one stops the batch and reports.
@@ -1701,6 +1748,20 @@ func (m *model) adopt() {
 		}
 		if err == nil {
 			m.kvSelectKey(m.kvSel) // the value pane re-reads and shows the change
+		}
+		m.requestRepaint()
+	}
+	// The command console lands: append the command + reply (or error) to the
+	// history and stop the running marker.
+	if out, err, ok := m.kvCmd.Take(); ok {
+		m.kvCmdRunning = false
+		cmd := m.kvCmdKey.cmd
+		if err != nil {
+			m.kvCmdErr = firstLine(err.Error())
+			m.kvCmdHistory = append(m.kvCmdHistory, kvCmdEntry{Cmd: cmd, Reply: m.kvCmdErr, IsErr: true})
+		} else {
+			m.kvCmdErr = ""
+			m.kvCmdHistory = append(m.kvCmdHistory, kvCmdEntry{Cmd: cmd, Reply: out.Reply})
 		}
 		m.requestRepaint()
 	}
@@ -2850,6 +2911,65 @@ func (m *model) submitKVElementAdd() {
 func (m *model) armKVElementDelete(identity, id string) {
 	m.kvElemDeletePending = ""
 	m.armKVElement(kvElemKey{op: "delete", key: m.kvSel, identity: identity, id: id})
+}
+
+// tokenizeCommand splits a Redis command line into args. It is quote-aware:
+// a double-quoted or single-quoted run is one arg (quotes stripped); any
+// whitespace otherwise separates args. Unterminated quotes take the rest.
+func tokenizeCommand(line string) []string {
+	var args []string
+	var cur strings.Builder
+	inDQ, inSQ := false, false
+	flush := func() {
+		if cur.Len() > 0 {
+			args = append(args, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		switch {
+		case inDQ:
+			if ch == '"' {
+				inDQ = false
+			} else {
+				cur.WriteByte(ch)
+			}
+		case inSQ:
+			if ch == '\'' {
+				inSQ = false
+			} else {
+				cur.WriteByte(ch)
+			}
+		case ch == '"':
+			inDQ = true
+		case ch == '\'':
+			inSQ = true
+		case ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r':
+			flush()
+		default:
+			cur.WriteByte(ch)
+		}
+	}
+	flush()
+	return args
+}
+
+// submitKVCommand runs the console input as one raw Redis command.
+func (m *model) submitKVCommand() {
+	conn := m.activeConn()
+	if conn == nil || m.kvCmdRunning {
+		return
+	}
+	line := strings.TrimSpace(m.kvCmdInput)
+	if line == "" {
+		return
+	}
+	m.gen++
+	m.kvCmdKey = kvCmdKey{conn: conn, cmd: line, gen: m.gen}
+	m.kvCmdRunning = true
+	m.kvCmdErr = ""
+	m.requestRepaint()
 }
 
 // startSessions arms the session-list read and switches to its tab.

@@ -58,7 +58,50 @@ func (m *model) kvPane(c ui.C) {
 		}
 		m.kvKeyList(c)
 		m.kvValuePane(c, theme)
+		m.kvConsole(c, theme)
 	})
+}
+
+// kvConsole is the raw Redis command console: a command line with a history of
+// what ran and what the server answered.
+func (m *model) kvConsole(c ui.C, theme *ui.Theme) {
+	ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+		ui.Text(c, tr("命令控制台")).FontSize(12).Bold()
+		if m.kvCmdRunning {
+			ui.Spinner(c)
+		}
+		ui.Spacer(c)
+		if ui.Button(c, tr("清空历史")).Ghost().Small().Disabled(len(m.kvCmdHistory) == 0).Clicked() {
+			m.kvCmdHistory = nil
+			m.kvCmdErr = ""
+		}
+	})
+	ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+		ui.TextField(c, &m.kvCmdInput, tr("命令"), "GET key").Grow(1)
+		if m.kvCmdRunning {
+			ui.Spinner(c)
+		} else if ui.Button(c, tr("执行")).Small().Clicked() {
+			c.After(func() { m.submitKVCommand() })
+		}
+		// Enter runs the command.
+		if ui.Shortcut(c, 0, "enter") {
+			c.After(func() { m.submitKVCommand() })
+		}
+	})
+	if len(m.kvCmdHistory) > 0 || m.kvCmdErr != "" {
+		ui.Scroll(c).Height(140).FillWidth().Gap(2).Children(func() {
+			for i, e := range m.kvCmdHistory {
+				color := theme.Success
+				if e.IsErr {
+					color = theme.Danger
+				}
+				ui.Column(c.KeyInt(i)).FillWidth().Gap(1).PadY(2).Children(func() {
+					ui.Text(c, "> "+e.Cmd).FontSize(11).Mono().Muted()
+					ui.Text(c, e.Reply).FontSize(11).Mono().Color(color)
+				})
+			}
+		})
+	}
 }
 
 // kvKeyList renders the current SCAN page and its pager.

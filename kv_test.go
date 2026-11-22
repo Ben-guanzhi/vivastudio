@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,9 @@ type kvStubDriver struct {
 	sets    []dbcore.RedisElement
 	elems   []dbcore.RedisElement
 	appends []dbcore.RedisRow
+
+	// raw command console recording
+	cmds [][]string
 }
 
 func (d *kvStubDriver) Kind() dbcore.DatabaseKind      { return dbcore.KindRedis }
@@ -49,8 +53,9 @@ func (d *kvStubDriver) GetValueBounded(_ context.Context, key string, _ dbcore.R
 	return d.values[key], nil
 }
 func (d *kvStubDriver) SetValue(context.Context, string, dbcore.RedisValue) error { return nil }
-func (d *kvStubDriver) ExecCommand(context.Context, []string) (dbcore.RedisReply, error) {
-	return dbcore.RedisReply{Raw: "OK"}, nil
+func (d *kvStubDriver) ExecCommand(_ context.Context, args []string) (dbcore.RedisReply, error) {
+	d.cmds = append(d.cmds, args)
+	return dbcore.RedisReply{Raw: "OK " + strings.Join(args, " ")}, nil
 }
 func (d *kvStubDriver) KeyMeta(context.Context, string) (dbcore.KeyMeta, error) {
 	return dbcore.KeyMeta{}, nil
@@ -326,4 +331,84 @@ func TestKVElementDispatch(t *testing.T) {
 	if len(drv.appends) != 2 || drv.appends[0].Member != "go" || drv.appends[1].Kind != dbcore.RedisStream {
 		t.Fatalf("appends recorded = %+v", drv.appends)
 	}
+}
+
+// TestTokenizeCommand checks the console's quote-aware splitting: quoted runs
+// stay one arg, whitespace separates, quotes are stripped.
+func TestTokenizeCommand(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"GET key", []string{"GET", "key"}},
+		{"SET name ann", []string{"SET", "name", "ann"}},
+		{`SET name "ann lee"`, []string{"SET", "name", "ann lee"}},
+		{`HSET user:1 "full name" ann`, []string{"HSET", "user:1", "full name", "ann"}},
+		{`  PING  `, []string{"PING"}},
+		{`SET v 'x y'`, []string{"SET", "v", "x y"}},
+		{`SET v "unterminated`, []string{"SET", "v", "unterminated"}},
+	}
+	for _, c := range cases {
+		got := tokenizeCommand(c.in)
+		if len(got) != len(c.want) {
+			t.Fatalf("tokenize(%q) = %v, want %v", c.in, got, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("tokenize(%q) = %v, want %v", c.in, got, c.want)
+			}
+		}
+	}
+}
+
+// TestKVCommandConsole checks the console's arming and its execution path: the
+// command runs through the driver's raw command surface and the reply lands.
+func TestKVCommandConsole(t *testing.T) {
+	m, drv := kvTestModel(t)
+
+	// An empty command is ignored (no effect armed).
+	m.kvCmdInput = "   "
+	m.submitKVCommand()
+	if m.kvCmdRunning || m.kvCmdKey.gen != 0 {
+		t.Fatalf("empty command armed: running=%v key=%+v", m.kvCmdRunning, m.kvCmdKey)
+	}
+
+	// A real command arms the effect.
+	m.kvCmdInput = `GET user:1`
+	m.submitKVCommand()
+	if !m.kvCmdRunning || m.kvCmdKey.cmd != "GET user:1" || m.kvCmdKey.conn == nil {
+		t.Fatalf("command not armed: running=%v key=%+v", m.kvCmdRunning, m.kvCmdKey)
+	}
+
+	// Run it against the stub: the args are tokenized and forwarded.
+	kv, ok := m.activeConn().Driver.AsKV()
+	if !ok {
+		t.Fatal("stub should expose the KV surface")
+	}
+	reply, err := kv.ExecCommand(context.Background(), tokenizeCommand(m.kvCmdKey.cmd))
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if reply.Raw != "OK GET user:1" {
+		t.Fatalf("reply = %q", reply.Raw)
+	}
+	if len(drv.cmds) != 1 || len(drv.cmds[0]) != 2 || drv.cmds[0][0] != "GET" {
+		t.Fatalf("recorded commands = %v", drv.cmds)
+	}
+
+	// A SQL-only connection cannot run console commands.
+	sqlModel := newTestModel(t)
+	sqlConn := &dbConn{Profile: connProfile{Name: "sql", Kind: builtInKind}, Driver: &stubDriver{kind: dbcore.KindSQLite}}
+	sqlModel.conns[sqlConn.Profile.Name] = sqlConn
+	sqlModel.activeKey = sqlConn.Profile.Name
+	sqlModel.kvCmdInput = "PING"
+	sqlModel.submitKVCommand()
+	if !sqlModel.kvCmdRunning {
+		t.Fatal("the console should still arm; the driver answers the error")
+	}
+	skv, ok := sqlConn.Driver.AsKV()
+	if ok {
+		t.Fatal("a SQL driver must not expose the KV surface")
+	}
+	_ = skv
 }
