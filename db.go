@@ -17,6 +17,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"strconv"
@@ -128,6 +129,10 @@ type dbConn struct {
 	pluginID   string
 	// tunnel is the SSH local forward this connection rides (nil = direct).
 	tunnel *sshTunnel
+	// isolation is the connection's transaction isolation level, in the
+	// kernel's spelling ("" = the engine's default). It decides how strict
+	// the manual transaction's BEGIN is.
+	isolation string
 
 	mu   sync.Mutex
 	ctx  context.Context
@@ -155,14 +160,31 @@ type dbConn struct {
 // process and opens a connection on it. When the profile asks for SSH, the
 // tunnel comes up first and the engine dials its local end.
 func openConnection(ctx context.Context, p connProfile, password, sshPassword string) (*dbConn, error) {
+	var c *dbConn
+	var err error
 	if p.Kind == builtInKind || p.Kind == builtInKVKind {
-		return openBuiltin(ctx, p, password)
+		c, err = openBuiltin(ctx, p, password)
+	} else {
+		spec, ok := pluginFor(p.Kind)
+		if !ok {
+			return nil, fmt.Errorf("%s 没有插件：设置 %s=/path/to/plugin[;arg] 后重启", engineLabel(p.Kind), engineEnvKey(p.Kind))
+		}
+		c, err = openPlugin(ctx, p, password, sshPassword, spec)
 	}
-	spec, ok := pluginFor(p.Kind)
-	if !ok {
-		return nil, fmt.Errorf("%s 没有插件：设置 %s=/path/to/plugin[;arg] 后重启", engineLabel(p.Kind), engineEnvKey(p.Kind))
+	if err != nil {
+		return nil, err
 	}
-	return openPlugin(ctx, p, password, sshPassword, spec)
+	// The isolation level is the connection's own: the statement sets the
+	// session, and the manual transaction's BEGIN carries it too. A failure
+	// here is not fatal — the engine may not support the statement, and the
+	// level still rides the transaction.
+	c.isolation = p.Isolation
+	if stmt := isolationSetSQL(p.Isolation, p.Kind); stmt != "" {
+		if _, serr := c.execOne(ctx, stmt); serr != nil {
+			log.Printf("[connect] isolation level not applied: %v", serr)
+		}
+	}
+	return c, nil
 }
 
 // openBuiltin dials the in-process SQLite driver.
@@ -571,7 +593,9 @@ func (c *dbConn) BeginManualTx(ctx context.Context) error {
 	if !ok {
 		return errors.New("此引擎不支持手动事务")
 	}
-	tx, err := txd.Begin(ctx, dbcore.TxMode{})
+	// The isolation level rides the BEGIN: the kernel maps it to the
+	// engine's dialect (TxOptionsFromMode).
+	tx, err := txd.Begin(ctx, dbcore.TxMode{IsolationLevel: c.isolation})
 	if err != nil {
 		return err
 	}

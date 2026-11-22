@@ -41,6 +41,9 @@ type connProfile struct {
 	Database string `json:"database,omitempty"`
 	File     string `json:"file,omitempty"` // SQLite path; "" = in-memory
 	SSLMode  string `json:"sslmode,omitempty"`
+	// Isolation is the connection's transaction isolation level, in the
+	// kernel's spelling ("" = the engine's default).
+	Isolation string `json:"isolation,omitempty"`
 	Params   string `json:"params,omitempty"` // sorted "k=v" pairs, comma-separated
 	// Color tags the connection: DBeaver's connection color, a narrow band
 	// beside the navigator row and the editor so "which console am I typing

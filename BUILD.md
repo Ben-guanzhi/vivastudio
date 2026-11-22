@@ -130,3 +130,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **ER 图导出 SVG**：ER 页工具栏「导出 SVG」→ 选择目标文件后写出。导出的是**矢量**文件而非位图：GPU 画布没有像素回读接口（`gfx.Canvas` 无导出 API），而 ER 图本身是结构化数据（实体框 + 外键边），直接渲染成 SVG 即可——任意缩放不糊、文本可选中、浏览器与矢量编辑器都能打开。图形与屏幕上的一致（同一套布局），含标题、实体框、列清单、主键标记与关系连线（`er_export.go`）。
 
 - **索引/外键编辑器**：结构页「索引」「外键」子标签可新建与删除。填写名称、列、唯一性（索引）或本地列→目标表/目标列、ON DELETE/ON UPDATE（外键），对话框实时显示**将要执行的语句**，确认后发往服务器并在成功后刷新结构。DDL 按引擎方言生成（MySQL/SQLite 的 `DROP INDEX` 与 `DROP FOREIGN KEY`、标准 SQL 的 `DROP INDEX schema.name` 与 `DROP CONSTRAINT`）；列数不匹配、缺名称/目标表等一律拒绝，绝不发出半截语句；删除主键索引与删除外键均需两段确认（`indexfk.go` / `indexfk_ui.go`）。
+
+- **事务隔离级别**：连接对话框新增「隔离级别」（默认 / READ UNCOMMITTED / READ COMMITTED / REPEATABLE READ / SERIALIZABLE），随连接持久化。连接建立时按引擎方言下发会话语句（MySQL `SET SESSION TRANSACTION ISOLATION LEVEL`、PostgreSQL `SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL`、SQL Server / Oracle `SET TRANSACTION ISOLATION LEVEL`），手动事务的 BEGIN 也带上该级别（内核 `TxMode`）。SQLite 无此语句（隔离由加锁模式决定），界面明确说明而非静默忽略；语句失败只记日志、不阻断连接（`isolation.go`）。
