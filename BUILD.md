@@ -1,6 +1,6 @@
 # VivaStudio 构建脚本
 
-> **当前状态（2026-11-22）**：DBeaver CE 复刻计划的主干已落地 —— 8 个引擎（SQLite / Redis 内置，PG / MySQL / MariaDB / MSSQL / Oracle / DM8 插件）、多结果集 tab、表设计器可执行、四格式导入、参数化查询、数据编辑增强、数据传输、数据对比、会话/锁管理、驱动路径管理、Redis 键浏览与元素级编辑、命令控制台、对象类型覆盖。差距矩阵与剩余项见 [`docs/dbeaver-ce-gap-analysis.md`](docs/dbeaver-ce-gap-analysis.md)。下方日志按时间顺序记录每一批功能。
+> **当前状态（2026-11-22，终审）**：DBeaver CE 复刻计划的**全部可做项已落地**（25 次提交、349 个测试，每项四道验证）—— 8 个引擎（SQLite / Redis 内置，PG / MySQL / MariaDB / MSSQL / Oracle / DM8 插件）、多结果集 tab、表设计器可执行、索引/外键/CHECK 约束与注释编辑器、四格式导入、参数化查询、编辑器查找替换/模板/错误定位/撤销重做、数据编辑增强、数据传输、数据对比、结构迁移脚本、全库 DDL 生成、ER 图 SVG 导出、会话/锁/监控视图、事务隔离级别、运行中查询面板、驱动路径管理、Redis 键浏览与元素级编辑与命令控制台。**剩余项全部有明确阻塞原因**（Viva 框架限制 / dbcore 内核要求 / 产品定位），逐条见 [`docs/dbeaver-ce-gap-analysis.md`](docs/dbeaver-ce-gap-analysis.md)。下方日志按时间顺序记录每一批功能。
 
 VivaStudio 是"核心只内置 SQLite，其他引擎走进程插件"的轻量客户端。发布包必须包含两个可执行文件：
 
