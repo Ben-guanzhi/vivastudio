@@ -153,7 +153,7 @@ func TestCreateForeignKeyDDLRefusesMismatchedColumns(t *testing.T) {
 }
 
 func TestDropForeignKeyDDLSpellsPerEngine(t *testing.T) {
-	// MySQL and SQLite drop the constraint by name.
+	// MySQL drops the constraint by name.
 	got := dropForeignKeyDDL("app", "users", "fk_users_org", "mysql")
 	if !strings.Contains(got, "DROP FOREIGN KEY") {
 		t.Fatalf("mysql: %q", got)
@@ -162,6 +162,10 @@ func TestDropForeignKeyDDLSpellsPerEngine(t *testing.T) {
 	got = dropForeignKeyDDL("app", "users", "fk_users_org", "postgresql")
 	if !strings.Contains(got, "DROP CONSTRAINT") {
 		t.Fatalf("postgres: %q", got)
+	}
+	// SQLite has no such statement: its keys live in the table definition.
+	if got := dropForeignKeyDDL("app", "users", "fk_users_org", "sqlite"); got != "" {
+		t.Fatalf("sqlite: %q, want no statement", got)
 	}
 	if got := dropForeignKeyDDL("app", "users", "", "postgresql"); got != "" {
 		t.Fatalf("empty: %q", got)
@@ -205,5 +209,62 @@ func TestIndexKindLabel(t *testing.T) {
 	}
 	if indexKindLabel(dbcore.IndexInfo{}) != "INDEX" {
 		t.Fatal("a plain index is not labelled")
+	}
+}
+
+// TestDropIndexDDLGroupsDMWithOracle records the one place the kernel itself
+// resolves an ambiguity: DM8's index catalog is Oracle-shaped (sqltext's
+// "case Oracle, DM", checked against a live DM8), so its DROP INDEX names the
+// schema the way Oracle's does — matching comment.go, which already lists DM
+// with Oracle for COMMENT ON.
+func TestDropIndexDDLGroupsDMWithOracle(t *testing.T) {
+	if got := dropIndexDDL("app", "t", "i", "dm"); got != dropIndexDDL("app", "t", "i", "oracle") {
+		t.Fatalf("dm = %q, want the oracle spelling %q", got, dropIndexDDL("app", "t", "i", "oracle"))
+	}
+	// SQLite, which has no schema-qualified index drop, stays on its own.
+	if got := dropIndexDDL("app", "t", "i", "sqlite"); got != `DROP INDEX "i";` {
+		t.Fatalf("sqlite = %q", got)
+	}
+}
+
+// TestEngineCapabilityMatrixPerKind pins the audit: which engine gets which
+// generator branch. It is the checklist a new engine is filled in against,
+// and it catches a name that skips normalization the moment one appears —
+// a raw "mariadb" that fell into the standard branch used to produce a
+// statement its own server rejects.
+func TestEngineCapabilityMatrixPerKind(t *testing.T) {
+	cases := []struct {
+		engine    string
+		sessions  bool
+		isolation bool
+		comment   bool
+		check     bool
+		monitor   bool
+	}{
+		{"postgresql", true, true, true, true, true},
+		{"mysql", true, true, true, true, true},
+		{"mariadb", true, true, true, true, true},
+		{"mssql", true, true, true, true, true},
+		{"oracle", true, true, true, true, false},
+		{"dm", false, false, true, false, false},
+		{"sqlite", false, false, false, false, false},
+		{"redis", false, false, false, false, false},
+	}
+	for _, c := range cases {
+		if _, ok := sessionListSQL(c.engine); ok != c.sessions {
+			t.Errorf("%s sessions = %v, want %v", c.engine, ok, c.sessions)
+		}
+		if got := isolationSupported(c.engine); got != c.isolation {
+			t.Errorf("%s isolation = %v, want %v", c.engine, got, c.isolation)
+		}
+		if got := commentSupported(c.engine, "table"); got != c.comment {
+			t.Errorf("%s comment = %v, want %v", c.engine, got, c.comment)
+		}
+		if got := checkSupported(c.engine); got != c.check {
+			t.Errorf("%s check = %v, want %v", c.engine, got, c.check)
+		}
+		if got := monitorSupported(c.engine); got != c.monitor {
+			t.Errorf("%s monitor = %v, want %v", c.engine, got, c.monitor)
+		}
 	}
 }

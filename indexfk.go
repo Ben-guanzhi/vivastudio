@@ -98,8 +98,11 @@ func dropIndexDDL(schema, table, index string, dialect string) string {
 	switch kernelKind(dialect) {
 	case string(dbcore.KindMySQL), string(dbcore.KindMSSQL):
 		return fmt.Sprintf("DROP INDEX %s ON %s;", designerIdent(name), designerTableName(schema, table))
-	case string(dbcore.KindPostgres), string(dbcore.KindOracle):
-		// The standard engines name the schema with the index.
+	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM):
+		// The standard engines name the schema with the index. DM8 rides
+		// here because the kernel treats it as Oracle-shaped for indexes
+		// (sqltext's "case Oracle, DM", checked against a live DM8) — the
+		// same reason comment.go's COMMENT ON lists it with Oracle.
 		if strings.TrimSpace(schema) != "" {
 			return fmt.Sprintf("DROP INDEX %s.%s;",
 				designerIdent(schema), designerIdent(name))
