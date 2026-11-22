@@ -12,13 +12,30 @@
 
 | 指标 | 数值 |
 |---|---|
-| 提交次数 | 25 |
-| Go 源文件 | 114 |
-| 代码行数 | 约 30,000 |
-| 测试函数 | 349 |
+| 提交次数 | 27 |
+| Go 源文件 | 116 |
+| 代码行数 | 约 30,300 |
+| 测试函数 | 356 |
 | 每项验证 | `go build` + `go test` + `go vet` + `viva vet`（四道，全绿） |
 | 支持引擎 | 8（SQLite、Redis 内置；PG、MySQL、MariaDB、MSSQL、Oracle、DM8 插件） |
-| 翻译词条 | 834（zh/en，UI 文件全覆盖守卫） |
+| 翻译词条 | 836（zh/en，UI 文件全覆盖守卫） |
+
+### 2.1 目标点名的十项 —— 逐项证据
+
+| 目标点名的能力 | 状态 | 代码证据 |
+|---|---|---|
+| 多结果集 tab | ✅ | `db.go` `runScriptViews`；`app.go` `results`/`resultIdx` |
+| 表设计器可执行（ALTER/CREATE 真发服务器） | ✅ | `designer.go` `designerDDL`；`app.go` `designApply` effect；`designer_ui.go` 两步确认 |
+| XLSX/JSON/XML 导入 | ✅ | `importfmt.go` `parseImportFile`；`db.go` 导入 effect（单事务） |
+| 参数化查询 | ✅ | `params.go` `sqlParamNames` / `rewriteSQLParams`（绑定而非拼接） |
+| **原生可编辑着色编辑器** | ⏸ **受阻** | `sqleditor.go` 是**只读镜像视图**（`ReadOnly: true`）。框架侧 `components.CodeEditor` 只有 `Paint` 与 `Pointer`（仅滚动条），**没有文本选择/光标定位/输入能力**；`ui.Field` 的 `HideEditorText` 让组件自绘但只有无 run 级的普通文本。着色本身可用（`highlight.go` 词法器 + GPU 着色），**输入无法路由给着色视图**——需 Viva 上游支持 |
+| 数据编辑增强 | ✅ | `batchedit_ui.go` 批量编辑；`app.go` `openCellViewer`；`editor_undo.go` 撤销/重做 |
+| 数据传输 | ✅ | `transfer_ui.go` 向导；`db.go` `transferRows`（分批 + 事务 + 回滚） |
+| 会话/锁管理 | ✅ | `sessions.go` `sessionListSQL`；`locks.go` `lockListSQL`；`sessions_ui.go` kill 两段确认 |
+| 驱动管理 | ✅ | `engines.go` `loadWith`（环境变量 > 设置 > 内置）；`prefs_ui.go` 每引擎路径 |
+| 更多引擎 | 🟡 | 8 个：SQLite / Redis 内置（`engines.go` `builtInKind`/`builtInKVKind`），PG / MySQL / **MariaDB** / MSSQL / Oracle / DM8 插件。更多引擎需先在 dbcore 内核写驱动 |
+
+**除「原生可编辑着色编辑器」外，目标点名的能力全部落地并有代码证据**；该项的阻塞原因已在下方第 4 节写明（框架层客观限制，非工作量）。
 
 ---
 
@@ -41,7 +58,7 @@
 | 格式化 | ✅ |
 | 补全 | ✅ 关键字 / 表 / 列 / 别名 |
 | **代码模式** | ✅ 自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动 |
-| **原地可编辑着色** | ⏸ **受阻**：Viva 声明式层无法把原生输入路由给 `components.CodeEditor` |
+| **原地可编辑着色** | ⏸ **受阻**：见第 2.1 节的框架侧证据 |
 
 ### Phase 2 —— 数据编辑与传输 ✅
 - **导入**：CSV / XLSX / JSON / XML（按扩展名识别、缺表建表、单事务原子完成）。
