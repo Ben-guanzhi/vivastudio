@@ -82,7 +82,7 @@ func (m *model) runScriptInConsole() {
 	}
 	m.newConsole()
 	m.activeConsole().Text = m.scriptText
-	m.query.SetText(m.scriptText)
+	m.setEditorText(m.scriptText)
 	m.tab = tabQuery
 	m.requestRepaint()
 }

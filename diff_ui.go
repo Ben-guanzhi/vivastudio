@@ -297,7 +297,7 @@ func (m *model) migrationDialog(c ui.C) {
 					m.tab = tabQuery
 					m.newConsole()
 					m.activeConsole().Text = text
-					m.query.SetText(text)
+					m.setEditorText(text)
 					m.requestRepaint()
 				})
 			}

@@ -403,6 +403,12 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			if ui.Button(c, tr("模板")).Ghost().XSmall().Tooltip(tr("SQL 模板 (Ctrl+Shift+T)")).Clicked() {
 				c.After(func() { m.openTemplates() })
 			}
+			if ui.Button(c, "↶").Ghost().XSmall().Tooltip(tr("撤销 (Ctrl+Z)")).Disabled(!m.canUndo()).Clicked() {
+				c.After(func() { m.undoEditor() })
+			}
+			if ui.Button(c, "↷").Ghost().XSmall().Tooltip(tr("重做 (Ctrl+Y)")).Disabled(!m.canRedo()).Clicked() {
+				c.After(func() { m.redoEditor() })
+			}
 			ui.Text(c, fmt.Sprintf(tr("%d 行"), strings.Count(strings.TrimRight(m.query.Text(), "\n"), "\n")+1)).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 			ui.Text(c, fmt.Sprintf("%d/%d", m.consoleIdx+1, len(m.consoles))).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 		})
@@ -423,6 +429,12 @@ func (m *model) editorPane(c ui.C) ui.Box {
 		}
 		if ui.Shortcut(c, ui.Primary|ui.Shift, "h") {
 			m.replaceCurrent()
+		}
+		if ui.Shortcut(c, ui.Primary, "z") {
+			m.undoEditor()
+		}
+		if ui.Shortcut(c, ui.Primary, "y") {
+			m.redoEditor()
 		}
 		if ui.Shortcut(c, ui.Primary, "tab") {
 			m.nextConsole()

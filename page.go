@@ -939,7 +939,7 @@ func (m *model) historyPane(c ui.C) {
 				if row.Clicked() {
 					c.After(func() {
 						m.tab = tabQuery
-						m.query.SetText(e.SQL)
+						m.setEditorText(e.SQL)
 					})
 				}
 			}

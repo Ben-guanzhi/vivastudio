@@ -424,6 +424,8 @@ type model struct {
 	errLoc      errorLocation
 	errLocSet   bool
 	errStmtIndex int
+
+	// the SQL template picker.
 	tmplOpen      bool
 	tmplIndex     int
 	tmplValues    []tmplValue
@@ -995,7 +997,7 @@ func newModel() *model {
 			m.consoleIdx = 0
 		}
 		// The Field starts empty; seed it with the restored active console.
-		m.query.SetText(m.consoles[m.consoleIdx].Text)
+		m.setEditorText(m.consoles[m.consoleIdx].Text)
 	}
 	m.history.load()
 	// The highlight view's default comes from settings (the toolbar still
@@ -1696,7 +1698,7 @@ func (m *model) adopt() {
 			m.tab = tabQuery
 			m.newConsole()
 			m.activeConsole().Text = text
-			m.query.SetText(text)
+			m.setEditorText(text)
 			m.requestRepaint()
 		}
 	}
@@ -1726,11 +1728,11 @@ func (m *model) adopt() {
 		if err != nil {
 			m.newConsole()
 			m.activeConsole().Text = "-- 源码读取失败：" + firstLine(err.Error())
-			m.query.SetText(m.activeConsole().Text)
+			m.setEditorText(m.activeConsole().Text)
 		} else {
 			m.newConsole()
 			m.activeConsole().Text = src
-			m.query.SetText(src)
+			m.setEditorText(src)
 		}
 		m.requestRepaint()
 	}
@@ -3283,7 +3285,7 @@ func (m *model) completeChoose(choice string) {
 		text = text[:len(text)-1-len(alias)]
 	}
 	newText, _ := applyChoice(text, prefix, choice)
-	m.query.SetText(newText)
+	m.setEditorText(newText)
 	m.requestRepaint()
 }
 
@@ -3458,9 +3460,16 @@ func (m *model) activeConsole() *sqlConsole {
 // Called on switch/new/close: the Field is the single bound control, the
 // consoles are its saved states.
 func (m *model) syncConsole() {
-	if m.consoleIdx >= 0 && m.consoleIdx < len(m.consoles) {
-		m.consoles[m.consoleIdx].Text = m.query.Text()
+	if m.consoleIdx < 0 || m.consoleIdx >= len(m.consoles) {
+		return
 	}
+	// The editor is the source of truth when it is bound: its text is what
+	// the user sees and what the undo history tracks.
+	if m.queryEditor != nil {
+		m.consoles[m.consoleIdx].Text = m.queryEditor.String()
+		return
+	}
+	m.consoles[m.consoleIdx].Text = m.query.Text()
 }
 
 // loadConsole puts a console's text into the editor field.
@@ -3470,7 +3479,7 @@ func (m *model) loadConsole(i int) {
 	}
 	m.syncConsole()
 	m.consoleIdx = i
-	m.query.SetText(m.consoles[i].Text)
+	m.setEditorText(m.consoles[i].Text)
 	m.requestRepaint()
 }
 
@@ -3479,7 +3488,7 @@ func (m *model) newConsole() {
 	m.syncConsole()
 	m.consoles = append(m.consoles, sqlConsole{Text: ""})
 	m.consoleIdx = len(m.consoles) - 1
-	m.query.SetText("")
+	m.setEditorText("")
 	m.requestRepaint()
 }
 
@@ -3495,7 +3504,7 @@ func (m *model) closeConsole() {
 	} else if m.consoleIdx >= len(m.consoles) {
 		m.consoleIdx = len(m.consoles) - 1
 	}
-	m.query.SetText(m.consoles[m.consoleIdx].Text)
+	m.setEditorText(m.consoles[m.consoleIdx].Text)
 	m.requestRepaint()
 }
 
@@ -3523,10 +3532,15 @@ func (m *model) formatEditor() {
 		return
 	}
 	formatted := sqlformat.Format(text)
-	m.query.SetText(formatted)
-	if m.consoleIdx >= 0 && m.consoleIdx < len(m.consoles) {
-		m.consoles[m.consoleIdx].Text = formatted
+	// The reformat is the user's own edit, so it stays undoable: the editor
+	// is changed in place and the history is kept.
+	if m.queryEditor != nil {
+		m.queryEditor.SetSelection(text2Range(0, m.queryEditor.RuneCount()))
+		m.queryEditor.Insert(formatted)
+	} else {
+		m.setEditorText(formatted)
 	}
+	m.syncConsole()
 	m.requestRepaint()
 }
 
@@ -3587,7 +3601,7 @@ func (m *model) recallPrev() {
 	if m.histUp < len(entries) {
 		m.histUp++
 	}
-	m.query.SetText(entries[m.histUp-1].SQL)
+	m.setEditorText(entries[m.histUp-1].SQL)
 	m.requestRepaint()
 }
 
@@ -3600,7 +3614,7 @@ func (m *model) recallGuard() {
 	m.syncConsole()
 	m.consoles = append(m.consoles, sqlConsole{Text: ""})
 	m.consoleIdx = len(m.consoles) - 1
-	m.query.SetText("")
+	m.setEditorText("")
 }
 
 func (m *model) recallNext() {
@@ -3610,9 +3624,9 @@ func (m *model) recallNext() {
 	entries := m.history.recent(historyCap)
 	m.histUp--
 	if m.histUp == 0 {
-		m.query.SetText(m.lastExecutedSQL)
+		m.setEditorText(m.lastExecutedSQL)
 	} else if m.histUp <= len(entries) {
-		m.query.SetText(entries[m.histUp-1].SQL)
+		m.setEditorText(entries[m.histUp-1].SQL)
 	}
 	m.requestRepaint()
 }
@@ -4539,7 +4553,7 @@ func (m *model) generateInsertsFromBrowse(schema, table string) {
 	m.tab = tabQuery
 	m.newConsole()
 	m.activeConsole().Text = script
-	m.query.SetText(script)
+	m.setEditorText(script)
 	m.requestRepaint()
 }
 

@@ -124,3 +124,5 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **SQL 模板**：工具栏「模板」按钮（Ctrl+Shift+T）打开模板库，内置 SELECT / INSERT / UPDATE / DELETE / CREATE TABLE / ALTER TABLE / JOIN / COUNT / UNION 九条片段；选中后按占位符（`{{columns}}` 等）逐项填写，展开到光标处；未填写的占位符保留在 `{{}}` 中可见（`editor_tools.go` / `findbar_ui.go`）。
 
 - **编辑器错误定位**：语句失败后，错误条显示出错位置（第 N 行 + 引擎点名的片段），点「定位」把光标跳到该处并选中出错片段。实现上新增带位置的语句切分（`splitStatementsLocated`，与 `splitStatements` 同一套引号/注释规则，二者永不分歧），并解析引擎的行号（`at line 3` / `Line 3:` / `第 3 行`）与出错片段（`near 'x'` / `no such column: "x"` / `no such table: users`）；无法确定位置时**不显示位置**，绝不指错地方（`errloc.go`）。
+
+- **编辑器撤销/重做**：工具栏 ↶ / ↷ 按钮 + Ctrl+Z / Ctrl+Y。撤销历史住在绑定的 `text.Editor` 里，撤销会一并还原**光标与选区**。关键区分：**程序改文不可撤销**（载入控制台、历史条目、生成脚本会清空历史栈），**用户改文可撤销**（格式化 SQL 保留在历史里，可 Ctrl+Z 回退）。控制台模型与编辑器文本始终同步（`editor_undo.go`）。

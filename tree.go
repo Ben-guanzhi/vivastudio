@@ -881,7 +881,7 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 					m.newConsole()
 					stmt := "SELECT *\nFROM " + r.Table + "\nLIMIT 100;"
 					m.activeConsole().Text = stmt
-					m.query.SetText(stmt)
+					m.setEditorText(stmt)
 					m.requestRepaint()
 				})
 			}
@@ -904,7 +904,7 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 		if menu.Item("SELECT 前 100 行").Clicked() {
 			c.After(func() {
 				m.tab = tabQuery
-				m.query.SetText("SELECT * FROM " + r.Table + " LIMIT 100")
+				m.setEditorText("SELECT * FROM " + r.Table + " LIMIT 100")
 				m.executeNow("SELECT * FROM " + r.Table + " LIMIT 100")
 			})
 		}
@@ -916,7 +916,7 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 				m.newConsole()
 				stmt := "SELECT *\nFROM " + r.Table + "\nLIMIT 100;"
 				m.activeConsole().Text = stmt
-				m.query.SetText(stmt)
+				m.setEditorText(stmt)
 				m.requestRepaint()
 			})
 		}
@@ -1053,7 +1053,7 @@ func (m *model) generateSQL(kind genKind, schema, table string) {
 		}
 	}
 	ed.Text = text
-	m.query.SetText(text)
+	m.setEditorText(text)
 	m.requestRepaint()
 }
 

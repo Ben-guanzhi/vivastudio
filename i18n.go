@@ -325,6 +325,8 @@ var translations = map[string]map[string]string{
 	"第 %d 行":  {"en": "Line %d"},
 	"，%s 附近":  {"en": ", near %s"},
 	"定位":    {"en": "Locate"},
+	"撤销 (Ctrl+Z)": {"en": "Undo (Ctrl+Z)"},
+	"重做 (Ctrl+Y)": {"en": "Redo (Ctrl+Y)"},
 	"-- SQLite 不支持在线改列类型：%s.%s 需重建表（用表设计器生成）": {"en": "-- SQLite cannot alter a column in place: %s.%s needs a table rebuild (use the designer)"},
 	"-- 目标库多出的表 %s：需用「生成 DDL」创建": {"en": "-- The target has an extra table %s: create it with Generate DDL"},
 	"命令控制台":  {"en": "Command Console"},
