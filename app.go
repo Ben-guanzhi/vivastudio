@@ -1701,6 +1701,9 @@ func (m *model) adopt() {
 		} else if c != nil {
 			log.Printf("[connect] ok: %s (%s)", c.Profile.Name, c.Profile.Kind)
 			m.connectErr = ""
+			// The streamed result's bound comes from the settings: the grid
+			// holds what an export would write.
+			c.exportCap = m.exportCap()
 			m.conns[c.Profile.Name] = c
 			m.activeKey = c.Profile.Name
 			m.schemas, m.schemaErr = nil, ""

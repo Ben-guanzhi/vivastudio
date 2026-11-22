@@ -135,6 +135,9 @@ type dbConn struct {
 	// kernel's spelling ("" = the engine's default). It decides how strict
 	// the manual transaction's BEGIN is.
 	isolation string
+	// exportCap is how many rows a streamed result may hold (0 = the
+	// default). It comes from the settings when the connection opens.
+	exportCap int
 
 	mu   sync.Mutex
 	ctx  context.Context
@@ -433,6 +436,27 @@ func (c *dbConn) execOneArgs(ctx context.Context, sql string, args ...dbcore.Val
 	c.txmu.Lock()
 	tx := c.sqliteTx
 	c.txmu.Unlock()
+	// A read on a driver that can stream is read as a STREAM: the kernel's
+	// QueryStream walks the cursor row by row and hands the rows over in
+	// batches, so a big result never has to exist in memory all at once. The
+	// plain Execute path materializes the whole result and the kernel's
+	// materialization cap (10000 rows) cuts it off — so the streaming path
+	// is not an optimization here, it is the difference between a large
+	// table and a truncated one.
+	//
+	// A write has nothing to stream, a manual transaction holds a
+	// transaction the stream would route around, and the stream takes no
+	// arguments — so a parameterized read keeps the plain path.
+	//
+	// A plugin connection keeps the plain path too: the stream would go
+	// over the wire as the protocol's streaming method, and the plugin
+	// process does not answer that method. Asking anyway leaves the call
+	// waiting for a reply that never comes.
+	if tx == nil && len(args) == 0 && c.pluginConn == nil && dbcore.IsReadQuery(sql) {
+		if _, ok := c.Driver.(dbcore.StreamQuerier); ok {
+			return c.streamQuery(ctx, sql, nil)
+		}
+	}
 	var res *dbcore.QueryResult
 	var err error
 	if tx != nil {
@@ -498,6 +522,9 @@ func (c *dbConn) Dead() bool {
 // cap or the caller stops it, and returns how many rows arrived. The stream
 // rides the kernel's StreamQuerier when the driver has one (SQLite and
 // session-shaped plugins do).
+//
+// emit may be nil: a caller that only wants the finished result (the editor
+// path) passes none, and the rows accumulate without a paint per batch.
 func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultView, bool)) (*resultView, error) {
 	c.mu.Lock()
 	scope := c.ctx
@@ -520,11 +547,20 @@ func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultV
 		if err != nil {
 			return nil, err
 		}
-		emit(res, true)
+		if emit != nil {
+			emit(res, true)
+		}
 		return res, nil
 	}
 	v := &resultView{}
 	start := time.Now()
+	// The streamed result may hold more rows than the grid's display cap: the
+	// stream reads the cursor row by row, so the kernel's materialization
+	// limit does not apply, and the rows that do not fit the screen are
+	// still there to page through. The bound is the export's — the same
+	// number the wizard writes — so "what the grid holds" and "what an
+	// export writes" agree.
+	limit := c.exportLimit()
 	final, err := sq.QueryStream(merged, sql, 500, func(b dbcore.StreamBatch) (bool, error) {
 		if v.Columns == nil {
 			for _, col := range b.Columns {
@@ -536,17 +572,23 @@ func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultV
 			}
 		}
 		for _, row := range b.Rows {
-			if len(v.Rows) >= rowCap {
+			if len(v.Rows) >= limit {
 				v.Trunc = true
-				return false, nil // stop the stream at the cap
+				return false, nil // stop the stream at the bound
 			}
 			cells := make([]string, len(row))
 			for j, cell := range row {
-				cells[j] = cell.String()
+				// cellText, not cell.String: the grid marks a NULL with
+				// its own glyph (␀) so a copy out of it can tell a NULL
+				// from the four letters N-U-L-L. The plain String would
+				// render both the same way.
+				cells[j], _ = cellText(cell)
 			}
 			v.Rows = append(v.Rows, cells)
 		}
-		emit(v, false)
+		if emit != nil {
+			emit(v, false)
+		}
 		return true, nil
 	})
 	v.Elapsed = time.Since(start)
@@ -559,7 +601,9 @@ func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultV
 	if len(v.Columns) == 0 {
 		v.Note = "OK"
 	}
-	emit(v, true)
+	if emit != nil {
+		emit(v, true)
+	}
 	return v, nil
 }
 
@@ -1133,6 +1177,12 @@ func (c *dbConn) serverVariables(ctx context.Context) ([]dbcore.ServerVariable, 
 		return vr.ServerVariables(ctx)
 	}
 	return nil, dbcore.ErrNotSupported
+}
+
+// exportLimit is how many rows a streamed result may hold. It is the
+// export's bound, so the grid holds what an export would write.
+func (c *dbConn) exportLimit() int {
+	return resolveExportCap(c.exportCap)
 }
 
 // The three remaining object kinds the navigator did not show yet: user-defined
