@@ -439,7 +439,8 @@ type model struct {
 	query        ui.Field
 	queryEditor  *text.Editor // the editor behind query, for caret/selection
 	sqlView      components.CodeEditor // GPU 语法高亮的只读 SQL 视图
-	highlightSQL bool                  // 是否显示语法高亮视图
+	highlightSQL bool                  // 编辑器是否原地着色
+	sqlMirror    bool                  // 是否另开只读高亮视图（对照用）
 
 	// the find/replace bar (DBeaver's Ctrl+F) and the SQL templates.
 	findOpen      bool
@@ -1078,6 +1079,9 @@ func newModel() *model {
 	// caret and the selection, which the find bar and the templates need.
 	m.queryEditor = text.NewEditor("")
 	m.query.Bind(m.queryEditor)
+	// The editor paints its own rows, with the SQL coloured in place: the
+	// framework asks for each row and the runs are laid out on its grid.
+	m.query.PaintLine = m.sqlEditorPaintLine
 	// The editor's code mode: a new line keeps the indent of the line above,
 	// brackets pair themselves, and Tab indents.
 	m.enableSQLCodeMode()
@@ -1097,6 +1101,9 @@ func newModel() *model {
 	// The highlight view's default comes from settings (the toolbar still
 	// flips it per session).
 	m.highlightSQL = m.settings.HighlightDefault
+	// The editor's colouring follows the setting: with it on, the rows are
+	// painted with the SQL's own colours.
+	m.applyHighlightSetting()
 	// Every run reads only its key: values captured on the window thread.
 	// Each run is wrapped in a panic guard: a plugin or driver panic happens
 	// in the effect's own goroutine, where Viva cannot catch it — an uncaught

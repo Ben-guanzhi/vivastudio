@@ -45,6 +45,22 @@ func (m *model) enableSQLCodeMode() {
 	m.queryEditor.SetCode(sqlCodeOptions())
 }
 
+// applyHighlightSetting turns the editor's in-place colouring on or off.
+//
+// The colouring is the editor's own row painter: with it off, the rows are
+// drawn as plain text, exactly as before.
+func (m *model) applyHighlightSetting() {
+	if m.queryEditor == nil {
+		return
+	}
+	if m.highlightSQL {
+		m.query.PaintLine = m.sqlEditorPaintLine
+	} else {
+		m.query.PaintLine = nil
+	}
+	m.requestRepaint()
+}
+
 // sqlCodeCommand maps a key event to one of the kernel's code commands.
 //
 // The mapping follows the conventions every code editor uses: Tab indents,

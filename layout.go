@@ -391,12 +391,21 @@ func (m *model) editorPane(c ui.C) ui.Box {
 				c.After(func() { m.newConsole() })
 			}
 			ui.Spacer(c)
-			hlLabel := tr("高亮")
+			hlLabel := tr("着色")
 			if m.highlightSQL {
-				hlLabel = tr("隐藏高亮")
+				hlLabel = tr("不着色")
 			}
-			if ui.Button(c, hlLabel).Ghost().XSmall().Tooltip(tr("SQL 语法高亮视图（GPU 着色 + 行号）")).Clicked() {
+			if ui.Button(c, hlLabel).Ghost().XSmall().Tooltip(tr("SQL 语法着色（编辑时实时高亮）")).Clicked() {
 				m.highlightSQL = !m.highlightSQL
+				m.applyHighlightSetting()
+			}
+			mirrorLabel := tr("高亮视图")
+			if m.sqlMirror {
+				mirrorLabel = tr("隐藏高亮视图")
+			}
+			if ui.Button(c, mirrorLabel).Ghost().XSmall().Tooltip(tr("只读高亮视图（GPU 着色 + 行号）")).Clicked() {
+				m.sqlMirror = !m.sqlMirror
+				m.requestRepaint()
 			}
 			if ui.Button(c, tr("格式化")).Ghost().XSmall().Tooltip(tr("美化 SQL (Ctrl+Shift+F)")).Clicked() {
 				c.After(func() { m.formatEditor() })
@@ -485,8 +494,9 @@ func (m *model) editorPane(c ui.C) ui.Box {
 		}
 		m.completePopup(c, editor)
 		// The GPU-colored read-only mirror. It lives below the editable text and
-		// follows it every paint; toggled off by default to keep the editor roomy.
-		if m.highlightSQL {
+		// follows it every paint; it is the side-by-side view, for a reader
+		// who wants the whole script coloured at once.
+		if m.sqlMirror {
 			m.sqlHighlightView(c)
 		}
 	})

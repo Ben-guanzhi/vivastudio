@@ -1,0 +1,63 @@
+# viva-local —— 本地 UI 框架副本
+
+这个目录是 [github.com/vivaui/viva](https://github.com/vivaui/viva) v0.6.5 的**一份本地副本**，由 `go.mod` 的 `replace` 指令指向：
+
+```
+replace github.com/vivaui/viva => ./viva-local
+```
+
+## 为什么有它
+
+框架的 `components.TextareaSnapshot` 有一个**私有的** `paintLine` 回调：它让应用逐行自绘文本区（着色编辑器需要的就是这个）。但字段未导出，`ui` 包也没有透出它的途径——声明式层拿不到「逐行自绘」的能力。
+
+框架里**已经有** run 级文本绘制（`gfx.Canvas.LabelRuns`，每 run 独立颜色/粗细/斜体），只差一个把它接到文本区的公开入口。
+
+所以这里对框架做了**两处最小改动**：
+
+| 文件 | 改动 |
+|---|---|
+| `components/textarea.go` | 把私有的 `paintLine` 字段导出为 `PaintLine`，并在绘制时优先使用它（保留原私有字段不动，向后兼容） |
+| `ui/field.go` | 给 `ui.Field` 加同名的公开字段 `PaintLine`，`FieldArea` 构造 snapshot 时把它带上 |
+
+除此之外，本目录与上游 v0.6.5 **完全一致**（复制自模块缓存，删去了测试文件与 demo/gallery 等无关的 internal 包）。
+
+## 效果
+
+VivaStudio 的 SQL 编辑器因此可以**在编辑时原地着色**——关键字、字符串、数字、注释、变量各用自己的颜色，光标与选区仍由框架绘制在其上（`sqlruns.go`、`sqlruns_render_test.go`）。
+
+## 如何同步上游
+
+升级框架版本时：
+
+```powershell
+# 1. 取新版本到本地副本（先删旧的）
+$env:GOWORK='off'
+Remove-Item -Recurse -Force viva-local
+$dir = go list -m -f '{{.Dir}}' github.com/vivaui/viva@v0.6.6
+New-Item -ItemType Directory viva-local
+Copy-Item "$dir\go.mod","$dir\go.sum" viva-local/
+foreach ($d in @('app','components','field','gfx','keymap','leaks','markdown','text','ui')) {
+  Copy-Item "$dir\$d" viva-local/ -Recurse
+}
+Copy-Item "$dir\internal" viva-local/ -Recurse
+
+# 2. 去掉测试文件与无关的 internal 包
+Get-ChildItem viva-local -Recurse -File -Filter '*_test.go' | Remove-Item -Force
+foreach ($p in @('componentdemo','devreload','gallery','goldens','instance','previewmeasure',
+                 'reloadwire','textenginetest','textsharp','raster','dbus','dbusmenu','ibus',
+                 'fontname','bsdiff')) {
+  Remove-Item -Recurse -Force "viva-local\internal\$p" -ErrorAction SilentlyContinue
+}
+
+# 3. 解除只读（模块缓存是只读的）
+Get-ChildItem viva-local -Recurse -File | ForEach-Object { $_.IsReadOnly = $false }
+
+# 4. 重新打上那两处改动（见上表），然后：
+go build ./... && go test ./...
+```
+
+**建议**：把这两处改动同时提给上游（[vivaui/viva](https://github.com/vivaui/viva)）。上游合并后，删掉 `go.mod` 里的 `replace` 与本目录即可无缝切回官方版本。
+
+## 许可
+
+上游 viva 的许可条款随本目录一并适用；本目录仅是上游代码的一份拷贝，未修改其版权声明。

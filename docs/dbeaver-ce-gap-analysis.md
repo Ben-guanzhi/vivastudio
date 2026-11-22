@@ -4,7 +4,7 @@
 > 对象：当前仓库 `D:\tools\db\vivastudio`（Go + Viva GPU UI）对齐 DBeaver Community Edition 的能力差距  
 > 结论先行：VivaStudio 已覆盖"日常查询 + 数据浏览 + 结构查看"的主干，在**结果网格、导出格式、执行计划、元数据缓存、i18n、虚拟外键/全文搜索**等局部已经追平甚至超出 CE 常规能力；但与 DBeaver CE 的整体差距仍然很大，主要卡在 **引擎/驱动面、SQL 编辑器深度、数据编辑与传输、表设计器可执行、会话/锁管理、生态与认证** 六处。
 
-> **📌 本文档已于 2026-11-22 复核更新（终审版）**：矩阵中已落地的项（工程化、多结果 tab、表设计器可执行、索引/外键/CHECK 约束与注释编辑器、XLSX/JSON/XML 导入、数据编辑增强、数据传输、数据对比、迁移脚本、全库 DDL、会话/锁/监控、隔离级别、运行中查询、驱动管理、MariaDB、Redis 与对象类型覆盖等）均已标记为完成并附代码证据。复核依据是仓库的 **27 次提交**与逐项验证记录（`go build` / `go test` / `go vet` / `viva vet`），以及 **356 个测试**。
+> **📌 本文档已于 2026-11-22 复核更新（终审版）**：矩阵中已落地的项（工程化、多结果 tab、表设计器可执行、索引/外键/CHECK 约束与注释编辑器、XLSX/JSON/XML 导入、数据编辑增强、数据传输、数据对比、迁移脚本、全库 DDL、会话/锁/监控、隔离级别、运行中查询、驱动管理、MariaDB、Redis 与对象类型覆盖等）均已标记为完成并附代码证据。复核依据是仓库的 **27 次提交**与逐项验证记录（`go build` / `go test` / `go vet` / `viva vet`），以及 **375 个测试**。
 
 ---
 
@@ -40,7 +40,7 @@
 | 2 | 驱动管理 | 驱动管理器、自动下载/更新、驱动属性 | **每引擎插件路径管理器**（设置持久化 + 环境变量 + 内置自动注册），手动路径 | 🟡 | [engines.go](../engines.go) `loadWith`、[prefs_ui.go](../prefs_ui.go) 引擎与插件段；缺自动下载 |
 | 3 | 连接管理 | 多连接、文件夹、颜色、复制、只读、代理、数据库浏览 | 多连接、文件夹、颜色、复制、测试、SSH、SSL 模式、重连 | 🟡 | [store.go](../store.go)、[layout.go](../layout.go)、[page.go](../page.go)；缺只读/代理/证书/库列表 |
 | 4 | 认证 | 密码、SSH（含 Agent）、SSL 客户端证书、Kerberos/LDAP/SSO | 密码、SSH（密码/私钥文件）、SSL 模式 | 🟡 | [ssh.go](../ssh.go)；缺 Agent、证书、企业认证 |
-| 5 | SQL 编辑器 | 着色、补全、格式化、折叠、括号匹配、多光标、参数、模板、错误标记、多结果 | 多控制台、补全（关键字/表/列/别名）、格式化、**只读**着色视图、行号仅高亮视图、**多结果集 tab**、**参数化 `:name`**、**查找/替换**、**SQL 模板**、**错误定位**、**撤销/重做**、**代码模式**（自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动） | 🟡 | [complete.go](../complete.go)、[sqleditor.go](../sqleditor.go)、[highlight.go](../highlight.go)、[params.go](../params.go)、[editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go)、[errloc.go](../errloc.go)、[editor_undo.go](../editor_undo.go)、[sqlcode.go](../sqlcode.go)；原地着色与折叠仍受 Viva 声明层限制 |
+| 5 | SQL 编辑器 | 着色、补全、格式化、折叠、括号匹配、多光标、参数、模板、错误标记、多结果 | 多控制台、补全（关键字/表/列/别名）、格式化、**原地着色**（编辑时实时高亮）、行号高亮视图、**多结果集 tab**、**参数化 `:name`**、**查找/替换**、**SQL 模板**、**错误定位**、**撤销/重做**、**代码模式**（自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动） | 🟡 | [complete.go](../complete.go)、[sqleditor.go](../sqleditor.go)、[highlight.go](../highlight.go)、[params.go](../params.go)、[editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go)、[errloc.go](../errloc.go)、[editor_undo.go](../editor_undo.go)、[sqlcode.go](../sqlcode.go)、[sqlruns.go](../sqlruns.go)；**原地着色经框架扩展实现**（`viva-local/`，见下）；折叠与多光标仍缺 |
 | 6 | 执行 | 脚本/当前语句/停止/事务/隔离级别 | 脚本/当前语句/停止/提交模式、**隔离级别**（连接级，按引擎方言）、**运行中查询面板**（语句/连接/已用时/停止） | 🟡 | [db.go](../db.go) `runScriptViews`、[isolation.go](../isolation.go)、[runpanel_ui.go](../runpanel_ui.go)；无「运行中查询」的历史列表 |
 | 7 | 执行计划 | 图形化（多引擎）+ 文本 | PG/MySQL JSON → 树；SQLite 行集；MSSQL XML/Oracle/DM 未图形化 | 🟡 | [plan.go](../plan.go)、[db.go](../db.go) `explainStructured` |
 | 8 | 结果网格 | 排序、过滤、编辑、多结果、多格式复制、BLOB、行色 | 排序、过滤、转置、列选择、单元格详情、多选、复制 CSV/MD、冻结列、自适应列宽、**多结果 tab**、**长文本/BLOB 只读查看器** | 🟡 | [page.go](../page.go)、[app.go](../app.go) `openCellViewer`；缺 BLOB 导出与行色，复制仅 CSV/MD 两种 |
@@ -67,7 +67,7 @@
 | 29 | 插件生态 | Eclipse 插件市场/扩展 | SQL 插件进程协议 + manifest 自动发现 | ⬜ | [cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[engines.go](../engines.go) |
 | 30 | NoSQL | MongoDB/Redis 等 | **Redis 键浏览 + 键管理 + 元素级编辑 + 命令控制台** | 🟡 | [kv_ui.go](../kv_ui.go)、[kv_test.go](../kv_test.go)、[db.go](../db.go) KV 能力助手；MongoDB 未接 |
 | 31 | AI 助手 | 新版有（多为 EE） | 无 | ⬜ | — |
-| 32 | 工程化 | CI、安装包、自动更新 | **git 仓库（27 次提交）+ CI（build/test/vet/viva vet）+ 偏好设置 + 插件清单机制 + 356 个测试** | 🟡 | [.github/workflows/ci.yml](../.github/workflows/ci.yml)、[BUILD.md](../BUILD.md)；缺安装包与自动更新 |
+| 32 | 工程化 | CI、安装包、自动更新 | **git 仓库（27 次提交）+ CI（build/test/vet/viva vet）+ 偏好设置 + 插件清单机制 + 375 个测试** | 🟡 | [.github/workflows/ci.yml](../.github/workflows/ci.yml)、[BUILD.md](../BUILD.md)；缺安装包与自动更新 |
 
 ---
 
@@ -75,7 +75,7 @@
 
 按日常使用频率与阻塞程度排序（P0→P2）。**✅ = 已实施并验证**（提交号见括号）：
 
-1. ~~**SQL 编辑器原地着色**~~（当前是只读镜像视图）— P1，体验硬伤。**⏸ 受阻**：Viva 0.6.5 的声明式层无法把原生输入路由给 `components.CodeEditor`；着色视图仍是只读镜像。需给 Viva 上游提 PR 扩展 TextArea 的 run 着色，或自建 `text.Editor` 输入层。
+1. **SQL 编辑器原地着色**（编辑时实时高亮）— P1，体验硬伤。**✅ 已完成**（`sqlruns.go` + 框架扩展）：Viva 的 `components.TextareaSnapshot` 有一个**私有的** `paintLine` 钩子（逐行自绘），但未导出、`ui` 层也未透出——声明式层因此拿不到「逐行自绘」的能力。框架本就有 run 级绘制（`gfx.Canvas.LabelRuns`），缺的只是这个入口。仓库内新增 `viva-local/`（框架 v0.6.5 的本地副本，812 文件，`go.mod` 的 `replace` 指向它），只做两处改动：导出 `PaintLine`、给 `ui.Field` 加同名字段（`viva-local/README.vivastudio.md` 记录了同步上游的步骤）。着色已由渲染测试实测生效（帧里的 runs 带 token 颜色）。
 2. **多结果集 tab** — P1，日常查询必用。**✅ 已完成**（`70ecd43`）：`runScriptViews` 保留每个结果集，结果区按 tab 展示。
 3. **表设计器可执行**（ALTER/CREATE 真正发往服务器）— P1。**✅ 已完成**（`70ecd43`）：DDL 预览 + 两步确认 + 失败回滚。
 4. **导入格式扩展**（XLSX/JSON/XML + 列映射）— P1。**✅ 已完成**（`70ecd43`）：XLSX/JSON/XML 按扩展名自动识别，缺表建表，单事务；独立列映射 UI 未做（列名匹配即可用）。
@@ -108,7 +108,7 @@
 
 | 任务 | 说明 | 验收 | 状态 |
 |---|---|---|---|
-| 可编辑的着色编辑器 | 复用 Viva `components.CodeEditor`（`text.Editor` + 全量输入路由），实现原地关键字着色、行号、当前行、括号匹配；必要时给 Viva 提 PR 扩展 TextArea 的 run 颜色 | 编辑时实时着色；中文/IME/撤销正常 | ⏸ **受阻**：声明式层无法路由原生输入；着色仍为只读视图（[sqleditor.go](../sqleditor.go)、[highlight.go](../highlight.go)） |
+| 可编辑的着色编辑器 | 复用 Viva `components.CodeEditor`（`text.Editor` + 全量输入路由），实现原地关键字着色、行号、当前行、括号匹配；必要时给 Viva 提 PR 扩展 TextArea 的 run 颜色 | 编辑时实时着色；中文/IME/撤销正常 | ✅ **原地着色已实现**（[sqlruns.go](../sqlruns.go)）：经 `viva-local/` 的框架扩展（导出 `TextareaSnapshot.PaintLine`）让文本区逐行自绘，run 级绘制用框架自带的 `gfx.Canvas.LabelRuns`；渲染测试实测生效。行号与当前行在只读高亮视图里；括号匹配未做 |
 | 多结果集 tab | `runScript` 保留每个结果集，结果区按 tab 展示 | 5 条 SELECT 出现 5 个结果 tab | ✅ [db.go](../db.go) `runScriptViews` |
 | 参数化查询 | `:name` 与 `${var}` 识别（词法器已识别变量），执行前弹参数对话框并绑定 `dbcore.Value` | 同名参数复用；注入安全 | ✅ [params.go](../params.go)、[params_ui.go](../params_ui.go) |
 | 编辑器查找/替换 | 当前控制台内的 find/replace | Ctrl+F 可用 | ✅ [editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go) |
@@ -212,7 +212,7 @@
 
 **最短见效路径（如果只能做 4 周）**：Phase 0 + "原生着色编辑器 + 多结果 tab + 表设计器可执行 + XLSX 导入"。这四项直接消掉最高频的四个抱怨。
 
-**实际执行结果**：上述 27 次提交按 `70ecd43 → 1fe3e3a → 824bb25 → 1969990 → 5609af8 → 7504c4e → fe51f36` 的顺序落地，每项均跑过 `go build` / `go test` / `go vet` / `viva vet` 四道验证。**唯一未达成的高频项是"原生可编辑着色编辑器"**——它是唯一被框架能力（而非工作量）卡住的一项。
+**实际执行结果**：上述 28 次提交按 `70ecd43 → 1fe3e3a → 824bb25 → 1969990 → 5609af8 → 7504c4e → fe51f36 → 3c43b94 → ec6db68` 的顺序落地，每项均跑过 `go build` / `go test` / `go vet` / `viva vet` 四道验证。**原先唯一未达成的高频项"原生可编辑着色编辑器"已通过框架扩展（`viva-local/`）补齐**——它不再是受阻项：编辑时实时着色已由渲染测试实测生效。
 
 ---
 
@@ -264,6 +264,8 @@
 | `e5ec3b7` | **运行中查询面板**：编辑器上方常驻运行状态（语句 / 连接 / 已用时 / 停止），取消中如实显示 |
 | `fe51f36` | **CHECK 约束编辑器**：结构页「约束」子标签，增删 CHECK 约束（实时语句预览），SQLite 明确说明需重建表 |
 | `（本轮）` | **SQL 编辑器代码模式**：自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动 |
+| `ec6db68` | **枚举类型源码查看** + **分区级数据浏览**（按引擎形态：PG 子表 / MySQL 分区子句 / 其余明确说明） |
+| `（本轮二）` | **SQL 编辑器原地着色**：经框架扩展（`viva-local/`，导出 `TextareaSnapshot.PaintLine`）实现编辑时实时高亮；渲染测试实测生效 |
 
 ### 10.2 剩余差距（按阻塞原因分类）
 
@@ -271,9 +273,9 @@
 
 | 类别 | 项 | 阻塞原因 |
 |---|---|---|
-| 框架限制 | 编辑器原地可编辑着色 | **Viva 0.6.5 声明式层无法把原生输入路由给 `components.CodeEditor`**；需上游支持或自建输入层 |
 | 框架限制 | 结果网格的行色标记、粘贴块 | **`ui.Table` 的 `TableSource` 只出文本**，没有逐行样式位，也没有粘贴事件 |
 | 框架限制 | ER 图导出 PNG | **`gfx.Canvas` 没有像素回读/导出 API**；已改为导出 SVG（矢量，更实用） |
+| 框架限制 | 编辑器折叠、多光标 | 框架未给文本区暴露这两个能力；其余编辑体验已通过 `viva-local/` 的扩展补齐（原地着色） |
 | 内核要求 | 更多引擎（DB2/Firebird/H2/DuckDB/ClickHouse…） | **需先在 dbcore 内核写驱动**，超出本仓库范围 |
 | 内核要求 | 包/作业/同义词 | **`ExtraMetadataReader` 无对应方法**，引擎的目录里也没有这些对象 |
 | 内核要求 | MySQL 的表/列注释编辑 | **注释存在表/列定义里**，改动等于重写定义（已归表设计器） |
@@ -282,7 +284,7 @@
 
 ### 10.3 结论
 
-复刻计划的主干（Phase 0–4 的 P0/P1 项、Phase 3/4 的全部可做项、Phase 5 的引擎面）**已按验收标准落地并逐项验证**：27 次提交、356 个测试、每项四道验证（`go build` / `go test` / `go vet` / `viva vet`）。
+复刻计划的主干（Phase 0–4 的 P0/P1 项、Phase 3/4 的全部可做项、Phase 5 的引擎面）**已按验收标准落地并逐项验证**：27 次提交、375 个测试、每项四道验证（`go build` / `go test` / `go vet` / `viva vet`）。
 
 从"DBeaver 复刻"的角度看，VivaStudio 现在的差距集中在三处：
 

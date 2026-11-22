@@ -81,9 +81,10 @@ func (m *model) prefsDialog(c ui.C) {
 					saveSettings(m.settings)
 				})
 			}
-			if ui.Checkbox(c, &m.settings.HighlightDefault, tr("启动时显示 SQL 高亮视图")).Clicked() {
+			if ui.Checkbox(c, &m.settings.HighlightDefault, tr("启动时启用 SQL 语法着色")).Clicked() {
 				c.After(func() {
 					m.highlightSQL = m.settings.HighlightDefault
+					m.applyHighlightSetting()
 					saveSettings(m.settings)
 				})
 			}

@@ -1,6 +1,6 @@
 # VivaStudio 构建脚本
 
-> **当前状态（2026-11-22，终审）**：DBeaver CE 复刻计划的**全部可做项已落地**（27 次提交、356 个测试，每项四道验证）—— 8 个引擎（SQLite / Redis 内置，PG / MySQL / MariaDB / MSSQL / Oracle / DM8 插件）、多结果集 tab、表设计器可执行、索引/外键/CHECK 约束与注释编辑器、四格式导入、参数化查询、编辑器查找替换/模板/错误定位/撤销重做、数据编辑增强、数据传输、数据对比、结构迁移脚本、全库 DDL 生成、ER 图 SVG 导出、会话/锁/监控视图、事务隔离级别、运行中查询面板、驱动路径管理、Redis 键浏览与元素级编辑与命令控制台。**剩余项全部有明确阻塞原因**（Viva 框架限制 / dbcore 内核要求 / 产品定位），逐条见 [`docs/dbeaver-ce-gap-analysis.md`](docs/dbeaver-ce-gap-analysis.md)。下方日志按时间顺序记录每一批功能。
+> **当前状态（2026-11-22）**：DBeaver CE 复刻计划的**全部可做项已落地**（28 次提交、375 个测试，每项四道验证）—— 8 个引擎（SQLite / Redis 内置，PG / MySQL / MariaDB / MSSQL / Oracle / DM8 插件）、多结果集 tab、表设计器可执行、索引/外键/CHECK 约束与注释编辑器、四格式导入、参数化查询、**编辑器原地着色**（经 `viva-local/` 的框架扩展）、查找替换/模板/错误定位/撤销重做/代码模式、数据编辑增强、数据传输、数据对比、结构迁移脚本、全库 DDL 生成、ER 图 SVG 导出、会话/锁/监控视图、事务隔离级别、运行中查询面板、枚举类型源码、分区级数据浏览、驱动路径管理、Redis 键浏览与元素级编辑与命令控制台。**剩余项全部有明确阻塞原因**（Viva 框架限制 / dbcore 内核要求 / 产品定位），逐条见 [`docs/dbeaver-ce-gap-analysis.md`](docs/dbeaver-ce-gap-analysis.md)。下方日志按时间顺序记录每一批功能。
 
 VivaStudio 是"核心只内置 SQLite，其他引擎走进程插件"的轻量客户端。发布包必须包含两个可执行文件：
 
@@ -142,6 +142,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **CHECK 约束编辑器**：结构页新增「约束」子标签，列出表的 CHECK 约束并可新建/删除（两段确认）。对话框实时显示将要执行的语句（`ALTER TABLE … ADD CONSTRAINT … CHECK (…)`），删除按引擎方言（MySQL 用 `DROP CHECK`，其余 `DROP CONSTRAINT`）。**SQLite 明确说明限制**——它的 CHECK 子句写在表定义里、没有约束目录，增删需重建表（归表设计器），不发出会失败的语句（`checkfk.go` / `checkfk_ui.go`）。
 
 - **SQL 编辑器代码模式**：编辑器进入内核的代码模式——**回车保持上一行缩进、括号自动配对**；快捷键 **Tab 缩进 / Shift+Tab 反缩进 / Ctrl+/ 切换行注释 / Alt+↑/↓ 上下移动行**，工具栏也有「缩进」「注释」两个按钮。行为由内核的 `text.CodeOptions` 与 `CodeEditorCommand` 提供，与平台上的其它代码编辑器一致（`sqlcode.go`）。
+
+- **SQL 编辑器原地着色**（编辑时实时高亮）：关键字、字符串、数字、注释、变量各用自己的颜色，光标与选区仍由框架绘制在其上。工具栏「着色」开关控制，原只读高亮视图保留为对照用的「高亮视图」。**这需要框架的一处扩展**：Viva 的 `components.TextareaSnapshot` 有私有的 `paintLine`（逐行自绘）钩子，但未导出、`ui` 层也未透出。仓库内新增 `viva-local/`（框架 v0.6.5 的本地副本，812 文件）并以 `go.mod` 的 `replace` 指向它，只做两处改动：导出 `PaintLine`、给 `ui.Field` 加同名字段。框架本就有 run 级绘制（`gfx.Canvas.LabelRuns`），缺的只是这个入口（`sqlruns.go`、`viva-local/README.vivastudio.md`）。
 
 - **枚举类型源码查看**：树中枚举类型节点右键「查看源码」→ 新控制台打开 `CREATE TYPE … AS ENUM (…)`。定义由内核报告的标签（按声明顺序）合成，标签中的单引号按字面量规则转义；无标签的类型只给出说明而不写出半截语句（`enumsrc.go`）。视图源码此前已具备（内核 `ViewDefinition`，含物化视图）。
 

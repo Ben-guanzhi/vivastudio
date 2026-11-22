@@ -28,7 +28,7 @@
 | 表设计器可执行（ALTER/CREATE 真发服务器） | ✅ | `designer.go` `designerDDL`；`app.go` `designApply` effect；`designer_ui.go` 两步确认 |
 | XLSX/JSON/XML 导入 | ✅ | `importfmt.go` `parseImportFile`；`db.go` 导入 effect（单事务） |
 | 参数化查询 | ✅ | `params.go` `sqlParamNames` / `rewriteSQLParams`（绑定而非拼接） |
-| **原生可编辑着色编辑器** | ⏸ **受阻** | `sqleditor.go` 是**只读镜像视图**（`ReadOnly: true`）。框架侧 `components.CodeEditor` 只有 `Paint` 与 `Pointer`（仅滚动条），**没有文本选择/光标定位/输入能力**；`ui.Field` 的 `HideEditorText` 让组件自绘但只有无 run 级的普通文本。着色本身可用（`highlight.go` 词法器 + GPU 着色），**输入无法路由给着色视图**——需 Viva 上游支持 |
+| **原生可编辑着色编辑器** | ✅ | `sqlruns.go` + `viva-local/` 的框架扩展：编辑时实时高亮。**原先受阻的原因已查明并绕过**——Viva 的 `components.TextareaSnapshot` 有一个**私有的** `paintLine`（逐行自绘）钩子，未导出、`ui` 层也未透出；框架本就有 run 级绘制（`gfx.Canvas.LabelRuns`），缺的只是这个入口。仓库内以 `viva-local/`（v0.6.5 的本地副本）+ `go.mod` 的 `replace` 指向它，只做两处改动：导出 `PaintLine`、给 `ui.Field` 加同名字段 |
 | 数据编辑增强 | ✅ | `batchedit_ui.go` 批量编辑；`app.go` `openCellViewer`；`editor_undo.go` 撤销/重做 |
 | 数据传输 | ✅ | `transfer_ui.go` 向导；`db.go` `transferRows`（分批 + 事务 + 回滚） |
 | 会话/锁管理 | ✅ | `sessions.go` `sessionListSQL`；`locks.go` `lockListSQL`；`sessions_ui.go` kill 两段确认 |
@@ -58,7 +58,7 @@
 | 格式化 | ✅ |
 | 补全 | ✅ 关键字 / 表 / 列 / 别名 |
 | **代码模式** | ✅ 自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动 |
-| **原地可编辑着色** | ⏸ **受阻**：见第 2.1 节的框架侧证据 |
+| **原地着色** | ✅ 编辑时实时高亮（经 `viva-local/` 的框架扩展，见第 2.1 节） |
 
 ### Phase 2 —— 数据编辑与传输 ✅
 - **导入**：CSV / XLSX / JSON / XML（按扩展名识别、缺表建表、单事务原子完成）。
@@ -115,9 +115,9 @@
 
 | 类别 | 项 | 阻塞原因 |
 |---|---|---|
-| 框架限制 | 编辑器原地可编辑着色 | Viva 0.6.5 声明式层无法把原生输入路由给 `components.CodeEditor`；需上游支持或自建 `text.Editor` 输入层 |
 | 框架限制 | 结果网格行色标记、粘贴块 | `ui.Table` 的 `TableSource` 只出文本，无逐行样式位、无粘贴事件 |
 | 框架限制 | ER 图导出 PNG | `gfx.Canvas` 无像素回读 / 导出 API；已改导出 SVG（矢量，更实用） |
+| 框架限制 | 编辑器折叠、多光标 | 框架未给文本区暴露这两个能力（其余编辑体验已通过 `viva-local/` 的扩展补齐） |
 | 内核要求 | 更多引擎 | 需先在 dbcore 内核写驱动，超出本仓库范围 |
 | 内核要求 | 包 / 作业 / 同义词 | `ExtraMetadataReader` 无对应方法，引擎目录里也没有这些对象 |
 | 内核要求 | MySQL 的表 / 列注释编辑 | 注释存在表 / 列定义里，改动等于重写定义（已归表设计器） |
@@ -135,6 +135,7 @@
 - **i18n 覆盖守卫**：新增 UI 文件必须加入 `i18n_coverage_test.go` 的清单，新增中文串必须进 `i18n.go`；CI 会因此失败。
 - **每项改动四道验证**：`go build ./...`、`go vet ./...`、`go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .`、`go test ./...`（剪贴板相关的三个 flake 测试在 CI 中显式跳过）。
 - **插件模块独立验证**：`GOWORK=off` 下于 `cmd/viva-sqlplugin` 单独 build / vet / test。
+- **UI 框架是本地副本**：`go.mod` 的 `replace github.com/vivaui/viva => ./viva-local` 指向仓库内的框架副本（v0.6.5）。它只为两处改动（导出 `components.TextareaSnapshot.PaintLine`、给 `ui.Field` 加同名字段），其余与上游一致。**升级框架或改这处扩展时，先读 [`viva-local/README.vivastudio.md`](../viva-local/README.vivastudio.md)**（含同步上游的完整步骤）；上游合并后可删掉 `replace` 与该目录。
 
 ---
 
