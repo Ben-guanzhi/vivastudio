@@ -225,6 +225,63 @@ func TestMultiExportNamesATruncatedTable(t *testing.T) {
 	}
 }
 
+// TestSingleResultExportSaysItWasCapped covers the other half of the fix.
+// A single-result export comes from the grid, so it does inherit the grid's
+// display bound - which is honest only if the export says so. Silence here
+// is what made the multi-table case a data-loss bug rather than a limit.
+func TestSingleResultExportSaysItWasCapped(t *testing.T) {
+	m := newTestModel(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "capped.csv")
+
+	// A grid result that hit the display cap.
+	m.result = &resultView{Columns: []string{"id"}, Rows: make([][]string, rowCap), Trunc: true}
+	m.exportPath = path
+	m.exportKind = "csv"
+	m.doExport()
+
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the file should still be written: %v", err)
+	}
+	if m.exportNote == "" {
+		t.Fatal("a capped export said nothing about being capped")
+	}
+	if !strings.Contains(m.exportNote, "多表导出向导") {
+		t.Fatalf("the note does not point at the way to get a full file: %q", m.exportNote)
+	}
+
+	// A complete export needs no such notice.
+	m.result = &resultView{Columns: []string{"id"}, Rows: [][]string{{"1"}}}
+	m.exportNote = ""
+	m.doExport()
+	if m.exportNote != "" {
+		t.Fatalf("a full export complained anyway: %q", m.exportNote)
+	}
+}
+
+// TestOpenExportWarnsBeforeTheFileIsNamed puts the notice where it can
+// still change what the user does: the dialog says the grid is capped
+// before a file name is chosen, not after the short file is written.
+func TestOpenExportWarnsBeforeTheFileIsNamed(t *testing.T) {
+	m := newTestModel(t)
+	m.result = &resultView{Columns: []string{"id"}, Rows: make([][]string, rowCap), Trunc: true}
+	m.openExport("csv")
+	if !m.exportOpen {
+		t.Fatal("the dialog did not open")
+	}
+	if m.exportNote == "" {
+		t.Fatal("the dialog opened on a capped grid without saying so")
+	}
+
+	// A complete result gets no notice.
+	m.exportNote = ""
+	m.result = &resultView{Columns: []string{"id"}, Rows: [][]string{{"1"}}}
+	m.openExport("csv")
+	if m.exportNote != "" {
+		t.Fatalf("a complete grid was warned about anyway: %q", m.exportNote)
+	}
+}
+
 // bulkRows renders n VALUES tuples for a seed.
 func bulkRows(n int) string {
 	tuples := make([]string, n)

@@ -736,6 +736,9 @@ type model struct {
 	// bound. The wizard lists them: a short file that says nothing is the
 	// failure this field exists to prevent.
 	multiDropped []string
+	// exportNote records that a single-result export inherited the grid's
+	// display bound, so a test and the dialog can state it.
+	exportNote string
 
 	// last connect failure (the toast shows it; this keeps it inspectable)
 	connectErr string
@@ -3914,6 +3917,14 @@ func (m *model) openExport(kind string) {
 	m.exportKind = kind
 	m.exportPath = ""
 	m.exportErr = ""
+	// The warning is decided when the dialog opens, not after the file is
+	// written: a user who is about to export a capped grid should learn that
+	// before choosing a file name, not after.
+	if m.result.Trunc {
+		m.exportNote = gridTruncationWarning(rowCap)
+	} else {
+		m.exportNote = ""
+	}
 	m.exportOpen = true
 }
 
@@ -3982,9 +3993,11 @@ func (m *model) doExport() {
 	// grid carries that bound silently — the reader of the file cannot tell
 	// a full export from a truncated one — so the export says it out loud.
 	if m.result.Trunc {
-		m.toast.Show(tr("导出已截断"), gridTruncationWarning(rowCap), ui.ToastWarning)
+		m.exportNote = gridTruncationWarning(rowCap)
+		m.toast.Show(tr("导出已截断"), m.exportNote, ui.ToastWarning)
 		return
 	}
+	m.exportNote = ""
 	m.toast.Show(tr("已导出"), path, ui.ToastSuccess)
 }
 

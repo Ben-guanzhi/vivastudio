@@ -1210,6 +1210,10 @@ func (m *model) exportDialog(c ui.C) {
 			if m.exportErr != "" {
 				ui.Text(c, m.exportErr).FontSize(12).Color(theme.Danger)
 			}
+			// A capped grid exports capped: say it before the file is named.
+			if m.exportNote != "" {
+				ui.Text(c, m.exportNote).FontSize(11).Color(theme.Accent)
+			}
 			ui.Text(c, tr("NULL 导出为空字段（CSV）/ null（JSON）；结果与网格一致。")).FontSize(11).Muted()
 		})
 	}, func() {
