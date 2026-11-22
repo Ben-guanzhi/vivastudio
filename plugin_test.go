@@ -68,6 +68,17 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 		out.Flush()
 		wmu.Unlock()
 	}
+	// A streaming reply is several frames under one id: the batches, then
+	// the terminal frame. The host's CallStream retires the stream on Done.
+	sendStream := func(result interface{}, done bool) {
+		payload, _ := json.Marshal(result)
+		resp := plugindriver.Response{ID: req.ID, Result: payload, Done: done}
+		frame, _ := json.Marshal(resp)
+		wmu.Lock()
+		fmt.Fprintf(out, "%s\n", frame)
+		out.Flush()
+		wmu.Unlock()
+	}
 	switch req.Method {
 	case plugindriver.MethodPing:
 		send("pong", "", "")
@@ -96,6 +107,30 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 				{map[string]any{"k": "int", "i": 2}, map[string]any{"k": "null"}},
 			},
 		}, "", "")
+	case plugindriver.MethodConnQueryStream:
+		var p plugindriver.ConnStreamParams
+		json.Unmarshal(req.Params, &p)
+		if strings.Contains(p.SQL, "BOOM") {
+			send(nil, "the fake exploded", dbcore.ErrCodeNotSupported)
+			return
+		}
+		cols := []plugindriver.ColumnPayload{{Name: "id", Type: "INTEGER"}, {Name: "name", Type: "TEXT"}}
+		// One row per frame: the stream is genuinely incremental, and the
+		// host must assemble the frames into one result.
+		rows := [][]plugindriver.CellPayload{
+			{{Kind: "int", Int: 1}, {Kind: "text", Text: "one"}},
+			{{Kind: "int", Int: 2}, {Kind: "null"}},
+		}
+		for i, row := range rows {
+			f := plugindriver.StreamFrame{Rows: [][]plugindriver.CellPayload{row}}
+			if i == 0 {
+				f.Columns = cols
+			}
+			sendStream(f, false)
+		}
+		sendStream(plugindriver.ConnQueryResult{
+			Columns: []plugindriver.ConnColumn{{Name: "id", Type: "INTEGER"}, {Name: "name", Type: "TEXT"}},
+		}, true)
 	case plugindriver.MethodConnBrowse:
 		send(plugindriver.ConnQueryResult{
 			Columns: []plugindriver.ConnColumn{{Name: "id", Type: "INTEGER"}},
@@ -113,10 +148,18 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 }
 `
 
-func buildFakePlugin(t *testing.T) string {
+// buildFakePlugin builds the test plugin. legacy drops the streaming case,
+// standing in for a plugin written before the wire protocol gained one: the
+// host must fall back to the non-streaming method instead of hanging.
+func buildFakePlugin(t *testing.T, legacy bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	src := fakePluginSource
+	if legacy {
+		src = strings.Replace(src,
+			"case plugindriver.MethodConnQueryStream:",
+			"case \"plugin.oldNoStream\":", 1)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o644); err != nil {
 		t.Fatalf("write plugin: %v", err)
 	}
@@ -150,7 +193,7 @@ func buildFakePlugin(t *testing.T) string {
 }
 
 func TestPluginEngineEndToEnd(t *testing.T) {
-	binary := buildFakePlugin(t)
+	binary := buildFakePlugin(t, false)
 
 	dir := t.TempDir()
 	old := profileDirOverride
@@ -224,6 +267,45 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 	}
 	_ = driver2
 	pluginHosts.releaseHost(binary, nil)
+}
+
+// TestPluginWithoutStreamingFallsBack covers a plugin written before the wire
+// protocol gained a streaming method. The host asks for the stream, the old
+// plugin answers "unknown method", and the kernel's fallback retries the
+// plain method — the query must still come back, and must not hang.
+func TestPluginWithoutStreamingFallsBack(t *testing.T) {
+	binary := buildFakePlugin(t, true)
+	dir := t.TempDir()
+	old := profileDirOverride
+	profileDirOverride = dir
+	t.Cleanup(func() { profileDirOverride = old })
+	t.Setenv("VIVASTUDIO_PLUGIN_FAKESQL", binary)
+
+	m := newTestModel(t)
+	driver := open(t, m)
+	clickName(t, driver, "连接…")
+	m.editing.Name = "fake"
+	m.editing.Kind = "fakesql"
+	m.editing.Host = "localhost"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickName(t, driver, "保存并连接")
+	settle(t, driver, func() bool { return m.activeConn() != nil || m.connectErr != "" })
+	if m.activeConn() == nil {
+		t.Fatalf("the plugin connection never adopted (err=%q)", m.connectErr)
+	}
+
+	m.query.SetText("SELECT id, name FROM parts")
+	m.runEditor()
+	settle(t, driver, func() bool { return !m.running && (m.result != nil || m.runErr != "") })
+	if m.runErr != "" {
+		t.Fatalf("a legacy plugin lost its read after the fallback: %q", m.runErr)
+	}
+	if m.result == nil || len(m.result.Rows) != 2 || m.result.Rows[1][1] != NULLMark {
+		t.Fatalf("the fallback returned the wrong rows: %+v", m.result)
+	}
+	m.disconnect()
 }
 
 var _ = context.Background

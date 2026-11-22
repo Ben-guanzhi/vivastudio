@@ -124,6 +124,19 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		}
 		send(nil, err.Error(), code)
 	}
+	// sendStream writes one streamed frame: the host reads several frames
+	// under one id until the Done one retires the stream. A non-terminal
+	// frame's result is a StreamFrame (the first carries the columns), while
+	// the terminal frame's result is a ConnQueryResult (the aggregates).
+	sendStream := func(result any, done bool) {
+		payload, _ := json.Marshal(result)
+		resp := plugindriver.Response{ID: req.ID, Result: payload, Done: done}
+		frame, _ := json.Marshal(resp)
+		wmu.Lock()
+		fmt.Fprintln(out, string(frame))
+		_ = out.Flush()
+		wmu.Unlock()
+	}
 	ctx := context.Background()
 
 	switch req.Method {
@@ -255,6 +268,76 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 			return
 		}
 		send(toConnResult(res), "", "")
+
+	case plugindriver.MethodConnQueryStream:
+		// One wire method, many frames: walk the kernel's streaming cursor
+		// and hand each batch over as its own frame. The rows are never held
+		// whole on the plugin side, which is the point — a big read through
+		// a plugin used to be materialized by Execute and cut off at the
+		// kernel's 10,000-row cap.
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		sq, isStream := (*drv).(dbcore.StreamQuerier)
+		if !isStream {
+			send(nil, "engine has no streaming query", dbcore.ErrCodeNotSupported)
+			return
+		}
+		var p plugindriver.ConnStreamParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			send(nil, "bad queryStream params: "+err.Error(), "ERR_INVALID_ARG")
+			return
+		}
+		start := time.Now()
+		var columns []plugindriver.ColumnPayload
+		first := true
+		final, err := sq.QueryStream(ctx, p.SQL, p.Batch, func(b dbcore.StreamBatch) (bool, error) {
+			f := plugindriver.StreamFrame{}
+			if first {
+				for _, col := range b.Columns {
+					key := ""
+					if col.IsPrimaryKey {
+						key = "PK"
+					}
+					columns = append(columns, plugindriver.ColumnPayload{
+						Name: col.Name, Type: col.Type, Nullable: col.Nullable, Key: key,
+					})
+				}
+				f.Columns = columns
+				first = false
+			}
+			for _, row := range b.Rows {
+				cells := make([]plugindriver.CellPayload, len(row))
+				for i, v := range row {
+					cells[i] = plugindriver.EncodeValue(v)
+				}
+				f.Rows = append(f.Rows, cells)
+			}
+			sendStream(f, false)
+			return true, nil
+		})
+		if err != nil {
+			fail(err)
+			return
+		}
+		// The terminal frame carries the aggregates in the shape the host's
+		// Conn.QueryStream decodes into ConnQueryResult. Keep the column
+		// metadata here too: a read that emitted no batch still names its
+		// columns.
+		out := &plugindriver.ConnQueryResult{
+			RowsAffected: final.AffectedRows,
+			DurationMS:   final.DurationMS,
+		}
+		for _, col := range columns {
+			out.Columns = append(out.Columns, plugindriver.ConnColumn{
+				Name: col.Name, Type: col.Type, Nullable: col.Nullable, Key: col.Key,
+			})
+		}
+		if out.DurationMS == 0 {
+			out.DurationMS = time.Since(start).Milliseconds()
+		}
+		sendStream(out, true)
 
 	case plugindriver.MethodConnBrowse:
 		drv, ok := s.driverOf(req, send)

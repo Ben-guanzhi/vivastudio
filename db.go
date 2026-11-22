@@ -448,11 +448,12 @@ func (c *dbConn) execOneArgs(ctx context.Context, sql string, args ...dbcore.Val
 	// transaction the stream would route around, and the stream takes no
 	// arguments — so a parameterized read keeps the plain path.
 	//
-	// A plugin connection keeps the plain path too: the stream would go
-	// over the wire as the protocol's streaming method, and the plugin
-	// process does not answer that method. Asking anyway leaves the call
-	// waiting for a reply that never comes.
-	if tx == nil && len(args) == 0 && c.pluginConn == nil && dbcore.IsReadQuery(sql) {
+	// The plugin process answers the protocol's streaming method now, so a
+	// plugin connection streams too. An older plugin that predates the
+	// method answers "unknown method" and the kernel's wire fallback retries
+	// the kernel spelling before giving up — the read still works either
+	// way.
+	if tx == nil && len(args) == 0 && dbcore.IsReadQuery(sql) {
 		if _, ok := c.Driver.(dbcore.StreamQuerier); ok {
 			return c.streamQuery(ctx, sql, nil)
 		}
@@ -554,6 +555,14 @@ func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultV
 	}
 	v := &resultView{}
 	start := time.Now()
+	// Only a plugin can fail before the first batch: its process predates
+	// the wire protocol's streaming method and answers "unknown method".
+	// The kernel's fallback retries one spelling, but an old enough plugin
+	// knows neither, so the stream fails here — before any row was handed
+	// over. That is safe to retry as a plain Execute. Once a batch has
+	// arrived there is no going back: the rows are already in the view, and
+	// replaying them through Execute would double them.
+	batches := 0
 	// The streamed result may hold more rows than the grid's display cap: the
 	// stream reads the cursor row by row, so the kernel's materialization
 	// limit does not apply, and the rows that do not fit the screen are
@@ -589,10 +598,25 @@ func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultV
 		if emit != nil {
 			emit(v, false)
 		}
+		batches++
 		return true, nil
 	})
 	v.Elapsed = time.Since(start)
 	if err != nil {
+		if c.pluginConn != nil && batches == 0 {
+			// An older plugin knows neither streaming spelling. Nothing was
+			// emitted yet, so a plain read is a clean retry — this is what
+			// keeps a plugin written before this method existed working.
+			sqlD, ok := c.Driver.AsSQL()
+			if !ok {
+				return v, err
+			}
+			res, execErr := sqlD.Execute(ctx, sql)
+			if execErr != nil {
+				return v, execErr
+			}
+			return viewOf(res), nil
+		}
 		return v, err
 	}
 	if final != nil && final.AffectedRows > 0 {
