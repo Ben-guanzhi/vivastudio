@@ -107,7 +107,16 @@
 | `lineStartOffset` 返回字节偏移 | 编辑器 `text.Range` 是 rune 索引，跳转选错位置 | 统一为 rune（`39e56f3`） |
 | 查找的上下移动用 `Caret()`（选区末端） | 在选中匹配上按「上一个」不移动 | 改用选区起点（`7b8b631`） |
 | `erSVG` 的默认样式分支覆盖调用方的标题 | 导出的 SVG 丢标题 | 只补缺失的颜色字段（`44d7dad`） |
-| 隔离级别直接比对 `dbcore.KindPostgres` | 宿主侧用 `"postgresql"`，PostgreSQL 走错分支发出错误语句 | 经 `dbcoreKind()` 归一（`cec950e`） |
+| **方言名未归一（一族）** | profile 带的是用户拼写（`postgresql`/`mariadb`），内核 kind 是 `postgres`/`mysql`；`sessions.go`/`locks.go`/`indexfk.go`/`ddlgen.go`/`designer.go` 直接比对原始名 | 新增 `kernelKind` 作为唯一解析入口，所有生成器经它；两个重复的本地 helper（`commentEngineKind`/`isolationEngineKind`）折叠进它（`b8f1c7a`） |
+| ├ 会话/锁视图列 `case "mysql"` | **MariaDB 连接拿到空白的会话表与锁视图**（功能看起来坏了，而非不支持） | 归一后 mariadb 落到 mysql 分支 |
+| ├ 索引/外键 DDL 比对原始方言名 | **MariaDB 收到 `DROP INDEX "s"."i"` / `DROP CONSTRAINT`**，其服务器直接拒绝 | 归一后与 mysql 同形 |
+| └ 迁移/设计器比对原始方言名 | MariaDB 走错方言分支（该用 `MODIFY COLUMN` 处发了 `ALTER COLUMN TYPE`） | 归一 |
+| MySQL/MSSQL 的 `DROP INDEX` 漏 `ON table` | 该语法本就要求带表名，裸形式被服务器拒绝 | 按引擎补 `ON tbl`（`b8f1c7a`） |
+| SQLite 被当作支持 `DROP FOREIGN KEY` | 它的外键写在表定义里、无此语句，编辑器递给它一条不可能工作的语句 | 返回空语句 + 界面说明（`b8f1c7a`） |
+| DM8 的 `DROP INDEX` 与 `COMMENT ON` 归类不一致 | 同一引擎在两个生成器里被当成不同方言 | 依内核 `sqltext` 的 `case Oracle, DM`（注明已对真实 DM8 验证）统一（`93cbdde`） |
+| 隔离级别/注释控件对 KV 也显示 | Redis 没有事务可隔离、没有对象注释，控件按「不是 sqlite」判定被误显示 | 改为按有证据的引擎白名单；不支持就不显示该控件（`b8f1c7a`） |
+
+**这一族缺陷的共同根因**：把「引擎的用户拼写」当作「内核的 kind」用。`kernelKind` 收口后，两个测试把结论钉死：`TestEngineCapabilityMatrixPerKind` 固定每个引擎在每条能力上的归属，`TestMariaDBMatchesMySQLEverywhere` 断言 MariaDB 在索引/外键/CHECK 删除、表设计器与迁移脚本上都拿到与 MySQL **逐字相同**的语句。新引擎接入时按矩阵逐列补齐，漏归一的名字一出现就会让测试失败。
 
 ---
 

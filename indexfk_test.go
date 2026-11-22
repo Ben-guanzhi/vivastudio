@@ -212,6 +212,62 @@ func TestIndexKindLabel(t *testing.T) {
 	}
 }
 
+// TestMariaDBMatchesMySQLEverywhere is the regression guard for the whole
+// dialect-normalization family: MariaDB speaks the MySQL protocol, so every
+// generator must hand it the exact statement MySQL gets. Before kernelKind,
+// each generator that compared the raw name gave "mariadb" the standard-SQL
+// spelling instead — a statement MariaDB's own server rejects.
+func TestMariaDBMatchesMySQLEverywhere(t *testing.T) {
+	// index / foreign-key / check drops
+	for _, fn := range []struct {
+		name string
+		call func(dialect string) string
+	}{
+		{"dropIndex", func(d string) string { return dropIndexDDL("app", "t", "i", d) }},
+		{"dropFK", func(d string) string { return dropForeignKeyDDL("app", "t", "fk", d) }},
+		{"dropCheck", func(d string) string { return dropCheckDDL("app", "t", "c", d) }},
+	} {
+		if got, want := fn.call("mariadb"), fn.call("mysql"); got != want {
+			t.Errorf("%s: mariadb = %q, want mysql's %q", fn.name, got, want)
+		}
+	}
+
+	// the designer's column change: MySQL spells it MODIFY COLUMN, the
+	// standard engines ALTER COLUMN TYPE. MariaDB must get MODIFY.
+	orig := []dbcore.ColumnInfo{{Name: "age", Type: "INT", Nullable: true}}
+	draft := []colDraft{{Name: "age", Type: "BIGINT", Nullable: true}}
+	my, _ := designerDDL("app", "users", orig, draft, "mysql")
+	mdb, _ := designerDDL("app", "users", orig, draft, "mariadb")
+	if !strings.Contains(my, "MODIFY COLUMN") {
+		t.Fatalf("mysql designer lost MODIFY: %q", my)
+	}
+	if mdb != my {
+		t.Errorf("mariadb designer = %q, want mysql's %q", mdb, my)
+	}
+
+	// the migration script's type change: the two sides must actually
+	// differ, or the diff is empty and there is nothing to assert
+	left := []schemaNode{{Name: "app", Tables: []tableNode{{Name: "t", Columns: []dbcore.ColumnInfo{{Name: "age", Type: "BIGINT"}}}}}}
+	right := []schemaNode{{Name: "app", Tables: []tableNode{{Name: "t", Columns: []dbcore.ColumnInfo{{Name: "age", Type: "INT"}}}}}}
+	diff := diffSchemas(left, right)
+	gmy := strings.Join(generateMigrationSQL(diff, "mysql").Statements, "|")
+	gmdb := strings.Join(generateMigrationSQL(diff, "mariadb").Statements, "|")
+	if !strings.Contains(gmy, "MODIFY COLUMN") {
+		t.Fatalf("mysql migration lost MODIFY: %q", gmy)
+	}
+	if gmdb != gmy {
+		t.Errorf("mariadb migration = %q, want mysql's %q", gmdb, gmy)
+	}
+
+	// session and lock SQL must exist for MariaDB, not fall through to none
+	if _, ok := sessionListSQL("mariadb"); !ok {
+		t.Error("mariadb has no session SQL")
+	}
+	if _, ok := lockListSQL("mariadb"); !ok {
+		t.Error("mariadb has no lock SQL")
+	}
+}
+
 // TestDropIndexDDLGroupsDMWithOracle records the one place the kernel itself
 // resolves an ambiguity: DM8's index catalog is Oracle-shaped (sqltext's
 // "case Oracle, DM", checked against a live DM8), so its DROP INDEX names the
@@ -232,27 +288,37 @@ func TestDropIndexDDLGroupsDMWithOracle(t *testing.T) {
 // and it catches a name that skips normalization the moment one appears —
 // a raw "mariadb" that fell into the standard branch used to produce a
 // statement its own server rejects.
+//
+// The columns match the engine-by-capability table in
+// docs/dbeaver-ce-gap-analysis.md one for one, so the two cannot drift: a
+// cell that changes in the code fails here, and a cell claimed in the table
+// that the code does not deliver fails here too.
 func TestEngineCapabilityMatrixPerKind(t *testing.T) {
 	cases := []struct {
-		engine    string
-		sessions  bool
-		isolation bool
-		comment   bool
-		check     bool
-		monitor   bool
+		engine             string
+		sessions, locks    bool
+		monitor, isolation bool
+		comment, check     bool
+		partition          bool
 	}{
-		{"postgresql", true, true, true, true, true},
-		{"mysql", true, true, true, true, true},
-		{"mariadb", true, true, true, true, true},
-		{"mssql", true, true, true, true, true},
-		{"oracle", true, true, true, true, false},
-		{"dm", false, false, true, false, false},
-		{"sqlite", false, false, false, false, false},
-		{"redis", false, false, false, false, false},
+		{"postgresql", true, true, true, true, true, true, true},
+		{"mysql", true, true, true, true, true, true, true},
+		{"mariadb", true, true, true, true, true, true, true},
+		{"mssql", true, true, true, true, true, true, false},
+		{"oracle", true, true, false, true, true, true, false},
+		{"dm", false, false, false, false, true, false, false},
+		{"sqlite", false, false, false, false, false, false, false},
+		{"redis", false, false, false, false, false, false, false},
 	}
 	for _, c := range cases {
 		if _, ok := sessionListSQL(c.engine); ok != c.sessions {
 			t.Errorf("%s sessions = %v, want %v", c.engine, ok, c.sessions)
+		}
+		if _, ok := lockListSQL(c.engine); ok != c.locks {
+			t.Errorf("%s locks = %v, want %v", c.engine, ok, c.locks)
+		}
+		if got := monitorSupported(c.engine); got != c.monitor {
+			t.Errorf("%s monitor = %v, want %v", c.engine, got, c.monitor)
 		}
 		if got := isolationSupported(c.engine); got != c.isolation {
 			t.Errorf("%s isolation = %v, want %v", c.engine, got, c.isolation)
@@ -263,8 +329,10 @@ func TestEngineCapabilityMatrixPerKind(t *testing.T) {
 		if got := checkSupported(c.engine); got != c.check {
 			t.Errorf("%s check = %v, want %v", c.engine, got, c.check)
 		}
-		if got := monitorSupported(c.engine); got != c.monitor {
-			t.Errorf("%s monitor = %v, want %v", c.engine, got, c.monitor)
+		// A partition is "browsable" when the engine can reach its rows.
+		plan := planPartitionBrowse("s", "t", "p", "", c.engine)
+		if got := plan.Kind != partitionBrowseUnsupported; got != c.partition {
+			t.Errorf("%s partition = %v, want %v", c.engine, got, c.partition)
 		}
 	}
 }
