@@ -71,6 +71,9 @@ func (m *model) page(c ui.C) {
 	if m.sessKillKey.gen > 0 && m.sessKillKey.conn != nil {
 		ui.Effect(c, m.sessKill, m.sessKillKey)
 	}
+	if m.lockKey.gen > 0 && m.lockKey.conn != nil {
+		ui.Effect(c, m.lockList, m.lockKey)
+	}
 	if m.cmpKey.gen > 0 && m.cmpKey.left != nil && m.cmpKey.right != nil {
 		ui.Effect(c, m.cmp, m.cmpKey)
 	}

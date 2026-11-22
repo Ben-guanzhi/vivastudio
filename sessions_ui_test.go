@@ -81,3 +81,40 @@ func TestSessionKillTwoStepFlow(t *testing.T) {
 		t.Fatalf("sqlite kill should refuse with a message: pending=%q err=%q", m.sessKillPending, m.sessErr)
 	}
 }
+
+func TestLocksPaneFlow(t *testing.T) {
+	m := newTestModel(t)
+	// A synthetic MySQL connection: the arm path only reads the engine kind.
+	conn := &dbConn{Profile: connProfile{Name: "fake-mysql", Kind: "mysql"}}
+	m.conns[conn.Profile.Name] = conn
+	m.activeKey = conn.Profile.Name
+
+	m.startLocks()
+	if !m.lockLoading || m.sessMode != "locks" || m.tab != tabSessions {
+		t.Fatalf("locks not started: loading=%v mode=%q tab=%v", m.lockLoading, m.sessMode, m.tab)
+	}
+	if m.lockKey.conn != conn || m.lockKey.gen == 0 {
+		t.Fatalf("lock key = %+v", m.lockKey)
+	}
+
+	// The kill path in the locks view reuses the session kill statements.
+	m.lockRows = []lockInfo{{ID: "88", User: "u", Granted: "no", Kind: "mysql"}}
+	m.sessKillPending = "88"
+	m.confirmKillSession("88")
+	if m.sessKillPending != "" || m.sessKillKey.gen == 0 || m.sessKillKey.sql != "KILL 88" {
+		t.Fatalf("lock kill not armed: pending=%q gen=%d sql=%q", m.sessKillPending, m.sessKillKey.gen, m.sessKillKey.sql)
+	}
+
+	// SQLite refuses the lock view with an explicit message.
+	sqliteConn := &dbConn{Profile: connProfile{Name: "fake-sqlite", Kind: builtInKind}}
+	m.conns[sqliteConn.Profile.Name] = sqliteConn
+	m.activeKey = sqliteConn.Profile.Name
+	m.lockLoading = false // the first read landed; the guard clears per run
+	m.startLocks()
+	if m.sessMode != "locks" || m.lockKey.conn != sqliteConn {
+		t.Fatalf("locks not restarted: mode=%q key=%+v", m.sessMode, m.lockKey)
+	}
+	if _, ok := lockListSQL(builtInKind); ok {
+		t.Fatal("sqlite should not offer a lock list")
+	}
+}

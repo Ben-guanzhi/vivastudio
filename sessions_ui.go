@@ -17,22 +17,38 @@ import (
 // not read yet (SQLite: no session model; DM: view not wired).
 var errSessionsUnsupported = errors.New("此引擎不支持会话查看")
 
-// sessionsPane renders the session list for the active connection.
+// errLocksUnsupported marks engines whose lock view this client does not read
+// (SQLite locks at the database level only; DM's view is not wired).
+var errLocksUnsupported = errors.New("此引擎不支持锁监视")
+
+// sessionsPane renders the 会话/锁 views for the active connection.
 func (m *model) sessionsPane(c ui.C) {
 	theme := c.Theme()
+	loading := m.sessLoading
+	if m.sessMode == "locks" {
+		loading = m.lockLoading
+	}
 	ui.Column(c).Fill().Gap(6).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(c, tr("会话")).FontSize(14).Bold()
+			m.sessModeButton(c, "sessions", tr("会话视图"))
+			m.sessModeButton(c, "locks", tr("锁视图"))
 			if conn := m.activeConn(); conn != nil {
 				ui.Text(c, engineLabel(conn.Profile.Kind)).FontSize(11).Muted()
 			}
-			if m.sessLoading {
+			if loading {
 				ui.Spinner(c)
 			}
 			ui.Spacer(c)
 			if m.activeConn() != nil {
 				if ui.Button(c, tr("↻ 刷新")).Ghost().Small().Clicked() {
-					c.After(func() { m.startSessions() })
+					c.After(func() {
+						if m.sessMode == "locks" {
+							m.startLocks()
+						} else {
+							m.startSessions()
+						}
+					})
 				}
 			}
 		})
@@ -41,8 +57,10 @@ func (m *model) sessionsPane(c ui.C) {
 			ui.Text(c, tr("连接后查看此数据库的活动会话。")).FontSize(12).Muted()
 		case m.sessErr != "":
 			ui.Text(c, m.sessErr).FontSize(12).Color(theme.Danger)
-		case m.sessLoading:
+		case loading:
 			// The spinner in the header says it; keep the space quiet.
+		case m.sessMode == "locks":
+			m.locksSection(c)
 		case len(m.sessRows) == 0:
 			ui.Text(c, tr("没有其他活动会话。")).FontSize(12).Muted()
 		default:
@@ -68,7 +86,8 @@ func (m *model) sessionsPane(c ui.C) {
 }
 
 // sessionKillControls draws the two-step kill: 结束 arms the row, 确认结束
-// fires, 取消 backs out. Only one row may be armed at a time.
+// fires, 取消 backs out. Only one row may be armed at a time. The same
+// controls end a lock-holding session in the 锁 view.
 func (m *model) sessionKillControls(c ui.C, id string) {
 	if m.sessKillPending == id {
 		if ui.Button(c, tr("确认结束")).Destructive().XSmall().Clicked() {
@@ -82,4 +101,62 @@ func (m *model) sessionKillControls(c ui.C, id string) {
 	if ui.Button(c, tr("结束")).Ghost().XSmall().Tooltip(tr("结束此会话")).Clicked() {
 		m.sessKillPending = id
 	}
+}
+
+// sessModeButton draws one view toggle; the active view reads solid. Clicking
+// a view arms its read (the same gesture DBeaver's monitor views use).
+func (m *model) sessModeButton(c ui.C, mode, label string) {
+	btn := ui.Button(c, label)
+	if m.sessMode == mode {
+		btn = btn.Small()
+	} else {
+		btn = btn.Ghost().XSmall()
+	}
+	if btn.Clicked() {
+		c.After(func() {
+			if mode == "locks" {
+				m.startLocks()
+			} else {
+				m.startSessions()
+			}
+		})
+	}
+}
+
+// locksSection renders the lock/blocking list for the active connection.
+func (m *model) locksSection(c ui.C) {
+	theme := c.Theme()
+	if len(m.lockRows) == 0 {
+		ui.Text(c, tr("没有待处理的锁或阻塞。")).FontSize(12).Muted()
+		return
+	}
+	waiting := 0
+	for i := range m.lockRows {
+		if m.lockRows[i].Granted == "no" {
+			waiting++
+		}
+	}
+	summary := fmt.Sprintf(tr("共 %d 条锁记录 · %d 条等待"), len(m.lockRows), waiting)
+	ui.Text(c, summary).FontSize(11).Muted()
+	ui.Scroll(c).Fill().Gap(2).Children(func() {
+		for i := range m.lockRows {
+			i := i
+			l := &m.lockRows[i]
+			ui.Row(c.KeyInt(i)).FillWidth().Gap(8).Items(ui.Center).PadY(3).Children(func() {
+				ui.Text(c, l.ID).FontSize(11).Mono().Width(90)
+				ui.Text(c, l.User).FontSize(11).Width(110)
+				ui.Text(c, l.LockType).FontSize(11).Muted().Width(120)
+				ui.Text(c, l.Mode).FontSize(11).Width(110)
+				ui.Text(c, l.Target).FontSize(11).Muted().Width(130)
+				if l.Granted == "no" {
+					ui.Text(c, tr("等待中")).FontSize(11).Color(theme.Danger).Width(70)
+				} else {
+					ui.Text(c, tr("已授予")).FontSize(11).Muted().Width(70)
+				}
+				ui.Text(c, firstLine(l.Query)).FontSize(11).Muted().Grow(1)
+				m.sessionKillControls(c, l.ID)
+			})
+		}
+	})
+	ui.Text(c, tr("结束持锁会话会释放其锁并中断该连接的工作；确认前请核对 ID。")).FontSize(10).Muted()
 }

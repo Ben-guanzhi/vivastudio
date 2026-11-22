@@ -167,6 +167,12 @@ type cmpKey struct {
 	gen        int
 }
 
+// lockKey names one lock-list read for the active connection.
+type lockKey struct {
+	conn *dbConn
+	gen  int
+}
+
 // sessKey names one session-list read for the active connection.
 type sessKey struct {
 	conn *dbConn
@@ -599,15 +605,23 @@ type model struct {
 
 	// session manager (Phase 4): list and kill other sessions on the live
 	// connection, per engine. Two-step kill: 结束 arms, 确认结束 fires.
+	// sessMode switches the tab between 会话 and 锁 views.
 	sessRows        []sessionInfo
 	sessErr         string
 	sessLoading     bool
 	sessKillPending string
+	sessMode        string // "sessions" (default) | "locks"
+
+	lockRows    []lockInfo
+	lockLoading bool
 
 	sessKey     sessKey
 	sessList    *ui.EffectState[[]sessionInfo, sessKey]
 	sessKillKey sessKillKey
 	sessKill    *ui.EffectState[string, sessKillKey]
+
+	lockKey  lockKey
+	lockList *ui.EffectState[[]lockInfo, lockKey]
 
 	tab   tabKind
 	toast ui.Toaster
@@ -1055,6 +1069,24 @@ func newModel() *model {
 		}
 		return k.sql, nil
 	})
+	// The lock monitor: read the engine's lock/blocking view (same shape as
+	// the session list; the kill reuses the session-kill statement).
+	m.lockList = ui.NewEffectKeyed(func(ctx context.Context, k lockKey) (out []lockInfo, err error) {
+		defer guardEffect("locks", &err)
+		sql, ok := lockListSQL(k.conn.Profile.Kind)
+		if !ok {
+			return nil, errLocksUnsupported
+		}
+		view, err := k.conn.execOne(ctx, sql)
+		if err != nil {
+			return nil, err
+		}
+		out = make([]lockInfo, 0, len(view.Rows))
+		for _, row := range view.Rows {
+			out = append(out, mapLockRow(k.conn.Profile.Kind, view.Columns, row))
+		}
+		return out, nil
+	})
 	// The row-level data comparison: read both sides (paged, capped), derive the
 // key columns from the left table's primary key, and diff.
 	m.cmp = ui.NewEffectKeyed(func(ctx context.Context, k cmpKey) (o rowDiffReport, err error) {
@@ -1374,6 +1406,16 @@ func (m *model) adopt() {
 		}
 		m.requestRepaint()
 	}
+	// The lock list lands: show it or the reason it could not be read.
+	if rows, err, ok := m.lockList.Take(); ok {
+		m.lockLoading = false
+		if err != nil {
+			m.sessErr = firstLine(err.Error())
+		} else {
+			m.lockRows, m.sessErr = rows, ""
+		}
+		m.requestRepaint()
+	}
 	// A session kill lands: report and re-read the list.
 	if _, err, ok := m.sessKill.Take(); ok {
 		if err != nil {
@@ -1381,7 +1423,11 @@ func (m *model) adopt() {
 		} else {
 			m.sessKillPending = ""
 			m.toast.Show(tr("会话已结束"), "", ui.ToastSuccess)
-			m.startSessions()
+			if m.sessMode == "locks" {
+				m.startLocks()
+			} else {
+				m.startSessions()
+			}
 		}
 		m.requestRepaint()
 	}
@@ -2180,35 +2226,78 @@ func (m *model) startSessions() {
 	m.sessLoading = true
 	m.sessErr = ""
 	m.sessKillPending = ""
+	m.sessMode = "sessions"
+	m.tab = tabSessions
+	m.requestRepaint()
+}
+
+// startLocks arms the lock-list read (the tab's 锁 view).
+func (m *model) startLocks() {
+	conn := m.activeConn()
+	if conn == nil || m.lockLoading {
+		return
+	}
+	m.gen++
+	m.lockKey = lockKey{conn: conn, gen: m.gen}
+	m.lockLoading = true
+	m.sessErr = ""
+	m.sessKillPending = ""
+	m.sessMode = "locks"
 	m.tab = tabSessions
 	m.requestRepaint()
 }
 
 // confirmKillSession validates the pending kill and arms the effect. The
 // pane's two-step confirmation has already happened by the time this runs.
+// In the tab's 锁 view the same kill statements end a lock-holding session.
 func (m *model) confirmKillSession(id string) {
 	conn := m.activeConn()
 	if conn == nil {
 		return
 	}
-	var target *sessionInfo
-	for i := range m.sessRows {
-		if m.sessRows[i].ID == id {
-			target = &m.sessRows[i]
-			break
+	var sql string
+	if m.sessMode == "locks" {
+		var target *lockInfo
+		for i := range m.lockRows {
+			if m.lockRows[i].ID == id {
+				target = &m.lockRows[i]
+				break
+			}
 		}
-	}
-	if target == nil {
-		m.sessKillPending = ""
-		m.requestRepaint()
-		return
-	}
-	sql, ok := killSessionSQL(conn.Profile.Kind, *target)
-	if !ok {
-		m.sessErr = tr("此引擎不支持结束会话")
-		m.sessKillPending = ""
-		m.requestRepaint()
-		return
+		if target == nil {
+			m.sessKillPending = ""
+			m.requestRepaint()
+			return
+		}
+		s, ok := killSessionSQL(conn.Profile.Kind, sessionInfo{ID: target.ID, Kind: conn.Profile.Kind})
+		if !ok {
+			m.sessErr = tr("此引擎不支持结束会话")
+			m.sessKillPending = ""
+			m.requestRepaint()
+			return
+		}
+		sql = s
+	} else {
+		var target *sessionInfo
+		for i := range m.sessRows {
+			if m.sessRows[i].ID == id {
+				target = &m.sessRows[i]
+				break
+			}
+		}
+		if target == nil {
+			m.sessKillPending = ""
+			m.requestRepaint()
+			return
+		}
+		s, ok := killSessionSQL(conn.Profile.Kind, *target)
+		if !ok {
+			m.sessErr = tr("此引擎不支持结束会话")
+			m.sessKillPending = ""
+			m.requestRepaint()
+			return
+		}
+		sql = s
 	}
 	m.gen++
 	m.sessKillKey = sessKillKey{conn: conn, sql: sql, gen: m.gen}
