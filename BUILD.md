@@ -118,3 +118,7 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **全库 DDL 生成**：对比页「生成全库 DDL」按钮 → 后台遍历当前连接的所有表，经内核 `CreateTableSQL` 逐表取 CREATE 语句，组装成带对象头注释的整库脚本并送入新控制台；引擎无法描述的表以注释说明原因，不留静默缺口（`ddlgen.go` / `diff_ui.go`）。
 
 - **结构迁移脚本**：对比页「生成迁移脚本」按钮 → 把结构对比结果翻成 ALTER 语句（列的新增/删除/改类型、表的新增/删除），弹窗预览并可送入控制台；MySQL 用 `MODIFY COLUMN`，其余用 `ALTER COLUMN … TYPE`，SQLite 改为「需重建表」的注释；脚本头部写明迁移方向，避免对错库执行。
+
+- **编辑器查找/替换**：编辑器上方可开一条查找条（Ctrl+F），支持查找、替换、全部替换、忽略大小写、上一个/下一个；匹配按 **rune 索引**计算，不会切坏多字节字符；替换是字面量（无正则/分组语义），且落在编辑器自己的撤销历史里。模型通过 `ui.Field.Bind` 持有 `text.Editor` 句柄，因此光标与选区是真实位置（DBeaver 的 Ctrl+F 同款）。
+
+- **SQL 模板**：工具栏「模板」按钮（Ctrl+Shift+T）打开模板库，内置 SELECT / INSERT / UPDATE / DELETE / CREATE TABLE / ALTER TABLE / JOIN / COUNT / UNION 九条片段；选中后按占位符（`{{columns}}` 等）逐项填写，展开到光标处；未填写的占位符保留在 `{{}}` 中可见（`editor_tools.go` / `findbar_ui.go`）。

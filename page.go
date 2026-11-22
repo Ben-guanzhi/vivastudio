@@ -137,6 +137,7 @@ func (m *model) page(c ui.C) {
 	m.kvTTLDialog(c)
 	m.kvElementDialog(c)
 	m.migrationDialog(c)
+	m.templateDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)

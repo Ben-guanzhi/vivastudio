@@ -400,13 +400,29 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			if ui.Button(c, tr("格式化")).Ghost().XSmall().Tooltip(tr("美化 SQL (Ctrl+Shift+F)")).Clicked() {
 				c.After(func() { m.formatEditor() })
 			}
+			if ui.Button(c, tr("模板")).Ghost().XSmall().Tooltip(tr("SQL 模板 (Ctrl+Shift+T)")).Clicked() {
+				c.After(func() { m.openTemplates() })
+			}
 			ui.Text(c, fmt.Sprintf(tr("%d 行"), strings.Count(strings.TrimRight(m.query.Text(), "\n"), "\n")+1)).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 			ui.Text(c, fmt.Sprintf("%d/%d", m.consoleIdx+1, len(m.consoles))).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 		})
 		editor := ui.TextArea(c, &m.query, "SQL", tr("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全")).Grow(1).FillWidth().Mono()
+		// The find/replace strip sits above the editor (DBeaver's Ctrl+F).
+		if m.findOpen {
+			m.findBar(c)
+		}
 		// Console shortcuts are declared where the editor is: they act on it.
 		if ui.Shortcut(c, ui.Primary, "t") {
 			m.newConsole()
+		}
+		if ui.Shortcut(c, ui.Primary, "f") {
+			m.openFind()
+		}
+		if ui.Shortcut(c, ui.Primary|ui.Shift, "t") {
+			m.openTemplates()
+		}
+		if ui.Shortcut(c, ui.Primary|ui.Shift, "h") {
+			m.replaceCurrent()
 		}
 		if ui.Shortcut(c, ui.Primary, "tab") {
 			m.nextConsole()

@@ -23,6 +23,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -223,6 +224,14 @@ type kvCmdOutcome struct {
 	Reply string
 }
 
+// tmplValue is one placeholder's value in the template dialog. A slice (not
+// a map) because the dialog binds a text field to each value, and a map's
+// index cannot be addressed.
+type tmplValue struct {
+	Name  string
+	Value string
+}
+
 // ddlKey names one whole-catalog DDL pass: the connection to read and the
 // table list to walk (the pairs joined with "\x01" so the key stays
 // comparable — an effect key must be).
@@ -398,8 +407,21 @@ type model struct {
 
 	// query pane
 	query        ui.Field
+	queryEditor  *text.Editor // the editor behind query, for caret/selection
 	sqlView      components.CodeEditor // GPU 语法高亮的只读 SQL 视图
 	highlightSQL bool                  // 是否显示语法高亮视图
+
+	// the find/replace bar (DBeaver's Ctrl+F) and the SQL templates.
+	findOpen      bool
+	findText      string
+	findReplace   string
+	findIgnoreCase bool
+	findMatchIndex int
+	findMsg       string
+	tmplOpen      bool
+	tmplIndex     int
+	tmplValues    []tmplValue
+	tmplPicked    int
 	result       *resultView
 	// results is every result set the last script produced; result is the
 	// active one (results[resultIdx]). A script that runs several SELECTs
@@ -953,6 +975,10 @@ func newModel() *model {
 	// A persisted editor session replaces the empty console with the last
 	// run's tabs and active one.
 	m.consoles = []sqlConsole{{Text: ""}}
+	// The editor behind the query field: binding it gives the model the
+	// caret and the selection, which the find bar and the templates need.
+	m.queryEditor = text.NewEditor("")
+	m.query.Bind(m.queryEditor)
 	if saved := m.settings.EditorSession.Texts; len(saved) > 0 {
 		m.consoles = make([]sqlConsole, len(saved))
 		for i, text := range saved {
