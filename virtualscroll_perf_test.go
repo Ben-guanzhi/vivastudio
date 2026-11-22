@@ -158,6 +158,63 @@ func TestLazySourceCostsOnlyVisibleRows(t *testing.T) {
 	}
 }
 
+// BenchmarkTransposedView measures the transposed grid's per-frame cost. It
+// used to materialize the whole transpose (transposedResult) on every paint;
+// the view reads the result column-major instead.
+func BenchmarkTransposedView(b *testing.B) {
+	view := viewOf(makeKernelResult(5000, 40))
+	m := newModel()
+	m.transposed = true
+	m.result = view
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		g := m.gridView(view, &m.queryGrid)
+		for r := 0; r < 30 && r < g.Len(); r++ {
+			for c := 0; c < 5; c++ {
+				_ = g.Cell(r, c)
+			}
+		}
+	}
+}
+
+// TestTransposedViewCostsOnlyVisibleRows pins the same property for the
+// transpose: a screenful of a transposed 5,000-row result costs what a
+// screenful of a 100-row one does.
+func TestTransposedViewCostsOnlyVisibleRows(t *testing.T) {
+	build := func(n int) *gridView {
+		res := viewOf(makeKernelResult(n, 40))
+		m := newModel()
+		m.transposed = true
+		m.result = res
+		return m.gridView(res, &m.queryGrid)
+	}
+	read := func(g *gridView) {
+		for r := 0; r < 30 && r < g.Len(); r++ {
+			for c := 0; c < 5; c++ {
+				_ = g.Cell(r, c)
+			}
+		}
+	}
+	small, big := build(100), build(5000)
+	sb := testing.Benchmark(func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			read(small)
+		}
+	})
+	bb := testing.Benchmark(func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			read(big)
+		}
+	})
+	t.Logf("transposed screenful of 100 rows: %v/op", sb.NsPerOp())
+	t.Logf("transposed screenful of 5000 rows: %v/op", bb.NsPerOp())
+	if float64(bb.NsPerOp()) > float64(sb.NsPerOp())*2.5 {
+		t.Fatalf("the transposed view scales with the whole result: 100=%v 5000=%v",
+			sb.NsPerOp(), bb.NsPerOp())
+	}
+}
+
 // TestRowCapBoundsTheMaterializedRows documents the guard that already
 // exists: the cap is what keeps the eager conversion bounded at all.
 func TestRowCapBoundsTheMaterializedRows(t *testing.T) {

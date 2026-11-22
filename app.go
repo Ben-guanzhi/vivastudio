@@ -4538,34 +4538,11 @@ func (m *model) rollbackTx() {
 	m.requestRepaint()
 }
 
-// transposedResult swaps a result's rows and columns: each original row
-// becomes a column, the original column names become the first column's
-// values. It is a pure view transform — the underlying result is untouched,
-// so export/copy still operate on the original (DBeaver's transpose is a
-// presentation toggle). ragged rows (a short row) get empty cells.
-func transposedResult(columns []string, rows [][]string) ([]string, [][]string) {
-	if len(columns) == 0 {
-		return nil, nil
-	}
-	// The transposed header: "列" plus one label per original row (Row 1…).
-	headers := make([]string, len(rows)+1)
-	headers[0] = "列"
-	for i := range rows {
-		headers[i+1] = fmt.Sprintf(tr("行 %d"), i+1)
-	}
-	out := make([][]string, len(columns))
-	for c, name := range columns {
-		row := make([]string, len(headers))
-		row[0] = name
-		for r := range rows {
-			if c < len(rows[r]) {
-				row[r+1] = rows[r][c]
-			}
-		}
-		out[c] = row
-	}
-	return headers, out
-}
+// The transpose is a view transform, and it is applied by the grid's view
+// (gridsource.go): the rows are read column-major instead of being
+// materialized. The underlying result is untouched, so export and "copy
+// everything" still operate on the original (DBeaver's transpose is a
+// presentation toggle).
 
 // selectRows handles a row click with modifiers: Ctrl toggles one row, Shift
 // selects the range from the anchor, plain click resets to one (DBeaver's

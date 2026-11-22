@@ -18,6 +18,7 @@ package main
 // reads through the same rules, so the cell you select is the cell you see.
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 
@@ -34,9 +35,24 @@ type gridSource struct {
 	// order maps a grid row to the source row. Nil is the identity: no
 	// header sort is active.
 	order []int
+	// transposed reads the result column-major: a grid row is a source
+	// COLUMN and a grid column is a source row. The transpose is a view the
+	// user turns on deliberately, and materializing it turned the whole
+	// result into fresh strings every paint — so it is read the other way
+	// round instead.
+	transposed bool
+	// srcColumns is how many columns the source has: the number of grid ROWS
+	// in the transposed view.
+	srcColumns int
+	// transposedNames are the source's column names: the corner column of a
+	// transposed view names the column its row holds.
+	transposedNames []string
 }
 
 func (g *gridSource) Len() int {
+	if g.transposed {
+		return g.srcColumns
+	}
 	if g.order != nil {
 		return len(g.order)
 	}
@@ -44,6 +60,29 @@ func (g *gridSource) Len() int {
 }
 
 func (g *gridSource) Cell(row, column int) string {
+	if g.transposed {
+		// A grid row is a source column; a grid column is a source row.
+		// The corner column names the source's column, so it reads from the
+		// header list rather than from a cell.
+		if column == 0 {
+			if row < 0 || row >= len(g.transposedNames) {
+				return ""
+			}
+			return g.transposedNames[row]
+		}
+		if row < 0 || row >= g.srcColumns {
+			return ""
+		}
+		src := column - 1
+		if src < 0 || src >= len(g.rows) {
+			return ""
+		}
+		cells := g.rows[src]
+		if row >= len(cells) {
+			return ""
+		}
+		return cells[row]
+	}
 	if g.order != nil {
 		if row < 0 || row >= len(g.order) {
 			return ""
@@ -172,6 +211,7 @@ func (m *model) gridView(res *resultView, state *ui.TableState) *gridView {
 	var rows [][]string
 	var indices []int
 	var allColumns []string
+	transposed := false
 	switch {
 	case m.filter != "":
 		// The filter's view shows every column of the matching rows; the
@@ -181,24 +221,47 @@ func (m *model) gridView(res *resultView, state *ui.TableState) *gridView {
 	default:
 		columns, rows = res.Columns, res.Rows
 		if m.transposed {
-			columns, rows = transposedResult(res.Columns, res.Rows)
-		}
-		// The chooser lists the columns before any were hidden, so hiding
-		// one cannot make it unreachable.
-		allColumns = columns
-		idx := m.visibleIndices(&resultView{Columns: columns, Rows: rows})
-		if !identityIndices(idx, len(columns)) {
-			indices = idx
-			headers := make([]string, len(idx))
-			for j, i := range idx {
-				headers[j] = columns[i]
+			// The transposed view reads the result column-major: its rows
+			// are the source's columns and its columns the source's rows.
+			// The headers are the source's column names down the side and
+			// "Row N" across the top.
+			transposed = true
+			allColumns = res.Columns
+			columns = transposedHeaders(len(res.Rows))
+		} else {
+			// The chooser lists the columns before any were hidden, so
+			// hiding one cannot make it unreachable.
+			allColumns = columns
+			idx := m.visibleIndices(&resultView{Columns: columns, Rows: rows})
+			if !identityIndices(idx, len(columns)) {
+				indices = idx
+				headers := make([]string, len(idx))
+				for j, i := range idx {
+					headers[j] = columns[i]
+				}
+				columns = headers
 			}
-			columns = headers
 		}
 	}
 	col, desc, sorted := state.Sort()
 	g := newGridSource(rows, indices, col, desc, sorted)
+	if transposed {
+		g.transposed = true
+		g.srcColumns = len(res.Columns)
+		g.transposedNames = res.Columns
+	}
 	return &gridView{src: g, columns: columns, allColumns: allColumns}
+}
+
+// transposedHeaders names the columns of a transposed view: one per source
+// row, plus the corner that names the source's columns.
+func transposedHeaders(rows int) []string {
+	out := make([]string, rows+1)
+	out[0] = "列"
+	for i := 1; i < len(out); i++ {
+		out[i] = fmt.Sprintf(tr("行 %d"), i)
+	}
+	return out
 }
 
 // newGridSource builds the lazy source for one view: the column projection

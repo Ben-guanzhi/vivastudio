@@ -148,7 +148,6 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **编辑器撤销/重做**：工具栏 ↶ / ↷ 按钮 + Ctrl+Z / Ctrl+Y。撤销历史住在绑定的 `text.Editor` 里，撤销会一并还原**光标与选区**。关键区分：**程序改文不可撤销**（载入控制台、历史条目、生成脚本会清空历史栈），**用户改文可撤销**（格式化 SQL 保留在历史里，可 Ctrl+Z 回退）。控制台模型与编辑器文本始终同步（`editor_undo.go`）。
 
 - **ER 图导出 SVG**：ER 页工具栏「导出 SVG」→ 选择目标文件后写出。导出的是**矢量**文件而非位图：GPU 画布没有像素回读接口（`gfx.Canvas` 无导出 API），而 ER 图本身是结构化数据（实体框 + 外键边），直接渲染成 SVG 即可——任意缩放不糊、文本可选中、浏览器与矢量编辑器都能打开。图形与屏幕上的一致（同一套布局），含标题、实体框、列清单、主键标记与关系连线（`er_export.go`）。
-
 - **索引/外键编辑器**：结构页「索引」「外键」子标签可新建与删除。填写名称、列、唯一性（索引）或本地列→目标表/目标列、ON DELETE/ON UPDATE（外键），对话框实时显示**将要执行的语句**，确认后发往服务器并在成功后刷新结构。DDL 按引擎方言生成（MySQL/SQLite 的 `DROP INDEX` 与 `DROP FOREIGN KEY`、标准 SQL 的 `DROP INDEX schema.name` 与 `DROP CONSTRAINT`）；列数不匹配、缺名称/目标表等一律拒绝，绝不发出半截语句；删除主键索引与删除外键均需两段确认（`indexfk.go` / `indexfk_ui.go`）。
 
 - **事务隔离级别**：连接对话框新增「隔离级别」（默认 / READ UNCOMMITTED / READ COMMITTED / REPEATABLE READ / SERIALIZABLE），随连接持久化。连接建立时按引擎方言下发会话语句（MySQL `SET SESSION TRANSACTION ISOLATION LEVEL`、PostgreSQL `SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL`、SQL Server / Oracle `SET TRANSACTION ISOLATION LEVEL`），手动事务的 BEGIN 也带上该级别（内核 `TxMode`）。SQLite 无此语句（隔离由加锁模式决定），界面明确说明而非静默忽略；语句失败只记日志、不阻断连接（`isolation.go`）。
@@ -164,6 +163,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **SQL 编辑器代码模式**：编辑器进入内核的代码模式——**回车保持上一行缩进、括号自动配对**；快捷键 **Tab 缩进 / Shift+Tab 反缩进 / Ctrl+/ 切换行注释 / Alt+↑/↓ 上下移动行**，工具栏也有「缩进」「注释」两个按钮。行为由内核的 `text.CodeOptions` 与 `CodeEditorCommand` 提供，与平台上的其它代码编辑器一致（`sqlcode.go`）。
 
 - **导出不再静默丢数据**：修复一个真实缺陷——多表导出此前用 `browseRows(...,1,5000,...)` 只读第一页，**每张表超过 5000 行的部分被静默丢弃**，文件变短是唯一线索（`rowCap` 的注释当时声称"导出走流式不受此限"，但导出路径根本没绕过它）。现在导出读自己的上限（默认 10 万行，偏好设置「导出行数上限」可在 1 万～100 万间调整），走分页完整读取；达到上限时**点名是哪几张表**并给出警告 toast。单结果导出仍来自网格（受显示上限约束），因此如实告知：「网格只显示前 5000 行，导出将只包含这些行；要完整导出整张表，用多表导出向导」（`exportlimit.go`）。
+
+- **结果网格惰性读取（虚拟滚动）**：框架的 `TableSource` 本就只取屏幕上的行，但宿主在**每一帧**把全部结果投影成新的字符串切片（`visibleRows`），排序时还整体复制一遍——5000 行的结果每帧要为 30 行付出 5000 行的代价。现在网格与所有读取方共用一个**视图对象**（转置 / 列显隐 / 过滤 / 表头排序），绘制按格取数、读取经同一套规则：读一屏的成本与结果大小无关（实测 100 行与 5000 行同为 ~170ns，此前 5000 行的整表投影约 3.6ms/帧）；转置视图同样改为按列读取（100 行与 5000 行同为 709ns，此前整表物化约 0.95ms/帧）。**顺带修掉一个正确性缺陷**：排序或过滤后，网格显示的是视图位置，而"复制单元格 / 单元格全文 / 用此值过滤"却用视图行号直接索引未排序的源数据——选中的是 A 行、读出的是 B 行的内容；隐藏列后列名同样错位。现在选择的格就是显示的格（`gridsource.go`）。
 
 - **SQL 编辑器原地着色**（编辑时实时高亮）：关键字、字符串、数字、注释、变量各用自己的颜色，光标与选区仍由框架绘制在其上。工具栏「着色」开关控制，原只读高亮视图保留为对照用的「高亮视图」。**这需要框架的一处扩展**：Viva 的 `components.TextareaSnapshot` 有私有的 `paintLine`（逐行自绘）钩子，但未导出、`ui` 层也未透出。仓库内新增 `viva-local/`（框架 v0.6.5 的本地副本，812 文件）并以 `go.mod` 的 `replace` 指向它，只做两处改动：导出 `PaintLine`、给 `ui.Field` 加同名字段。框架本就有 run 级绘制（`gfx.Canvas.LabelRuns`），缺的只是这个入口（`sqlruns.go`、`viva-local/README.vivastudio.md`）。
 

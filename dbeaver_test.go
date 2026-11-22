@@ -1113,35 +1113,61 @@ func TestNewConsoleSelectFromTable(t *testing.T) {
 
 func TestResultTransposeIsViewOnly(t *testing.T) {
 	// Transpose swaps rows and columns as a view transform; the original
-	// result is unchanged (copy/export still see it).
-	cols, rows := transposedResult(
-		[]string{"id", "name"},
-		[][]string{{"1", "alice"}, {"2", "bob"}},
-	)
-	if len(cols) != 3 || cols[0] != "列" || cols[1] != "行 1" || cols[2] != "行 2" {
-		t.Fatalf("transposed headers = %v", cols)
+	// result is unchanged (copy/export still see it). The view reads the
+	// result column-major instead of materializing the transpose.
+	m := newTestModel(t)
+	m.result = &resultView{
+		Columns: []string{"id", "name"},
+		Rows:    [][]string{{"1", "alice"}, {"2", "bob"}},
 	}
-	if len(rows) != 2 {
-		t.Fatalf("transposed rows = %d, want 2", len(rows))
+	m.transposed = true
+	view := m.gridView(m.result, &m.queryGrid)
+	if view == nil {
+		t.Fatal("no view")
 	}
-	if rows[0][0] != "id" || rows[0][1] != "1" || rows[0][2] != "2" {
-		t.Fatalf("transposed id row = %v", rows[0])
+	// The headers: the corner, then one per source row.
+	if len(view.columns) != 3 || view.columns[0] != "列" ||
+		view.columns[1] != "行 1" || view.columns[2] != "行 2" {
+		t.Fatalf("transposed headers = %v", view.columns)
 	}
-	if rows[1][0] != "name" || rows[1][1] != "alice" || rows[1][2] != "bob" {
-		t.Fatalf("transposed name row = %v", rows[1])
+	// The rows: one per source column, holding that column's values.
+	if view.Len() != 2 {
+		t.Fatalf("transposed rows = %d, want 2", view.Len())
 	}
-	// Ragged rows get empty cells, no panic.
-	cols2, rows2 := transposedResult(
-		[]string{"a", "b"},
-		[][]string{{"1"}, {"2", "3"}},
-	)
-	// Ragged rows get empty cells, no panic: row 0 has only "a", row 1 both.
-	if len(cols2) != 3 || rows2[1][1] != "" || rows2[0][2] != "2" || rows2[1][2] != "3" {
-		t.Fatalf("ragged transpose = %v / %v", cols2, rows2)
+	if got := view.Cell(0, 0); got != "id" {
+		t.Fatalf("the corner cell of the id row = %q, want id", got)
 	}
-	// Empty result: nothing.
-	if _, r := transposedResult(nil, nil); r != nil {
-		t.Fatal("empty result transposed to rows")
+	if got := view.Cell(0, 1); got != "1" {
+		t.Fatalf("the id row's first value = %q, want 1", got)
+	}
+	if got := view.Cell(1, 2); got != "bob" {
+		t.Fatalf("the name row's second value = %q, want bob", got)
+	}
+	// Ragged rows get empty cells, no panic: source row 0 holds only "a",
+	// source row 1 holds both. In the transposed view each source COLUMN is
+	// a row, so the "b" row has no value for source row 0 (which has no "b")
+	// and does have one for source row 1.
+	m.result = &resultView{
+		Columns: []string{"a", "b"},
+		Rows:    [][]string{{"1"}, {"2", "3"}},
+	}
+	view = m.gridView(m.result, &m.queryGrid)
+	if got := view.Cell(0, 1); got != "1" {
+		t.Fatalf("the a row's first value = %q, want 1", got)
+	}
+	if got := view.Cell(0, 2); got != "2" {
+		t.Fatalf("the a row's second value = %q, want 2", got)
+	}
+	if got := view.Cell(1, 1); got != "" {
+		t.Fatalf("the b row's first value = %q, want empty", got)
+	}
+	if got := view.Cell(1, 2); got != "3" {
+		t.Fatalf("the b row's second value = %q, want 3", got)
+	}
+	// An empty result: no rows to show.
+	m.result = &resultView{}
+	if view := m.gridView(m.result, &m.queryGrid); view != nil && view.Len() > 0 {
+		t.Fatal("an empty result has rows")
 	}
 }
 
