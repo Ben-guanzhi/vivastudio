@@ -418,6 +418,12 @@ type model struct {
 	findIgnoreCase bool
 	findMatchIndex int
 	findMsg       string
+
+	// the error's place in the editor: which statement failed and where it
+	// sits, so the editor can point at it.
+	errLoc      errorLocation
+	errLocSet   bool
+	errStmtIndex int
 	tmplOpen      bool
 	tmplIndex     int
 	tmplValues    []tmplValue
@@ -1606,6 +1612,7 @@ func (m *model) adopt() {
 	if out, runErr, ok := m.exec.Take(); ok {
 		m.running = false
 		m.messages = out.Messages
+		m.locateRunError(out.Messages, runErr)
 		if runErr != nil {
 			m.runErr = runErr.Error()
 		} else {

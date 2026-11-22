@@ -159,7 +159,21 @@ func (m *model) queryResults(c ui.C) {
 	theme := c.Theme()
 	ui.Column(c).Fill().Gap(6).Children(func() {
 		if m.runErr != "" {
-			ui.Text(c, m.runErr).FontSize(12).Color(theme.Danger).PadX(8)
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).PadX(8).Children(func() {
+				ui.Text(c, m.runErr).FontSize(12).Color(theme.Danger).Grow(1)
+				if m.errLocSet {
+					// The error's place in the editor: the line, and the
+					// fragment the engine named.
+					where := fmt.Sprintf(tr("第 %d 行"), m.errLoc.Line)
+					if m.errLoc.Snippet != "" {
+						where += fmt.Sprintf(tr("，%s 附近"), m.errLoc.Snippet)
+					}
+					ui.Text(c, where).FontSize(11).Color(theme.MutedForeground)
+					if ui.Button(c, tr("定位")).Ghost().XSmall().Clicked() {
+						c.After(func() { m.jumpToError() })
+					}
+				}
+			})
 		}
 		// The message panel: every statement of the script reports here, one
 		// row per statement with its number, its timing and a hairline rule

@@ -297,6 +297,60 @@ func (m *model) tmplValuesFor(t sqlTemplate) []tmplValue {
 	return out
 }
 
+// locateRunError maps the failed statement back to the editor. A run whose
+// error carries no statement (a cancellation, a connection failure) clears
+// the location: the message is shown, but no wrong place is pointed at.
+func (m *model) locateRunError(messages []messageLine, runErr error) {
+	m.errLocSet = false
+	m.errStmtIndex = -1
+	if runErr == nil {
+		return
+	}
+	// The failed statement is the last error line the run produced.
+	idx := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Kind == "error" && messages[i].StmtIndex >= 0 {
+			idx = messages[i].StmtIndex
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	loc := locateError(m.lastExecutedSQL, idx, runErr.Error())
+	if !loc.Found {
+		return
+	}
+	m.errLoc = loc
+	m.errStmtIndex = idx
+	m.errLocSet = true
+}
+
+// jumpToError moves the editor's caret to the failing statement and selects
+// the offending fragment when the engine named one.
+func (m *model) jumpToError() {
+	if !m.errLocSet || m.queryEditor == nil {
+		return
+	}
+	content := m.queryEditor.String()
+	offset := lineStartOffset(content, m.errLoc.Line)
+	// The snippet, when there is one, is selected so the user sees it.
+	if m.errLoc.Snippet != "" {
+		lower := strings.ToLower(content)
+		if at := strings.Index(lower[offset:], strings.ToLower(m.errLoc.Snippet)); at >= 0 {
+			// The editor counts runes, not bytes: the byte offset becomes
+			// a rune offset here.
+			start := offset + len([]rune(content[offset:offset+at]))
+			end := start + len([]rune(m.errLoc.Snippet))
+			m.queryEditor.SetSelection(text.Range{Start: start, End: end})
+			m.requestRepaint()
+			return
+		}
+	}
+	m.queryEditor.SetSelection(text.Range{Start: offset, End: offset})
+	m.requestRepaint()
+}
+
 // templatePrefixAt is the word before the caret — what a template expansion
 // would match.
 func templatePrefixAt(textValue string, caret int) string {

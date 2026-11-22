@@ -38,6 +38,10 @@ type messageLine struct {
 	Kind    string // "ok" | "error" | "info"
 	Text    string
 	Elapsed time.Duration
+	// StmtIndex is the statement this line belongs to (0-based), or -1 when
+	// the line does not belong to one (a cancellation notice, say). The
+	// editor uses it to place an error where the statement sits.
+	StmtIndex int
 }
 
 // schemaNode is one schema's table list, read on demand (catalog cache in the
@@ -315,6 +319,7 @@ func (c *dbConn) runScriptWith(ctx context.Context, sqlText string, exec func(co
 		case err != nil:
 			messages = append(messages, messageLine{
 				Kind: "error", Text: fmt.Sprintf("#%d %v", i+1, err), Elapsed: time.Since(oneStart),
+				StmtIndex: i,
 			})
 			return views, messages, err
 		case len(res.Columns) == 0:
@@ -322,12 +327,14 @@ func (c *dbConn) runScriptWith(ctx context.Context, sqlText string, exec func(co
 				Kind:    "ok",
 				Text:    fmt.Sprintf("#%d OK，%d 行受影响", i+1, res.Affected),
 				Elapsed: time.Since(oneStart),
+				StmtIndex: i,
 			})
 		default:
 			messages = append(messages, messageLine{
 				Kind:    "ok",
 				Text:    fmt.Sprintf("#%d %d 行", i+1, len(res.Rows)),
 				Elapsed: time.Since(oneStart),
+				StmtIndex: i,
 			})
 			views = append(views, res)
 		}
