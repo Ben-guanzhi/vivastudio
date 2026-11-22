@@ -38,11 +38,12 @@ const (
 	tabSearch
 	tabScripts
 	tabDiff
+	tabSessions
 	tabHistory
 	tabAbout
 )
 
-var tabNames = []string{"SQL", tr("数据"), tr("结构"), tr("ER 图"), tr("计划"), tr("搜索"), tr("脚本"), tr("对比"), tr("历史"), tr("关于")}
+var tabNames = []string{"SQL", tr("数据"), tr("结构"), tr("ER 图"), tr("计划"), tr("搜索"), tr("脚本"), tr("对比"), tr("会话"), tr("历史"), tr("关于")}
 
 // detailTab is the structure pane's sub-tab: the object detail's sections are
 // separated instead of stacked, so a wide index list never buries the DDL.
@@ -152,6 +153,19 @@ type searchKey struct {
 	tables string // "schema\x00table\x00cols" entries joined with \x01 (comparable)
 	limit  int
 	gen    int
+}
+
+// sessKey names one session-list read for the active connection.
+type sessKey struct {
+	conn *dbConn
+	gen  int
+}
+
+// sessKillKey names one session kill (the engine's kill statement).
+type sessKillKey struct {
+	conn *dbConn
+	sql  string
+	gen  int
 }
 
 // designApplyKey names one table-designer execution: the connection and the
@@ -493,6 +507,12 @@ type model struct {
 
 	erZoom float32 // ER 图缩放（1 = 原始逻辑尺寸）
 
+	// preferences dialog (Phase 0): transient Select/Checkbox state.
+	prefOpen     bool
+	prefLang     string
+	prefPageSize string
+	prefGuard    string
+
 	// virtual foreign keys (P2-12): user-defined logical relationships.
 	vFks       []virtualFK
 	vFKOpen    bool
@@ -522,6 +542,18 @@ type model struct {
 	diffResult    schemaDiff
 	diffErr       string
 	diffGrid      ui.TableState
+
+	// session manager (Phase 4): list and kill other sessions on the live
+	// connection, per engine. Two-step kill: 结束 arms, 确认结束 fires.
+	sessRows        []sessionInfo
+	sessErr         string
+	sessLoading     bool
+	sessKillPending string
+
+	sessKey     sessKey
+	sessList    *ui.EffectState[[]sessionInfo, sessKey]
+	sessKillKey sessKillKey
+	sessKill    *ui.EffectState[string, sessKillKey]
 
 	tab   tabKind
 	toast ui.Toaster
@@ -685,6 +717,9 @@ func newModel() *model {
 		m.query.SetText(m.consoles[m.consoleIdx].Text)
 	}
 	m.history.load()
+	// The highlight view's default comes from settings (the toolbar still
+	// flips it per session).
+	m.highlightSQL = m.settings.HighlightDefault
 	// Every run reads only its key: values captured on the window thread.
 	// Each run is wrapped in a panic guard: a plugin or driver panic happens
 	// in the effect's own goroutine, where Viva cannot catch it — an uncaught
@@ -945,6 +980,31 @@ func newModel() *model {
 			o.Count++
 		}
 		return o, nil
+	})
+	// The session manager: list the live connection's other sessions (engine
+// specific SQL), and kill one on the pane's confirmation.
+	m.sessList = ui.NewEffectKeyed(func(ctx context.Context, k sessKey) (out []sessionInfo, err error) {
+		defer guardEffect("sessions", &err)
+		sql, ok := sessionListSQL(k.conn.Profile.Kind)
+		if !ok {
+			return nil, errSessionsUnsupported
+		}
+		view, err := k.conn.execOne(ctx, sql)
+		if err != nil {
+			return nil, err
+		}
+		out = make([]sessionInfo, 0, len(view.Rows))
+		for _, row := range view.Rows {
+			out = append(out, mapSessionRow(k.conn.Profile.Kind, view.Columns, row))
+		}
+		return out, nil
+	})
+	m.sessKill = ui.NewEffectKeyed(func(ctx context.Context, k sessKillKey) (s string, err error) {
+		defer guardEffect("killsession", &err)
+		if _, err = k.conn.execOne(ctx, k.sql); err != nil {
+			return "", err
+		}
+		return k.sql, nil
 	})
 	// The multi-table export: read each chosen table's first page and write one
 	// file per table into the chosen directory. File I/O and catalog reads stay
@@ -1237,6 +1297,27 @@ func (m *model) adopt() {
 			m.designOpen = false
 			m.startDetail(m.designSchema, m.designTable)
 			m.startLoad()
+		}
+		m.requestRepaint()
+	}
+	// The session list lands: show it or the reason it could not be read.
+	if rows, err, ok := m.sessList.Take(); ok {
+		m.sessLoading = false
+		if err != nil {
+			m.sessErr = firstLine(err.Error())
+		} else {
+			m.sessRows, m.sessErr = rows, ""
+		}
+		m.requestRepaint()
+	}
+	// A session kill lands: report and re-read the list.
+	if _, err, ok := m.sessKill.Take(); ok {
+		if err != nil {
+			m.toast.Show(tr("结束会话失败"), firstLine(err.Error()), ui.ToastError)
+		} else {
+			m.sessKillPending = ""
+			m.toast.Show(tr("会话已结束"), "", ui.ToastSuccess)
+			m.startSessions()
 		}
 		m.requestRepaint()
 	}
@@ -1937,6 +2018,53 @@ func (m *model) startSearch() {
 	m.requestRepaint()
 }
 
+// startSessions arms the session-list read and switches to its tab.
+func (m *model) startSessions() {
+	conn := m.activeConn()
+	if conn == nil || m.sessLoading {
+		return
+	}
+	m.gen++
+	m.sessKey = sessKey{conn: conn, gen: m.gen}
+	m.sessLoading = true
+	m.sessErr = ""
+	m.sessKillPending = ""
+	m.tab = tabSessions
+	m.requestRepaint()
+}
+
+// confirmKillSession validates the pending kill and arms the effect. The
+// pane's two-step confirmation has already happened by the time this runs.
+func (m *model) confirmKillSession(id string) {
+	conn := m.activeConn()
+	if conn == nil {
+		return
+	}
+	var target *sessionInfo
+	for i := range m.sessRows {
+		if m.sessRows[i].ID == id {
+			target = &m.sessRows[i]
+			break
+		}
+	}
+	if target == nil {
+		m.sessKillPending = ""
+		m.requestRepaint()
+		return
+	}
+	sql, ok := killSessionSQL(conn.Profile.Kind, *target)
+	if !ok {
+		m.sessErr = tr("此引擎不支持结束会话")
+		m.sessKillPending = ""
+		m.requestRepaint()
+		return
+	}
+	m.gen++
+	m.sessKillKey = sessKillKey{conn: conn, sql: sql, gen: m.gen}
+	m.sessKillPending = ""
+	m.requestRepaint()
+}
+
 // planEditor arms the structured-plan effect for the editor's first statement.
 // A script explains only its first statement — the plan of a script is ambiguous.
 func (m *model) planEditor() {
@@ -2306,16 +2434,21 @@ func (m *model) setGuard(level int) {
 	m.toast.Show(tr("写防护已调整"), guardLabel(level), ui.ToastInfo)
 }
 
+// guardChoices is the write-guard level list (ui.Select binds strings).
+func guardChoices() []string {
+	return []string{"0", "1", "2", "3"}
+}
+
 func guardLabel(level int) string {
 	switch level {
 	case guardOff:
-		return "关闭（直接执行写语句）"
+		return tr("关闭（直接执行写语句）")
 	case guardConfirmWrites:
-		return "所有写语句确认"
+		return tr("所有写语句确认")
 	case guardConfirmNoWhere:
-		return "无 WHERE 的写语句确认"
+		return tr("无 WHERE 的写语句确认")
 	default:
-		return "无 WHERE 的写语句拒绝"
+		return tr("无 WHERE 的写语句拒绝")
 	}
 }
 
@@ -2772,9 +2905,9 @@ func (m *model) deleteSelectedRows() {
 // toasts ("commit" → 提交).
 func txOpLabel(op string) string {
 	if op == "commit" {
-		return "提交"
+		return tr("提交")
 	}
-	return "回滚"
+	return tr("回滚")
 }
 
 // viewObjectSource arms the source fetch for one trigger/routine/view; the

@@ -90,3 +90,6 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 > `TestCopyResultAsClipboard` 直接读写操作系统剪贴板，在部分 Windows 会话里会出现
 > 写后读竞态（偶发 ~20% 失败，单跑又通过）。这与本项目的 UI/逻辑代码无关；重跑即可。
 > 新增模块（P1/P2）的单测均独立通过。
+
+- **偏好设置**：工具栏 ⚙ 打开"偏好设置"对话框（`prefs_ui.go`）：深色主题、启动时显示高亮视图、语言、每页行数、写防护档位、清目录缓存；所有项即改即存，无独立保存步骤。
+- **会话管理**：新"会话"页（`sessions.go` / `sessions_ui.go`）列出当前连接的其他会话（MySQL `information_schema.processlist`、PG `pg_stat_activity`、MSSQL `sys.dm_exec_sessions`、Oracle `v$session`），支持两段确认结束会话（`KILL` / `pg_terminate_backend` / `ALTER SYSTEM KILL SESSION`）；SQLite 无会话模型、DM 未接入，显式提示原因。

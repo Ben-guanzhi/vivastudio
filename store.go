@@ -93,6 +93,10 @@ type settings struct {
 	// Empty means the default. Strings without a translation fall back to
 	// the source (Chinese) text, so adding a language never blanks the UI.
 	Language string `json:"language,omitempty"`
+
+	// HighlightDefault shows the GPU-highlighted SQL view when the window
+	// opens (the toolbar's 高亮 toggle still flips it per session).
+	HighlightDefault bool `json:"highlightDefault,omitempty"`
 }
 
 // editorSession is the serializable shape of the multi-console editor.

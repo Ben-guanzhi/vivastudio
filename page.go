@@ -62,6 +62,12 @@ func (m *model) page(c ui.C) {
 	if m.designApplyKey.gen > 0 && m.designApplyKey.conn != nil {
 		ui.Effect(c, m.designApply, m.designApplyKey)
 	}
+	if m.sessKey.gen > 0 && m.sessKey.conn != nil {
+		ui.Effect(c, m.sessList, m.sessKey)
+	}
+	if m.sessKillKey.gen > 0 && m.sessKillKey.conn != nil {
+		ui.Effect(c, m.sessKill, m.sessKillKey)
+	}
 	if m.searchKey.gen > 0 && m.searchKey.conn != nil {
 		ui.Effect(c, m.search, m.searchKey)
 	}
@@ -94,6 +100,7 @@ func (m *model) page(c ui.C) {
 
 	m.confirmDialog(c)
 	m.paramDialog(c)
+	m.prefsDialog(c)
 	m.insertRowDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)

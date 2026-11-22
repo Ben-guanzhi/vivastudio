@@ -196,6 +196,11 @@ func (m *model) toolbar(c ui.C) {
 		if ui.Button(c, label).Ghost().XSmall().Tooltip(tr("切换深/浅主题")).Clicked() {
 			c.After(func() { m.toggleTheme() })
 		}
+		// Preferences: theme, page size, guard level, language, cache — all
+		// applied and persisted as they change (no separate save step).
+		if ui.Button(c, "⚙").Ghost().XSmall().Tooltip(tr("偏好设置")).Clicked() {
+			c.After(func() { m.openPrefs() })
+		}
 		// The language switcher: toggles zh/en. Untranslated strings fall back
 		// to the source language, so switching is always safe.
 		langLabel := tr("语言") + ": " + languageLabel(uiLang)
@@ -455,6 +460,8 @@ func (m *model) resultsPane(c ui.C) ui.Box {
 				m.scriptsPane(c)
 			case tabDiff:
 				m.diffPane(c)
+			case tabSessions:
+				m.sessionsPane(c)
 			case tabHistory:
 				m.historyPane(c)
 			case tabAbout:

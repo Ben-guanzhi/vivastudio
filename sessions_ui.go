@@ -1,0 +1,85 @@
+package main
+
+// sessions_ui.go — the session-manager pane (Phase 4): list the live
+// connection's other sessions and kill one after an inline two-step
+// confirmation. Engine support: MySQL / PostgreSQL / MSSQL / Oracle; SQLite
+// has no session model and DM is not wired yet — both show an explicit reason
+// instead of an empty grid.
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/vivaui/viva/ui"
+)
+
+// errSessionsUnsupported marks engines whose session catalog this client does
+// not read yet (SQLite: no session model; DM: view not wired).
+var errSessionsUnsupported = errors.New("此引擎不支持会话查看")
+
+// sessionsPane renders the session list for the active connection.
+func (m *model) sessionsPane(c ui.C) {
+	theme := c.Theme()
+	ui.Column(c).Fill().Gap(6).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, tr("会话")).FontSize(14).Bold()
+			if conn := m.activeConn(); conn != nil {
+				ui.Text(c, engineLabel(conn.Profile.Kind)).FontSize(11).Muted()
+			}
+			if m.sessLoading {
+				ui.Spinner(c)
+			}
+			ui.Spacer(c)
+			if m.activeConn() != nil {
+				if ui.Button(c, tr("↻ 刷新")).Ghost().Small().Clicked() {
+					c.After(func() { m.startSessions() })
+				}
+			}
+		})
+		switch {
+		case m.activeConn() == nil:
+			ui.Text(c, tr("连接后查看此数据库的活动会话。")).FontSize(12).Muted()
+		case m.sessErr != "":
+			ui.Text(c, m.sessErr).FontSize(12).Color(theme.Danger)
+		case m.sessLoading:
+			// The spinner in the header says it; keep the space quiet.
+		case len(m.sessRows) == 0:
+			ui.Text(c, tr("没有其他活动会话。")).FontSize(12).Muted()
+		default:
+			ui.Text(c, fmt.Sprintf(tr("共 %d 个其他会话"), len(m.sessRows))).FontSize(11).Muted()
+			ui.Scroll(c).Fill().Gap(2).Children(func() {
+				for i := range m.sessRows {
+					i := i
+					s := &m.sessRows[i]
+					ui.Row(c.KeyInt(i)).FillWidth().Gap(8).Items(ui.Center).PadY(3).Children(func() {
+						ui.Text(c, s.ID).FontSize(11).Mono().Width(110)
+						ui.Text(c, s.User).FontSize(11).Width(110)
+						ui.Text(c, s.Host).FontSize(11).Muted().Width(140)
+						ui.Text(c, s.DB).FontSize(11).Muted().Width(110)
+						ui.Text(c, s.State).FontSize(11).Width(100)
+						ui.Text(c, firstLine(s.Query)).FontSize(11).Muted().Grow(1)
+						m.sessionKillControls(c, s.ID)
+					})
+				}
+			})
+			ui.Text(c, tr("结束会话会中断该连接正在执行的工作；确认前请核对 ID 与语句。")).FontSize(10).Muted()
+		}
+	})
+}
+
+// sessionKillControls draws the two-step kill: 结束 arms the row, 确认结束
+// fires, 取消 backs out. Only one row may be armed at a time.
+func (m *model) sessionKillControls(c ui.C, id string) {
+	if m.sessKillPending == id {
+		if ui.Button(c, tr("确认结束")).Destructive().XSmall().Clicked() {
+			c.After(func() { m.confirmKillSession(id) })
+		}
+		if ui.Button(c, tr("取消")).Ghost().XSmall().Clicked() {
+			m.sessKillPending = ""
+		}
+		return
+	}
+	if ui.Button(c, tr("结束")).Ghost().XSmall().Tooltip(tr("结束此会话")).Clicked() {
+		m.sessKillPending = id
+	}
+}
