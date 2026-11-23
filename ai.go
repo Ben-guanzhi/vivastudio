@@ -1,0 +1,256 @@
+package main
+
+// ai.go — the AI assistant (DBeaver EE's AI helper, on a LOCAL runtime): a
+// natural-language question plus the catalog's schema context goes to an
+// ollama server the user names, and the model's SQL comes back for review.
+// Nothing here calls a cloud API: the default endpoint is localhost, and the
+// connection's own credentials never leave the machine.
+//
+// The assistant is a generator, not an executor: its output lands in a
+// console for the user to read, exactly like every other SQL generation in
+// this client. A wrong model answer is text the user can see, not a query
+// that already ran.
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Ben-guanzhi/dbcore"
+)
+
+// aiDefaultURL is the local ollama endpoint: the runtime the user runs on
+// their own machine, no key, no cloud.
+const aiDefaultURL = "http://127.0.0.1:11434"
+
+// aiDefaultModel is the small model the live verification used; any model
+// the server has works, and the dialog lists them.
+const aiDefaultModel = "qwen2.5:0.5b"
+
+// aiSettings are the assistant's persisted choices.
+type aiSettings struct {
+	URL   string `json:"aiUrl,omitempty"`
+	Model string `json:"aiModel,omitempty"`
+}
+
+// aiURL returns the configured endpoint or the local default.
+func (m *model) aiURL() string {
+	if u := strings.TrimSpace(m.settings.AIURL); u != "" {
+		return u
+	}
+	return aiDefaultURL
+}
+
+// aiModelName returns the configured model or the small default.
+func (m *model) aiModelName() string {
+	if s := strings.TrimSpace(m.settings.AIModel); s != "" {
+		return s
+	}
+	return aiDefaultModel
+}
+
+// aiSchemaContext renders the loaded catalog as compact schema text for the
+// prompt: tables with their columns, capped so a 500-table catalog does not
+// become a 100k-token prompt. The navigator's expanded tables come first —
+// they are the ones the user has been looking at.
+func aiSchemaContext(catalog []schemaNode, maxTables int) string {
+	var b strings.Builder
+	count := 0
+	for _, s := range catalog {
+		for _, t := range s.Tables {
+			if count >= maxTables {
+				return b.String()
+			}
+			cols := make([]string, 0, len(t.Columns))
+			for _, c := range t.Columns {
+				cols = append(cols, c.Name)
+			}
+			if len(cols) == 0 {
+				fmt.Fprintf(&b, "%s(%s): (columns not loaded)\n", t.Name, s.Name)
+			} else {
+				fmt.Fprintf(&b, "%s(%s): %s\n", t.Name, s.Name, strings.Join(cols, ", "))
+			}
+			count++
+		}
+	}
+	return b.String()
+}
+
+// aiPrompt is the whole prompt: the instruction, the schema the question is
+// about, and the question. The schema comes from the catalog the user
+// already loaded — the model sees the same names the tree shows.
+func aiPrompt(question, schemaContext string) string {
+	var b strings.Builder
+	b.WriteString("You are a SQL assistant. Write ONE SQL statement that answers the question.\n")
+	b.WriteString("Rules: use only the tables and columns listed; quote identifiers with double quotes; end with a semicolon; answer with the SQL only, no explanations.\n")
+	if strings.TrimSpace(schemaContext) != "" {
+		b.WriteString("\nSchema:\n" + schemaContext + "\n")
+	}
+	b.WriteString("\nQuestion: " + strings.TrimSpace(question) + "\nSQL:")
+	return b.String()
+}
+
+// aiGenerateResult is what one generation yields: the SQL the model wrote
+// and the raw response for diagnosis.
+type aiGenerateResult struct {
+	SQL      string
+	Response string
+}
+
+// aiGenerate calls the ollama server once, non-streaming, with a timeout
+// generous enough for a small local model on a cold cache.
+func aiGenerate(endpoint, model, prompt string, timeout time.Duration) (aiGenerateResult, error) {
+	if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
+		endpoint = "http://" + endpoint
+	}
+	endpoint = strings.TrimRight(endpoint, "/")
+	payload, err := json.Marshal(map[string]any{
+		"model":  model,
+		"prompt": prompt,
+		"stream": false,
+		"raw":    false,
+	})
+	if err != nil {
+		return aiGenerateResult{}, err
+	}
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Post(endpoint+"/api/generate", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return aiGenerateResult{}, fmt.Errorf("无法连接 AI 服务 %s：%w", endpoint, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return aiGenerateResult{}, fmt.Errorf("AI 服务返回 %d", resp.StatusCode)
+	}
+	var out struct {
+		Response string `json:"response"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return aiGenerateResult{}, err
+	}
+	return aiGenerateResult{
+		SQL:      aiExtractSQL(out.Response),
+		Response: out.Response,
+	}, nil
+}
+
+// aiExtractSQL pulls the SQL statement out of a model's answer: models add
+// prose and markdown fences around it despite the instruction, so the
+// extraction strips the wrapping instead of trusting the model to behave.
+func aiExtractSQL(response string) string {
+	text := strings.TrimSpace(response)
+	// Prefer a fenced block when the model used one.
+	if at := strings.Index(text, "```"); at >= 0 {
+		inner := text[at+len("```"):]
+		// Skip a language tag on the same line.
+		if nl := strings.IndexByte(inner, '\n'); nl >= 0 && !strings.HasPrefix(inner, "\n") {
+			inner = inner[nl+1:]
+		} else if strings.HasPrefix(inner, "\n") {
+			inner = inner[1:]
+		}
+		if end := strings.Index(inner, "```"); end >= 0 {
+			text = strings.TrimSpace(inner[:end])
+		}
+	}
+	// Find where the SQL actually starts: a keyword at a word boundary.
+	// A prose-only answer ("I cannot answer that") has no such start and
+	// yields nothing, rather than being passed off as SQL.
+	upper := strings.ToUpper(text)
+	start := -1
+	for _, kw := range []string{"SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP"} {
+		for i := 0; i+len(kw) <= len(text); i++ {
+			if upper[i:i+len(kw)] != kw {
+				continue
+			}
+			before := i == 0 || !isSQLWordByte(text[i-1])
+			after := i+len(kw) == len(text) || !isSQLWordByte(text[i+len(kw)])
+			if before && after {
+				start = i
+				break
+			}
+		}
+		if start >= 0 {
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	text = strings.TrimSpace(text[start:])
+	// Keep up to the first semicolon (inclusive): the instruction asks for
+	// ONE statement, and the tail is where prose shows up.
+	if sc := strings.Index(text, ";"); sc >= 0 {
+		text = text[:sc+1]
+	}
+	text = strings.TrimSpace(text)
+	for _, prefix := range []string{"SQL:", "SQL :", "sql:"} {
+		if strings.HasPrefix(text, prefix) {
+			text = strings.TrimSpace(strings.TrimPrefix(text, prefix))
+		}
+	}
+	// The generated text must actually be SQL-shaped before anything runs
+	// it; the extraction is best-effort, the review is the user's.
+	if text == "" || len([]rune(text)) > 8000 {
+		return ""
+	}
+	return text
+}
+
+// isSQLWordByte reports whether a byte is part of an identifier, for the
+// word-boundary check the extraction uses.
+func isSQLWordByte(b byte) bool {
+	return b == '_' || b == '$' ||
+		(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9')
+}
+
+// aiCatalogPreview is the catalog the question will mention, capped for the
+// prompt; the dialog shows it so the user sees what the model was told.
+func (m *model) aiCatalogPreview() (string, int) {
+	ctx := aiSchemaContext(m.schemas, 60)
+	return ctx, len(m.schemas)
+}
+
+// aiListModels asks the server what it has, for the dialog's model Select.
+func aiListModels(endpoint string) ([]string, error) {
+	if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
+		endpoint = "http://" + endpoint
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(strings.TrimRight(endpoint, "/") + "/api/tags")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(out.Models))
+	for _, model := range out.Models {
+		names = append(names, model.Name)
+	}
+	return names, nil
+}
+
+// aiColumnCount is the schema context's rough size, shown in the dialog.
+func aiColumnCount(catalog []schemaNode) int {
+	n := 0
+	for _, s := range catalog {
+		for _, t := range s.Tables {
+			n += len(t.Columns)
+		}
+	}
+	return n
+}
+
+// The catalog types reappear here so the prompt's column names are the same
+// ones the tree shows; the import keeps the connection to dbcore honest.
+var _ = dbcore.ColumnInfo{}

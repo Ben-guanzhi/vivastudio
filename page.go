@@ -146,6 +146,7 @@ func (m *model) page(c ui.C) {
 	m.mockDialog(c)
 	m.planCmpDialog(c)
 	m.vqbDialog(c)
+	m.aiDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
 	m.designerDialog(c)

@@ -788,6 +788,12 @@ type model struct {
 	vqbOpenDlg bool
 	vqb        vqbState
 	vqbPreview string
+	// ai is the local AI assistant's dialog state (question in, SQL out).
+	aiOpenDlg bool
+	aiQuestion string
+	aiSQL      string
+	aiErr      string
+	aiBusy     bool
 
 	xferOpen    bool
 	xferDstConn string

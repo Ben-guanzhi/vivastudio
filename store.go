@@ -118,6 +118,10 @@ type settings struct {
 	// map uses its built-in chord (shortcutDefaults); a default is removed
 	// rather than stored, so resetting is one map clear.
 	Shortcuts map[string]shortcutChord `json:"shortcuts,omitempty"`
+	// AIURL / AIModel point the AI assistant at the user's own ollama
+	// runtime (default http://localhost:11434). No key, no cloud.
+	AIURL   string `json:"aiUrl,omitempty"`
+	AIModel string `json:"aiModel,omitempty"`
 	// Favorites are the navigator's bookmarked tables (DBeaver's Favorites):
 	// a connection + schema + table triple, so the same table name on two
 	// connections stays distinct.

@@ -25,7 +25,7 @@
 |---|---|
 | 已基本对齐 | 连接管理（多连接/文件夹/颜色/测试/SSH/SSL 模式）、结果网格、导出格式、SQL 历史、对象源码查看、执行计划（PG/MySQL/SQLite）、ER 图（基础 + SVG 导出）、脚本管理、元数据缓存、i18n（zh/en，846 条词条）、**多结果集 tab**、**表设计器可执行**、**索引/外键/CHECK 约束与注释编辑器**、**导入四格式**、**数据编辑增强**、**数据传输向导**、**数据对比**、**结构迁移脚本**、**全库 DDL 生成**、**会话/锁/监控**、**隔离级别**、**运行中查询面板**、**驱动路径管理** |
 | 有明显差距 | 引擎/驱动数量、SQL 编辑器（原地着色/折叠）、数据编辑（行色/粘贴块，受框架限制）、对象类型（包/作业/同义词，内核无该能力） |
-| 基本缺失 | 书签/收藏、权限/角色、快捷键定制、企业认证、AI 助手、Eclipse 插件市场 |
+| 基本缺失 | 企业认证（Kerberos/LDAP/SSO）、MongoDB、Eclipse 插件市场（已排除）；书签/收藏、权限/角色、快捷键定制、AI 助手均已落地 |
 | 局部超出 | 跨表全文搜索（参数化）、虚拟外键、元数据本地缓存、"无 WHERE 写拒绝"防护档位、**Redis 键浏览 + 元素级编辑 + 命令控制台**、**编辑器查找替换/模板/错误定位/撤销重做** |
 
 **一句话**：从"能干活的小而快客户端"推进到"**覆盖 80% 日常高频工作流**"的客户端——P0/P1 主干与 Phase 3/4 的全部可做项（工程化、多结果、设计器可执行、约束与注释编辑、四格式导入、参数化、数据编辑、传输、对比、迁移脚本、全库 DDL、会话/锁/监控、隔离级别、运行中查询、驱动管理）已全部落地并逐项验证；剩余差距集中在**编辑器的原生输入深度**（需要 Viva 上游支持）、**内核元数据/驱动能力**与**低频周边功能**。
@@ -69,7 +69,7 @@
 | 28 | 快捷键定制 | 有 | **21 个动作可重绑定**：偏好设置「快捷键」逐项录制新组合键（Esc 取消），持久化；重复绑定被拒、无效键忽略、损坏的覆盖回落到内置默认；另有「恢复默认」。非修饰键（方向键/Enter/Esc 的文本输入语义）保持不变 | ✅ | [shortcuts.go](../shortcuts.go)、[prefs_ui.go](../prefs_ui.go) |
 | 29 | 插件生态 | Eclipse 插件市场/扩展 | SQL 插件进程协议 + manifest 自动发现 | ⬜ | [cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[engines.go](../engines.go) |
 | 30 | NoSQL | MongoDB/Redis 等 | **Redis 键浏览 + 键管理 + 元素级编辑 + 命令控制台** | 🟡 | [kv_ui.go](../kv_ui.go)、[kv_test.go](../kv_test.go)、[db.go](../db.go) KV 能力助手；MongoDB 未接 |
-| 31 | AI 助手 | 新版有（多为 EE） | 无 | ⬜ | — |
+| 31 | AI 助手 | 新版有（多为 EE） | **本地 ollama AI 助手**：工具栏「AI」输入自然语言问题 + 已加载目录的 schema 上下文 → 模型生成的 SQL 只送到编辑器/新控制台供核对，**不自动执行**；服务地址/模型可配，默认 `127.0.0.1:11434` + qwen2.5:0.5b；模型回答中的 markdown 包裹与解释文字被剥掉（SQL 关键字起始 + 首个分号），非 SQL 回答不进编辑器 | 🟡 | [ai.go](../ai.go)、[ai_ui.go](../ai_ui.go)、[ai_test.go](../ai_test.go)；云服务/鉴权未做 |
 | 32 | 工程化 | CI、安装包、自动更新 | **git 仓库 + CI（build/test/race/vet/viva vet + 发布打包）+ `build-release.ps1` + `viva.toml` + 版本溯源（关于页与 crash.log 均打出提交）** | 🟡 | [.github/workflows/ci.yml](../.github/workflows/ci.yml)、[build-release.ps1](../build-release.ps1)、[buildinfo.go](../buildinfo.go)、[BUILD.md](../BUILD.md)；NSIS 安装包需装 makensis；自动更新（`viva feed`）未接 |
 
 ---
@@ -312,7 +312,7 @@
 | 内核要求 | 包/作业/同义词 | **`ExtraMetadataReader` 无对应方法**，引擎的目录里也没有这些对象 |
 | 已修复 | 插件引擎的枚举类型/CHECK/分区 | 宿主经 `viva.enumtypes`/`viva.checks`/`viva.partitions` 原始 Call 询问，但插件进程此前没有这三个 case，一律回 "unknown method"——能力矩阵里 PG/MySQL 的 ✅ 在插件路径下其实取不到数据。现在插件端转发给内核 `ExtraMetadataReader`，并在能力缺失时明确回 `ErrNotSupported`（不再静默挂起）；`plugin_test.go` 端到端验证三个方法的数据经 wire 到达宿主（[cmd/viva-sqlplugin/main.go](../cmd/viva-sqlplugin/main.go)） |
 | 内核要求 | MySQL 的表/列注释编辑 | **注释存在表/列定义里**，改动等于重写定义（已归表设计器） |
-| 产品定位 | 书签、权限/角色、快捷键定制、AI 助手 | 属 DBeaver 的周边能力，非技术阻塞；按产品取舍 |
+| 产品定位 | 企业认证、MongoDB、插件市场（已排除） | 属 DBeaver 的周边能力，非技术阻塞；按产品取舍。书签/权限/快捷键/AI 助手已在本地实现范围落地 |
 | 已排除 | Eclipse 插件市场 | 已在非目标中明确排除（架构不同，投入产出比极低） |
 
 ### 10.3 结论

@@ -191,6 +191,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **DM8 能力接线（真实服务器逐项验证）**：在 WSL 里启动 DM8 容器（20241022），逐条探测哪些 SQL 真能跑——**推翻了两个错误假设**：① DM 的会话视图不是 Oracle 的 `v$session`（报 -2106 无效视图），而是 `v$sessions`（复数）；② kill 不是 `ALTER SYSTEM KILL SESSION`（DM 报语法错），而是 `CALL SP_CLOSE_SESSION(id)`。真实证据下接了八项：会话列表/kill（`sessions.go`）、锁监视 `v$lock`（`locks.go`）、CHECK（`ALL_CONSTRAINTS`，实测返回 `CK_AGE / AGE > 0`）、分区目录与分区数据读取（`SELECT ... FROM t PARTITION (p)`，实测返回该分区行；DM 拒绝带引号的分区名，界面用裸名且校验为安全标识符）、监控（插件直读 `v$sysstat` 的 NAME/STAT_VAL 与 `v$parameter` 的 VALUE/DEFAULT_VALUE/DESCRIPTION，指标卡用真机确认的变量名）、隔离级别（`SET TRANSACTION ISOLATION LEVEL` 被服务器接受）。DM 内核驱动没有 ExtraMetadataReader，CHECK/分区由插件进程直读目录映射（`cmd/viva-sqlplugin/main.go`）。`dm_live_test.go` 的 8 个 live 测试在真机上全过。能力矩阵中 DM8 从"几乎全空"变成**全能力**（内核无 ServerVariablesReader 的部分由插件直读目录补上）。
 
+- **本地 AI 助手**：工具栏「AI」对话框——输入自然语言问题，附**已加载目录的 schema 上下文**（表名+列名，60 表上限，未展开列如实标注），发给用户自己的 ollama（默认 `http://127.0.0.1:11434`，模型列表从 `/api/tags` 拉取可下拉选，默认 qwen2.5:0.5b — 真机下载验证）。模型回答经清洗（剥 markdown fence 与解释文字：找 SQL 关键字词边界起始 + 首个分号；**纯解释性回答不进编辑器**），只送到编辑器/新控制台供核对，**不自动执行**。服务/模型可配；无 key、无云端、连接凭据不出本机（`ai.go`、`ai_ui.go`）。
+
 - **可视化查询构建器**：数据页「可视化查询」按钮——对话框里选主表、可选 JOIN 第二张表并写连接条件（无条件的 JOIN 被拒绝：99% 是误操作产生笛卡尔积）、按目录勾选列、填 WHERE 与 ORDER BY，实时预览生成语句后送新控制台。构建器**只写 SQL 不执行**；标识符全部引用（保留字如 `order` 也安全）；目录未展开列时明确提示（当前生成 SELECT *）。生成 SQL 的每个部分都如实：勾选列来自目录，条件来自用户输入（`vqb.go`、`vqb_ui.go`）。
 
 - **执行计划对比**：计划页新增「对比」——对话框左右各输入一条语句（原语句 vs 改写后/建索引前后），跑两次 EXPLAIN 后按位置对齐两棵扁平树：同名节点估算差超 1% 或估算行数变化报「已变化」（0.4% 的规划器噪声不算发现）、树深度不同报「仅左侧/仅右侧」；头部一句话说总量方向（成本下降/上升/持平 + 估算行数变化）。两棵树都渲染供操作符细节查看，差异表可复制。复用单计划的同一条 EXPLAIN 配方路径，方言处理不重复实现（`plan_diff.go`、`plan_cmp.go`）。

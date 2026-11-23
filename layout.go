@@ -422,6 +422,9 @@ func (m *model) editorPane(c ui.C) ui.Box {
 				m.sqlMirror = !m.sqlMirror
 				m.requestRepaint()
 			}
+			if ui.Button(c, tr("AI")).Ghost().XSmall().Tooltip(tr("AI 助手：自然语言生成 SQL（本地 ollama，不出本机）")).Clicked() {
+				m.aiOpen()
+			}
 			outlineLabel := tr("大纲")
 			if m.outlineOpen {
 				outlineLabel = tr("收起大纲")
