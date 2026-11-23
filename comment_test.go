@@ -67,11 +67,11 @@ func TestSetCommentDDLRefusesWhatTheEngineCannotDo(t *testing.T) {
 	if _, err := setCommentDDL(table, "x", "sqlite"); err == nil {
 		t.Fatal("SQLite accepted a comment statement")
 	}
-	// MySQL keeps the comment in the table definition: the editor says so
-	// rather than sending a statement that would fail.
-	if _, err := setCommentDDL(table, "x", "mysql"); err == nil {
-		t.Fatal("MySQL accepted a comment statement")
-	}
+	// MySQL has a one-line ALTER for both table and column comments —
+	// verified on a live 8.4 instance. The previous client wrongly refused
+	// them as needing a table rebuild; see mysql_comment_test.go for the
+	// statements and the column-type guard.
+	// (The refusal table is now SQLite only.)
 	// A nameless object is refused.
 	if _, err := setCommentDDL(commentTarget{Kind: "table"}, "x", "postgresql"); err == nil {
 		t.Fatal("a nameless object was accepted")

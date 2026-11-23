@@ -28,6 +28,17 @@ func (m *model) openCommentEditor(kind, current string) {
 	}
 	if kind == "column" {
 		m.cmtTarget.Column = m.pendingCommentColumn
+		// MySQL's MODIFY needs the column's own type. Read it from the
+		// expanded catalog instead of guessing — a wrong type would
+		// silently change the column while "just setting a comment".
+		if cols, ok := m.tableColumnsOf(m.browseSchema, m.detailTable); ok {
+			for _, c := range cols {
+				if strings.EqualFold(c.Name, m.cmtTarget.Column) {
+					m.cmtTarget.ColumnType = c.Type
+					break
+				}
+			}
+		}
 	}
 	m.updateCommentDDL()
 }

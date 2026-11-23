@@ -292,7 +292,7 @@
 | Oracle | ✅ | ✅ | — ³ | ✅ | ✅ | ✅ | — ² |
 | DM8 | ✅ ⁶ | ✅ ⁶ | ✅ ⁶ | ✅ ⁶ | ✅ | ✅ ⁶ | ✅ ⁶ |
 
-¹ MySQL/MariaDB 能存储注释，但注释写在表/列定义里——改动等于重写定义，因此归**表设计器**而非注释编辑器；编辑器对它明确说明而非发出会失败的语句。
+¹ MySQL/MariaDB 的表注释用 `ALTER TABLE ... COMMENT = '...'`、列注释用 `ALTER TABLE ... MODIFY COLUMN <列名> <原类型> COMMENT '...'`（**均在真机 MySQL 8.4 验证**）；两者都不需要重写整张表定义，故由注释编辑器直接提供。列注释必须带原类型，编辑器从已展开的目录读取；未展开时明确拒绝，不猜类型（猜错会静默改列）。
 ² SQL Server / Oracle 的分区靠分区函数或边界值区分，无法单独读出一个分区；界面说明而非把父表的行冒充成分区的行。
 ³ 该引擎的内核驱动未实现 `ServerVariablesReader`（仅 MySQL/PG/MSSQL 实现）。DM8 已由插件直读 `v$sysstat`/`v$parameter` 补上（见 ⁶）。
 ⁴ （已消除，见 ⁶）DM8 此前未接线的真实原因不是"方言不兼容"，而是**视图名差一个字母**：DM 用 `v$sessions`（复数）与 `v$lock`，不是 Oracle 的 `v$session`。

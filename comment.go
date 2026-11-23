@@ -28,6 +28,9 @@ type commentTarget struct {
 	Name   string
 	// Column is the column's name (a column comment only).
 	Column string
+	// ColumnType is the column's declared type. MySQL's MODIFY needs it to
+	// change just the comment without dropping the type.
+	ColumnType string
 }
 
 // commentSupported reports whether the engine can store a comment at all,
@@ -65,15 +68,22 @@ func setCommentDDL(target commentTarget, text, dialect string) (string, error) {
 	engine := kernelKind(dialect)
 	switch engine {
 	case string(dbcore.KindMySQL):
-		// MySQL keeps the table's comment in the table definition and the
-		// column's comment on the column; the plain ALTER for the table
-		// comment needs the table's whole definition, so the client
-		// offers the column comment (ALTER ... MODIFY) and says the table
-		// comment needs the designer.
-		if target.Kind == "column" {
-			return "", fmt.Errorf("MySQL 的列注释需要表设计器（需重写列定义）")
+		// Verified on a live MySQL 8.4: a table's comment is a one-line
+		// ALTER that needs no table definition, and a column's comment is
+		// ALTER ... MODIFY with the column's OWN type spelled out. The
+		// client already has that type from the catalog; without it the
+		// statement would silently change the column, so refuse instead
+		// of guessing.
+		table := designerTableName(target.Schema, target.Name)
+		if target.Kind == "table" {
+			return fmt.Sprintf("ALTER TABLE %s COMMENT = %s;", table, literal), nil
 		}
-		return "", fmt.Errorf("MySQL 的表注释需要表设计器（需重写表定义）")
+		typ := strings.TrimSpace(target.ColumnType)
+		if typ == "" {
+			return "", fmt.Errorf("MySQL 的列注释需要列类型：请在目录里展开该表的列后再试")
+		}
+		return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s COMMENT %s;",
+			table, designerIdent(target.Column), typ, literal), nil
 	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM):
 		kind := "TABLE"
 		if target.Kind == "column" {
@@ -110,6 +120,9 @@ func clearCommentDDL(target commentTarget, dialect string) (string, error) {
 	}
 	engine := kernelKind(dialect)
 	switch engine {
+	case string(dbcore.KindMySQL):
+		// Clearing is the same statement with an empty comment.
+		return setCommentDDL(target, "", dialect)
 	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM):
 		kind := "TABLE"
 		if target.Kind == "column" {
