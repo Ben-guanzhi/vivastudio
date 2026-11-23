@@ -634,6 +634,10 @@ func (s *server) connSpec(p plugindriver.ConnectParams) (dbcore.ConnSpec, error)
 		}
 		params[k] = v
 	}
+	// The client-certificate trio rides the Options map too; lift it into
+	// the kernel's ConnSpec fields so the engine's DSN builder reads the
+	// right place (the Postgres builder looks at sslcert/sslkey/sslrootcert
+	// on the ConnSpec, not in the query params).
 	return dbcore.ConnSpec{
 		Name:           p.Name,
 		Kind:           s.kind,
@@ -644,6 +648,9 @@ func (s *server) connSpec(p plugindriver.ConnectParams) (dbcore.ConnSpec, error)
 		Database:       p.Database,
 		SSLMode:        p.Options["sslmode"],
 		Params:         params,
+		ClientCert:     p.Options["sslcert"],
+		ClientKey:      p.Options["sslkey"],
+		RootCert:       p.Options["sslrootcert"],
 		ConnectTimeout: 10 * time.Second,
 	}, nil
 }

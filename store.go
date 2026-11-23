@@ -45,6 +45,13 @@ type connProfile struct {
 	// kernel's spelling ("" = the engine's default).
 	Isolation string `json:"isolation,omitempty"`
 	Params    string `json:"params,omitempty"` // sorted "k=v" pairs, comma-separated
+	// SSLCert / SSLKey / SSLRoot are the TLS client-certificate chain and
+	// the CA to verify the server against. They are PEM file paths that the
+	// engine's driver reads directly (PostgreSQL sslcert/sslkey/sslrootcert;
+	// MySQL builds a per-connection config). Empty = the engine default.
+	SSLCert string `json:"sslCert,omitempty"`
+	SSLKey  string `json:"sslKey,omitempty"`
+	SSLRoot string `json:"sslRoot,omitempty"`
 	// Color tags the connection: DBeaver's connection color, a narrow band
 	// beside the navigator row and the editor so "which console am I typing
 	// into" reads before any text does. Empty = no band. One of
@@ -177,6 +184,9 @@ func specFor(p connProfile, password string) dbcore.ConnSpec {
 		SSLMode:  p.SSLMode,
 		Params:   p.paramsMap(),
 	}
+	spec.ClientCert = p.SSLCert
+	spec.ClientKey = p.SSLKey
+	spec.RootCert = p.SSLRoot
 	if spec.Kind == dbcore.KindSQLite {
 		spec.File = p.File
 	}

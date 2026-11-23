@@ -30,8 +30,8 @@ import (
 // second built-in engine: a KV engine with its own browser pane, linked
 // in-process the same way (no plugin involved).
 const (
-	builtInKind    = "sqlite"
-	builtInKVKind  = "redis"
+	builtInKind   = "sqlite"
+	builtInKVKind = "redis"
 )
 
 func isBuiltInKind(kind string) bool {
@@ -371,6 +371,15 @@ func plugindriverConnectParams(p connProfile, password string) plugindriver.Conn
 	opts := map[string]string{}
 	if p.SSLMode != "" {
 		opts["sslmode"] = p.SSLMode
+	}
+	if p.SSLCert != "" {
+		opts["sslcert"] = p.SSLCert
+	}
+	if p.SSLKey != "" {
+		opts["sslkey"] = p.SSLKey
+	}
+	if p.SSLRoot != "" {
+		opts["sslrootcert"] = p.SSLRoot
 	}
 	for k, v := range p.paramsMap() {
 		opts[k] = v

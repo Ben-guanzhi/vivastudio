@@ -1334,6 +1334,22 @@ func (m *model) connectionModal(c ui.C) {
 					ui.Text(c, "SSL").FontSize(11).Muted()
 					ui.Select(c, &m.editing.SSLMode, sslModes(), sslModeLabel).Grow(1)
 				})
+				// Client certificates make sense only when the server is
+				// verified: require does not even look at a CA. The paths
+				// are typed (or pasted) like the SSH key path — a PEM file
+				// path the engine reads directly.
+				if strings.HasPrefix(m.editing.SSLMode, "verify-") {
+					ui.Text(c, tr("客户端证书（PEM 路径，引擎直接读取）")).FontSize(10).Muted()
+					certRow := func(label string, target *string) {
+						ui.Row(c).FillWidth().Gap(6).Items(ui.Center).Children(func() {
+							ui.Text(c, label).FontSize(11).Muted().Width(64)
+							ui.TextField(c, target, "", `C:\certs\client.pem`).Grow(1)
+						})
+					}
+					certRow(tr("证书"), &m.editing.SSLCert)
+					certRow(tr("私钥"), &m.editing.SSLKey)
+					certRow(tr("CA"), &m.editing.SSLRoot)
+				}
 				// The transaction isolation level: how strict the server is
 				// when a transaction reads rows another one is changing. The
 				// choice is offered only to the engines this client can set it
