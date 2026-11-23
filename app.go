@@ -835,6 +835,15 @@ type model struct {
 	search    *ui.EffectState[searchResult, searchKey]
 
 	erZoom float32 // ER 图缩放（1 = 原始逻辑尺寸）
+	// erForce asks the ER diagram for a force-directed layout instead of
+	// the default grid. The switch keeps the computed positions for the
+	// current catalog; a layout is deterministic, so the re-computation is
+	// only a few milliseconds even for hundreds of tables.
+	erForce bool
+	// erForceCache is the layout computed for one catalog snapshot; it is
+	// invalidated when the entity/edge counts change.
+	erForceCache   []erEntity
+	erForceCacheID struct{ n, e int }
 
 	// the ER diagram's SVG export.
 	erExportPath string

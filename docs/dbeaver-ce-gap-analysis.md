@@ -56,7 +56,7 @@
 | 15 | 表设计器 | 建表/改列/索引/FK/约束/注释，可执行 | 改列/加列/删列、DDL 预览、**真正执行**（两步确认、失败回滚）；**新建表向导**（列名/类型/主键/可空/默认值 + 实时 DDL + 两步确认建表，复合主键表级子句）；**索引/外键/CHECK 约束与注释另有编辑器** | ✅ | [designer.go](../designer.go)、[designer_ui.go](../designer_ui.go)、[indexfk.go](../indexfk.go)、[checkfk.go](../checkfk.go)、[comment.go](../comment.go)、[app.go](../app.go) `designApply` |
 | 16 | 元数据树 | 表/视图/索引/FK/触发器/过程/函数/序列/类型/包/作业… | 表/视图/索引/FK/触发器/序列/过程/函数/**检查约束**/**分区**/**枚举类型**/**对象与列注释**；**分区可浏览其数据**（按引擎形态：PG 子表 / MySQL 分区子句 / 其余明确说明） | 🟡 | [tree.go](../tree.go)、[partition_ui.go](../partition_ui.go)、[db.go](../db.go) `listEnumTypes`/`listCheckConstraints`/`listPartitions`；缺包/作业/同义词（内核无该能力） |
 | 17 | 对象源码 | 有 | 触发器/过程/视图（含物化视图）/**枚举类型**源码 | ✅ | [tree.go](../tree.go) 查看源码、[enumsrc.go](../enumsrc.go)（枚举类型由标签合成 `CREATE TYPE … AS ENUM`） |
-| 18 | ER 图 | 布局、导出、保存 | 网格布局、缩放、虚拟外键、**SVG 导出** | 🟡 | [er.go](../er.go)、[er_ui.go](../er_ui.go)、[er_export.go](../er_export.go)；缺自动布局，PNG 受阻（画布无像素回读） |
+| 18 | ER 图 | 布局、导出、保存 | 网格布局、缩放、虚拟外键、**SVG 导出** | 🟡 | [er.go](../er.go)、[er_ui.go](../er_ui.go)、[er_export.go](../er_export.go)、[erforce.go](../erforce.go)；**力导向布局**（按外键聚类，确定性可缓存，导出 SVG 与屏幕一致）；PNG 受阻（画布无像素回读） |
 | 19 | 元数据搜索 | 对象名搜索 | 树过滤 + 跨表全文搜索（参数化） | ✅➕ | [search.go](../search.go)、[tree.go](../tree.go) |
 | 20 | 历史 | 查询历史 | 持久化历史 + 过滤/搜索 | ✅ | [history.go](../history.go) |
 | 21 | 脚本/项目 | 脚本、项目、模板 | 脚本文件管理（保存/另存/删除/送入控制台） | 🟡 | [scriptstore.go](../scriptstore.go)、[scripts_ui.go](../scripts_ui.go)；无项目/模板 |

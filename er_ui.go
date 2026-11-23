@@ -25,6 +25,21 @@ func erAbs(a float32) float32 {
 func (m *model) erPane(c ui.C) {
 	theme := c.Theme()
 	entities, edges := buildERDWithVirtual(m.schemas, defaultERDOptions(), m.vFks)
+	// Force-directed layout: compute once per catalog snapshot (deterministic
+	// result), cache across paints, and drop the grid layout entirely.
+	if m.erForce {
+		id := struct{ n, e int }{len(entities), len(edges)}
+		if m.erForceCacheID != id || m.erForceCache == nil {
+			work := make([]erEntity, len(entities))
+			copy(work, entities)
+			for i := range work {
+				work[i].X, work[i].Y = 0, 0
+			}
+			m.erForceCache = erforceLayout(work, edges, 300)
+			m.erForceCacheID = id
+		}
+		entities = m.erForceCache
+	}
 	ui.Column(c).Fill().Gap(6).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(c, tr("ER 图")).FontSize(14).Bold()
@@ -32,6 +47,17 @@ func (m *model) erPane(c ui.C) {
 			ui.Spacer(c)
 			if ui.Button(c, tr("虚拟外键")).Ghost().XSmall().Tooltip(tr("定义逻辑外键（不修改数据库）")).Clicked() {
 				m.openVirtualFKDialog()
+			}
+			// Switch the whole diagram between the grid layout and a
+			// force-directed one. A deterministic algorithm is used, so
+			// re-enabling after a catalog change re-clusters the new shape.
+			forceLabel := tr("力导向布局")
+			if m.erForce {
+				forceLabel = tr("网格布局")
+			}
+			if ui.Button(c, forceLabel).Ghost().XSmall().Tooltip(tr("按外键关系聚类。")).Clicked() {
+				m.erForce = !m.erForce
+				m.erForceCache = nil
 			}
 			if ui.Button(c, "−").Ghost().XSmall().Tooltip(tr("缩小")).Clicked() {
 				if m.erZoom > 0.4 {
@@ -167,9 +193,9 @@ func drawERLine(canvas *gfx.Canvas, x1, y1, x2, y2 float32, color gfx.Color, zoo
 	thick := max(float32(1), 1.2*zoom)
 	if y1 == y2 {
 		left := min(x1, x2)
-		canvas.Fill(gfx.Rect{X: left, Y: y1 - thick/2, Width: erAbs(x2-x1), Height: thick}, color)
+		canvas.Fill(gfx.Rect{X: left, Y: y1 - thick/2, Width: erAbs(x2 - x1), Height: thick}, color)
 	} else {
 		top := min(y1, y2)
-		canvas.Fill(gfx.Rect{X: x1 - thick/2, Y: top, Width: thick, Height: erAbs(y2-y1)}, color)
+		canvas.Fill(gfx.Rect{X: x1 - thick/2, Y: top, Width: thick, Height: erAbs(y2 - y1)}, color)
 	}
 }

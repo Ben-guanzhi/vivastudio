@@ -189,6 +189,14 @@ func (m *model) exportERDiagram() {
 		return
 	}
 	entities, edges := buildERDWithVirtual(m.schemas, defaultERDOptions(), m.vFks)
+	// The file must match the screen when the force layout is on: reuse the
+	// cached layout instead of re-gridding.
+	if m.erForce && m.erForceCache != nil {
+		id := struct{ n, e int }{len(entities), len(edges)}
+		if m.erForceCacheID == id {
+			entities = m.erForceCache
+		}
+	}
 	if len(entities) == 0 {
 		m.erExportErr = tr("没有可导出的实体")
 		m.requestRepaint()
