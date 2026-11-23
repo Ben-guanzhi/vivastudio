@@ -1327,6 +1327,13 @@ func (m *model) connectionModal(c ui.C) {
 						ui.Text(c, isolationNote(m.editing.Isolation, m.editing.Kind)).FontSize(10).Muted()
 					})
 				}
+				// Read-only connection: a single switch whose effect is
+				// enforced on the connection itself, not just in the dialogs
+				// that happen to ask first.
+				ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
+					ui.Checkbox(c, &m.editing.ReadOnly, tr("只读连接（拒绝所有写语句）")).Clicked()
+					ui.Text(c, tr("在连接层拦截写入：编辑器、设计器、导入、传输与维护动作都受此限。")).FontSize(10).Muted()
+				})
 				// The connection's color: the band that marks its rows and its
 				// console (DBeaver's connection color). 无色 is a valid choice.
 				ui.Row(c).FillWidth().Gap(6).Items(ui.Center).Children(func() {

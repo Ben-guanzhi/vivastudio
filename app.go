@@ -1341,6 +1341,9 @@ func newModel() *model {
 	})
 	m.kvAdminState = ui.NewEffectKeyed(func(ctx context.Context, k kvAdminKey) (s string, err error) {
 		defer guardEffect("kvadmin", &err)
+		if err := k.conn.refuseKVWriteOnReadOnly(); err != nil {
+			return "", err
+		}
 		ka, err := k.conn.kvAdmin(ctx)
 		if err != nil {
 			return "", err
@@ -1368,6 +1371,9 @@ func newModel() *model {
 	// kernel's capability interfaces; the stream append carries parsed fields.
 	m.kvElem = ui.NewEffectKeyed(func(ctx context.Context, k kvElemKey) (s string, err error) {
 		defer guardEffect("kvelem", &err)
+		if err := k.conn.refuseKVWriteOnReadOnly(); err != nil {
+			return "", err
+		}
 		switch k.op {
 		case "set":
 			ew, werr := k.conn.kvElementWriter(ctx)
@@ -1414,6 +1420,9 @@ func newModel() *model {
 		args := tokenizeCommand(k.cmd)
 		if len(args) == 0 {
 			return o, errors.New(tr("命令为空"))
+		}
+		if err := k.conn.refuseKVCommandOnReadOnly(args); err != nil {
+			return o, err
 		}
 		reply, err := kv.ExecCommand(ctx, args)
 		if err != nil {

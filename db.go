@@ -125,6 +125,12 @@ const rowCap = 5000
 type dbConn struct {
 	Profile connProfile
 	Driver  dbcore.Driver
+	// readOnly marks a connection the user declared read-only. It is
+	// enforced at the connection's own execution entry points, so it covers
+	// every write path — the editor, the designers, the import, the transfer
+	// target and the maintenance actions — not just the three places the
+	// interactive write guard happens to ask.
+	readOnly bool
 	// plugin fields: set when the driver is a bound plugin connection; Close
 	// releases the shared process's reference.
 	pluginPath string
@@ -189,6 +195,7 @@ func openConnection(ctx context.Context, p connProfile, password, sshPassword st
 	// session, and the manual transaction's BEGIN carries it too. A failure
 	// here is not fatal — the engine may not support the statement, and the
 	// level still rides the transaction.
+	c.readOnly = p.ReadOnly
 	c.isolation = p.Isolation
 	if stmt := isolationSetSQL(p.Isolation, p.Kind); stmt != "" {
 		if _, serr := c.execOne(ctx, stmt); serr != nil {
@@ -377,6 +384,60 @@ func (c *dbConn) runScriptWith(ctx context.Context, sqlText string, exec func(co
 
 // runScriptViews is runScript that keeps EVERY statement's result set (not just
 // the last): a five-statement script yields up to five grids, which the UI
+// errReadOnly is the connection-level refusal: the user chose a read-only
+// connection, so no statement that writes may reach the server.
+var errReadOnly = errors.New(tr("此连接是只读的，写语句被拒绝"))
+
+// refuseWriteOnReadOnly returns errReadOnly when this connection is
+// read-only and the statement is a write. Read statements pass unchanged.
+func (c *dbConn) refuseWriteOnReadOnly(sql string) error {
+	if c.readOnly {
+		if isWrite, _ := (writeGuard{}).classify(sql); isWrite {
+			return errReadOnly
+		}
+	}
+	return nil
+}
+
+// refuseKVWriteOnReadOnly is the KV half of the read-only guard: Redis and
+// friends write through capability methods, never through execOneArgs, so
+// the SQL check alone would leave their write paths open.
+func (c *dbConn) refuseKVWriteOnReadOnly() error {
+	if c.readOnly {
+		return errReadOnly
+	}
+	return nil
+}
+
+// kvReadOnlyCommands is the set of Redis commands that cannot change data
+// or state. In a read-only connection the command console offers only these;
+// everything else — including commands the list has not classified — is
+// refused, because guessing that an unknown command is harmless is how a
+// read-only promise gets broken.
+var kvReadOnlyCommands = map[string]bool{
+	"GET": true, "MGET": true, "EXISTS": true, "TYPE": true,
+	"TTL": true, "PTTL": true, "KEYS": true, "SCAN": true,
+	"HGET": true, "HMGET": true, "HGETALL": true, "HKEYS": true,
+	"HVALS": true, "HLEN": true, "HEXISTS": true,
+	"LRANGE": true, "LLEN": true, "LINDEX": true,
+	"SMEMBERS": true, "SCARD": true, "SISMEMBER": true,
+	"ZRANGE": true, "ZCARD": true, "ZSCORE": true, "ZRANK": true,
+	"INFO": true, "DBSIZE": true, "PING": true, "ECHO": true,
+	"GETRANGE": true, "STRLEN": true, "MULTI": true, "EXEC": true,
+}
+
+// refuseKVCommandOnReadOnly checks one raw command against a read-only
+// connection.
+func (c *dbConn) refuseKVCommandOnReadOnly(args []string) error {
+	if !c.readOnly || len(args) == 0 {
+		return nil
+	}
+	if !kvReadOnlyCommands[strings.ToUpper(args[0])] {
+		return errReadOnly
+	}
+	return nil
+}
+
 // shows as result tabs. Statements without columns (DML/DDL) still report a
 // message line but produce no grid.
 func (c *dbConn) runScriptViews(ctx context.Context, sqlText string) ([]*resultView, []messageLine, error) {
@@ -403,6 +464,9 @@ func (c *dbConn) runScriptParams(ctx context.Context, sqlText string, values map
 // would fail the same way, so the status line says so and the header offers
 // one-click reconnect instead of a wall of identical errors.
 func (c *dbConn) execOneArgs(ctx context.Context, sql string, args ...dbcore.Value) (*resultView, error) {
+	if err := c.refuseWriteOnReadOnly(sql); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	scope := c.ctx
 	c.mu.Unlock()

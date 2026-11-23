@@ -214,6 +214,8 @@ func init() {
 	add("保存 BLOB", "Save BLOB")
 	add("保存失败", "Save failed")
 	add("已保存 BLOB", "BLOB saved")
+	add("只读连接（拒绝所有写语句）", "Read-only connection (refuse every write)")
+	add("在连接层拦截写入：编辑器、设计器、导入、传输与维护动作都受此限。", "Writes are blocked at the connection: the editor, designers, import, transfer and maintenance all obey it.")
 	add("%d 字节", "%d bytes")
 	add("转置后没有可显示的行。", "No rows to display after transposing.")
 	add("数据未加载", "Data not loaded")

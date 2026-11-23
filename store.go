@@ -66,6 +66,10 @@ type connProfile struct {
 	// SSHAuth is "password" or "key"; "key" reads SSHKeyPath (OpenSSH PEM).
 	SSHAuth    string `json:"sshAuth,omitempty"`
 	SSHKeyPath string `json:"sshKeyPath,omitempty"`
+	// ReadOnly marks a connection the user declared read-only. Writes are
+	// refused at the connection's execution entry points, so every path —
+	// the editor, designers, import, transfer, maintenance — obeys it.
+	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
 // settings is the app-level state that survives a restart: the write guard
