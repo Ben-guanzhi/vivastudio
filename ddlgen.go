@@ -81,11 +81,13 @@ func renderDDLScript(script ddlScript) string {
 // migrationScript is the ALTER-based script that brings one catalog to
 // another: the diff turned into statements.
 type migrationScript struct {
-	Statements []string
-	Tables     int
-	Columns    int
-	Added      int // tables that exist only on the left (dropped by the script)
-	Removed    int // tables that exist only on the right (created by the script)
+	Statements  []string
+	Tables      int
+	Columns     int
+	Added       int // tables that exist only on the left (dropped by the script)
+	Removed     int // tables that exist only on the right (created by the script)
+	Indexes     int // index statements (create/drop/recreate)
+	ForeignKeys int // foreign-key statements or notes
 }
 
 // generateMigrationSQL turns a schema diff into the statements that migrate
@@ -160,8 +162,73 @@ func generateMigrationSQL(diff schemaDiff, dialect string) migrationScript {
 			out.Removed++
 		}
 	}
+	// Indexes and foreign keys come after the columns and tables they hang
+	// off: a key cannot be created before its table exists.
+	for _, x := range diff.Indexes {
+		switch x.Kind {
+		case "only-left":
+			stmt, err := migrationCreateIndex(x.Table, x.Name, x.LeftColumns, x.LeftUnique, kind)
+			if err != nil {
+				out.Statements = append(out.Statements, tr("-- 索引语句生成失败 ")+x.Name+": "+err.Error())
+			} else {
+				out.Statements = append(out.Statements, stmt)
+			}
+			out.Indexes++
+		case "only-right":
+			out.Statements = append(out.Statements, dropIndexDDL("", x.Table, x.Name, kind))
+			out.Indexes++
+		case "columns-changed":
+			// The index exists on both sides but names different keys: it
+			// must be dropped and recreated, drop first.
+			stmt, err := migrationCreateIndex(x.Table, x.Name, x.LeftColumns, x.LeftUnique, kind)
+			if err != nil {
+				out.Statements = append(out.Statements,
+					dropIndexDDL("", x.Table, x.Name, kind),
+					tr("-- 索引语句生成失败 ")+x.Name+": "+err.Error())
+			} else {
+				out.Statements = append(out.Statements,
+					dropIndexDDL("", x.Table, x.Name, kind), stmt)
+			}
+			out.Indexes++
+		}
+	}
+	for _, fk := range diff.ForeignKeys {
+		switch fk.Kind {
+		case "only-left":
+			out.Statements = append(out.Statements, tr("-- 需在目标库创建外键 ")+fk.Name+" → "+fk.LeftTarget)
+			out.ForeignKeys++
+		case "only-right":
+			out.Statements = append(out.Statements, addForeignKeyDDL(kind, fk.Table, fk.Name, "", nil, fk.RightTarget))
+			out.ForeignKeys++
+		case "definition-changed":
+			out.Statements = append(out.Statements, tr("-- 外键定义不同，需重建 ")+fk.Name+": "+fk.LeftTarget+" ≠ "+fk.RightTarget)
+			out.ForeignKeys++
+		}
+	}
 	out.Tables = len(diff.Tables)
 	return out
+}
+
+// migrationCreateIndex adapts the index editor's createIndexDDL to the
+// migration script: the diff carries plain name/columns/unique, the editor's
+// draft carries the rest.
+func migrationCreateIndex(table, name string, columns []string, unique bool, dialect string) (string, error) {
+	if len(columns) == 0 {
+		return "", fmt.Errorf("索引 %q 没有列", name)
+	}
+	return createIndexDDL("", table, indexDraft{Name: name, Columns: columns, Unique: unique}, dialect)
+}
+
+// addForeignKeyDDL renders ADD CONSTRAINT ... FOREIGN KEY. The local columns
+// are not carried by the diff for the "only-right" case, so the statement is
+// a comment naming what the user must fill in rather than a guess that would
+// fail on the server.
+func addForeignKeyDDL(kind, table, name string, _ string, columns []string, target string) string {
+	if len(columns) == 0 {
+		return tr("-- 目标库多出的外键 ") + name + " → " + target + tr("：需用结构页的「外键」标签重建")
+	}
+	return fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s;",
+		designerTableName("", table), designerIdent(name), strings.Join(columns, ", "), target)
 }
 
 // renderMigrationSQL renders the migration script as SQL text with a header

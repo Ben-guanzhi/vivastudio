@@ -484,6 +484,18 @@ var translations = map[string]map[string]string{
 	"录制":                   {"en": "Record"},
 	"恢复默认快捷键":             {"en": "Reset shortcuts"},
 	"DM8 的分区用 PARTITION 子句读取，已在真机验证。": {"en": "DM8 reads a partition with the PARTITION clause (verified on a live instance)."},
+	"索引差异":       {"en": "Index differences"},
+	"外键差异":       {"en": "Foreign key differences"},
+	"左列: ":        {"en": "left columns: "},
+	" | 右列: ":     {"en": " | right columns: "},
+	"左目标: ":       {"en": "left target: "},
+	" | 右目标: ":    {"en": " | right target: "},
+	"-- 需在目标库创建外键 ": {"en": "-- create the foreign key on the target: "},
+	"-- 目标库多出的外键 ":  {"en": "-- foreign key present only on the target: "},
+	"：需用结构页的「外键」标签重建": {"en": ": rebuild it from the structure page's Foreign keys tab"},
+	"-- 外键定义不同，需重建 ":   {"en": "-- foreign key definitions differ, rebuild: "},
+	"-- 索引语句生成失败 ":  {"en": "-- index statement failed: "},
+	"索引 %q 没有列":     {"en": "index %q has no columns"},
 }
 
 // tr translates one source (Chinese) string into the active language, falling

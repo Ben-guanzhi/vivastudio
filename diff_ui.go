@@ -206,6 +206,37 @@ func (m *model) structDiffSection(c ui.C, theme *ui.Theme) {
 			}
 		})
 	}
+	// Index-level differences: one side missing an index, or a same-named
+	// index with a different key set.
+	if len(r.Indexes) > 0 {
+		ui.Text(c, tr("索引差异")).FontSize(12).Bold().Muted()
+		ui.Scroll(c).Height(160).Gap(2).Children(func() {
+			for _, x := range r.Indexes {
+				ui.Row(c).FillWidth().Gap(6).Items(ui.Center).PadY(2).Children(func() {
+					ui.Text(c, x.Table+"."+x.Name).FontSize(11).Mono().Width(200)
+					ui.Text(c, diffKindLabel(x.Kind)).FontSize(10).Color(theme.Accent).Width(100)
+					detail := tr("左列: ") + strings.Join(x.LeftColumns, ", ") +
+						tr(" | 右列: ") + strings.Join(x.RightColumns, ", ")
+					ui.Text(c, detail).FontSize(10).Muted().Grow(1)
+				})
+			}
+		})
+	}
+	// Foreign-key differences: a key on one side, or a same-named key aimed
+	// at a different table.
+	if len(r.ForeignKeys) > 0 {
+		ui.Text(c, tr("外键差异")).FontSize(12).Bold().Muted()
+		ui.Scroll(c).Height(160).Gap(2).Children(func() {
+			for _, fk := range r.ForeignKeys {
+				ui.Row(c).FillWidth().Gap(6).Items(ui.Center).PadY(2).Children(func() {
+					ui.Text(c, fk.Table+"."+fk.Name).FontSize(11).Mono().Width(200)
+					ui.Text(c, diffKindLabel(fk.Kind)).FontSize(10).Color(theme.Accent).Width(100)
+					detail := tr("左目标: ") + fk.LeftTarget + tr(" | 右目标: ") + fk.RightTarget
+					ui.Text(c, detail).FontSize(10).Muted().Grow(1)
+				})
+			}
+		})
+	}
 }
 
 // dataDiffSection compares one table's rows between the live connection and a

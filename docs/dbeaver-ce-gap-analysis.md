@@ -51,7 +51,7 @@
 | 11 | 导出 | 多格式、全库/全表、选项 | CSV/JSON/SQL/MD/HTML/XML/XLSX + 多表向导 | ✅ | [exportfmt.go](../exportfmt.go)、[multiexport.go](../multiexport.go) |
 | 12 | 数据传输 | 库↔库、表↔表、映射、预览、事务 | **传输向导**（源表→目标表，映射、分批写、事务、失败回滚） | ✅ | [transfer_ui.go](../transfer_ui.go)、[db.go](../db.go) `transferRows` |
 | 13 | 数据对比 | 行级差异 | **两连接/两表行级差异**（主键匹配 + 差异列） | ✅ | [datadiff.go](../datadiff.go)、[diff_ui.go](../diff_ui.go) |
-| 14 | 结构对比 | 表/列/索引/FK 对比，可生成迁移 | 表/列差异展示 + **迁移 SQL 生成**（列的新增/删除/改类型、表的新增/删除，按引擎方言） | 🟡 | [structdiff.go](../structdiff.go)、[diff_ui.go](../diff_ui.go)、[ddlgen.go](../ddlgen.go)；索引/FK 差异未比对 |
+| 14 | 结构对比 | 表/列/索引/FK 对比，可生成迁移 | 表/列/**索引/FK** 差异展示 + **迁移 SQL 生成**（列的新增/删除/改类型、表的新增/删除、**索引的创建/删除/重建**、外键备注，按引擎方言） | 🟡 | [structdiff.go](../structdiff.go)、[diff_ui.go](../diff_ui.go)、[ddlgen.go](../ddlgen.go)；索引按名字匹配、列集或唯一性不同报"columns-changed"（迁移生成 DROP+CREATE）；FK 同名不同目标报"definition-changed" |
 | 15 | 表设计器 | 建表/改列/索引/FK/约束/注释，可执行 | 改列/加列/删列、DDL 预览、**真正执行**（两步确认、失败回滚）；**索引/外键/CHECK 约束与注释另有编辑器** | ✅ | [designer.go](../designer.go)、[designer_ui.go](../designer_ui.go)、[indexfk.go](../indexfk.go)、[checkfk.go](../checkfk.go)、[comment.go](../comment.go)、[app.go](../app.go) `designApply` |
 | 16 | 元数据树 | 表/视图/索引/FK/触发器/过程/函数/序列/类型/包/作业… | 表/视图/索引/FK/触发器/序列/过程/函数/**检查约束**/**分区**/**枚举类型**/**对象与列注释**；**分区可浏览其数据**（按引擎形态：PG 子表 / MySQL 分区子句 / 其余明确说明） | 🟡 | [tree.go](../tree.go)、[partition_ui.go](../partition_ui.go)、[db.go](../db.go) `listEnumTypes`/`listCheckConstraints`/`listPartitions`；缺包/作业/同义词（内核无该能力） |
 | 17 | 对象源码 | 有 | 触发器/过程/视图（含物化视图）/**枚举类型**源码 | ✅ | [tree.go](../tree.go) 查看源码、[enumsrc.go](../enumsrc.go)（枚举类型由标签合成 `CREATE TYPE … AS ENUM`） |
@@ -144,7 +144,7 @@
 | 对象类型扩展 | 类型/域、包、作业、同义词、序列编辑器 | 树中出现并可查看 | 🟡 检查约束/分区/枚举类型 ✅（`7504c4e`）；包/作业/同义词 ⬜（内核无该能力） |
 | 全库 DDL 生成 | `CREATE` 脚本导出 | 可离线重建 schema | ✅ [ddlgen.go](../ddlgen.go)（逐表 `CreateTableSQL` + 对象头注释；无法描述的表以注释说明） |
 | ER 图增强 | 自动布局（力导向）、导出 PNG/SVG、布局保存、按 schema 过滤 | 图可导出 | 🟡 **导出 SVG ✅**（[er_export.go](../er_export.go)）；PNG 受阻（`gfx.Canvas` 无像素回读 API）；力导向布局 ⬜ |
-| 结构对比增强 | 索引/FK/约束差异；生成迁移 SQL | 一键生成 ALTER 迁移脚本 | 🟡 表/列差异 ✅；**迁移 SQL ✅**（`ddlgen.go`，MySQL/标准/SQLite 三种方言）；索引/FK 差异 ⬜ |
+| 结构对比增强 | 索引/FK/约束差异；生成迁移 SQL | 一键生成 ALTER 迁移脚本 | 🟡 表/列差异 ✅；**索引/FK 差异 ✅**（`structdiff.go`：索引按名字匹配、列集或唯一性不同报 columns-changed，迁移生成 DROP+CREATE；FK 同名不同目标报 definition-changed；两侧未展开的表不猜差异）；**迁移 SQL ✅**（`ddlgen.go`，MySQL/标准/SQLite 三种方言） |
 
 ### Phase 4 —— 管理与会话（约 1–2 人周）—— **🟡 主体已完成**
 
