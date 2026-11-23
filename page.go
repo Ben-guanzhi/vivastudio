@@ -143,6 +143,7 @@ func (m *model) page(c ui.C) {
 	m.commentDialog(c)
 	m.checkEditorDialog(c)
 	m.insertRowDialog(c)
+	m.mockDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
 	m.designerDialog(c)
@@ -536,6 +537,9 @@ func (m *model) dataPane(c ui.C) {
 				ui.Spinner(c)
 			}
 			ui.Spacer(c)
+			if ui.Button(c, tr("模拟数据")).Ghost().Small().Tooltip(tr("给这张表生成假数据（INSERT 脚本送入新控制台）")).Clicked() {
+				c.After(func() { m.openMock() })
+			}
 			if ui.Button(c, tr("◂ 上一页")).Outline().Small().Disabled(m.browsePage <= 1 || m.browsing).Clicked() {
 				c.After(func() { m.startBrowse(m.browseSchema, m.browseTable, m.browsePage-1) })
 			}

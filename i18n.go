@@ -496,6 +496,22 @@ var translations = map[string]map[string]string{
 	"-- 外键定义不同，需重建 ":   {"en": "-- foreign key definitions differ, rebuild: "},
 	"-- 索引语句生成失败 ":  {"en": "-- index statement failed: "},
 	"索引 %q 没有列":     {"en": "index %q has no columns"},
+	"模拟数据":       {"en": "Mock data"},
+	"模拟数据 — ":     {"en": "Mock data — "},
+	"表中没有列信息":     {"en": "The table has no column information"},
+	"给这张表生成假数据（INSERT 脚本送入新控制台）": {"en": "Generate fake rows for this table (INSERT script into a new console)"},
+	"-- 模拟数据：":    {"en": "-- mock data: "},
+	" 行，seed ":    {"en": " rows, seed "},
+	"没有可生成的表":     {"en": "No table to generate for"},
+	"按列类型生成假数据；主键用不重复的递增值，其余列按空值比例留空。": {"en": "Fake data per column type; primary keys get unique increasing values, other columns go NULL at the ratio."},
+	"行数":          {"en": "Rows"},
+	"空值比例 %":      {"en": "NULL ratio %"},
+	"相同 seed 生成相同数据": {"en": "the same seed regenerates the same data"},
+	"首行预览：":       {"en": "first row: "},
+	"生成到控制台":      {"en": "Generate into a console"},
+	"没有列信息":       {"en": "No column information"},
+	"先在目录里展开这张表的列，或打开它的数据页": {"en": "Expand the table's columns in the tree, or open its data page first"},
+	"生成失败":        {"en": "Generation failed"},
 }
 
 // tr translates one source (Chinese) string into the active language, falling

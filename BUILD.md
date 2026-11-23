@@ -191,6 +191,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **DM8 能力接线（真实服务器逐项验证）**：在 WSL 里启动 DM8 容器（20241022），逐条探测哪些 SQL 真能跑——**推翻了两个错误假设**：① DM 的会话视图不是 Oracle 的 `v$session`（报 -2106 无效视图），而是 `v$sessions`（复数）；② kill 不是 `ALTER SYSTEM KILL SESSION`（DM 报语法错），而是 `CALL SP_CLOSE_SESSION(id)`。真实证据下接了八项：会话列表/kill（`sessions.go`）、锁监视 `v$lock`（`locks.go`）、CHECK（`ALL_CONSTRAINTS`，实测返回 `CK_AGE / AGE > 0`）、分区目录与分区数据读取（`SELECT ... FROM t PARTITION (p)`，实测返回该分区行；DM 拒绝带引号的分区名，界面用裸名且校验为安全标识符）、监控（插件直读 `v$sysstat` 的 NAME/STAT_VAL 与 `v$parameter` 的 VALUE/DEFAULT_VALUE/DESCRIPTION，指标卡用真机确认的变量名）、隔离级别（`SET TRANSACTION ISOLATION LEVEL` 被服务器接受）。DM 内核驱动没有 ExtraMetadataReader，CHECK/分区由插件进程直读目录映射（`cmd/viva-sqlplugin/main.go`）。`dm_live_test.go` 的 8 个 live 测试在真机上全过。能力矩阵中 DM8 从"几乎全空"变成**全能力**（内核无 ServerVariablesReader 的部分由插件直读目录补上）。
 
+- **模拟数据生成器**（DBeaver 的 Mock Data Generator）：数据页「模拟数据」按钮，按列类型生成假数据——INT/DECIMAL/文本/日期/布尔/二进制各有策略；**主键列用不重复的递增值**（重复键会让一半脚本插入失败），非主键列按可调的空值比例留 NULL；日期从 2024-01-01 起每日递增，让范围查询有东西可查。行数/空值比例/seed 可配，**相同 seed 生成相同数据**（确定性 RNG，测试断言精确值）；生成 INSERT 脚本送入新控制台（每 100 行一条多值 INSERT），先预览再执行，与「生成 INSERT」同一交接模式。对话框内直接预览首行。目录未展开列时回退用浏览页的列名（全部按文本生成，任何引擎都接受）（`mockdata.go`、`mock_ui.go`）。
+
 - **快捷键定制**：偏好设置「快捷键」列出 21 个可重绑定动作（运行、查找、格式化、撤销、多光标、控制台导航等）。点「录制」后按新组合键即生效，Esc 取消；绑定持久化并在启动时应用，另有「恢复默认」。安全约束：同一组合键不能被两个动作占用（拒绝并保留原绑定）、无效键名被忽略、手改坏了的设置回落到内置默认——测试逐项核对 21 个默认 chord 与改造前的硬编码**完全一致**，所以没改设置的用户的按键行为不变。方向键/Enter/Esc 这类文本输入语义的键保持硬编码，不进可定制列表（`shortcuts.go`）。
 
 - **界面大小三档（紧凑/标准/宽松）**：框架 `gfx.Metrics` 本就提供三套密度令牌（字号 11/13/22、12/14/24、14/16/30，连控制高度与内边距一起变），此前偏好设置里没有入口。现在偏好设置「外观」新增「界面大小」选择，持久化且在启动时应用；它与明暗主题**独立**——切换主题时重新应用密度，字号不丢失。顺带纠正文档里"偏好设置已存字号"的说法（此前 settings 里根本没有字号字段）。

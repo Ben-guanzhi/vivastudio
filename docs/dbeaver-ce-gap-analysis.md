@@ -46,7 +46,7 @@
 | 6 | 执行 | 脚本/当前语句/停止/事务/隔离级别 | 脚本/当前语句/停止/提交模式、**隔离级别**（连接级，按引擎方言）、**运行中查询面板**（语句/连接/已用时/停止） | 🟡 | [db.go](../db.go) `runScriptViews`、[isolation.go](../isolation.go)、[runpanel_ui.go](../runpanel_ui.go)；无「运行中查询」的历史列表 |
 | 7 | 执行计划 | 图形化（多引擎）+ 文本 | PG/MySQL JSON → 树；SQLite 行集；MSSQL XML/Oracle/DM 未图形化 | 🟡 | [plan.go](../plan.go)、[db.go](../db.go) `explainStructured` |
 | 8 | 结果网格 | 排序、过滤、编辑、多结果、多格式复制、BLOB、行色 | 排序、过滤、转置、列选择、单元格详情、多选、复制 CSV/MD、冻结列、自适应列宽、**多结果 tab**、**长文本/BLOB 只读查看器** | 🟡 | [page.go](../page.go)、[app.go](../app.go) `openCellViewer`；缺 BLOB 导出与行色，复制仅 CSV/MD 两种 |
-| 9 | 数据编辑 | 行增删改、批量、撤销、BLOB 编辑 | 行增、删、单元格内联编辑（需主键）、**批量编辑**、**列选择器**、**长文本/BLOB 查看器**、**编辑器撤销/重做** | 🟡 | [page.go](../page.go)、[batchedit_ui.go](../batchedit_ui.go)、[editor_undo.go](../editor_undo.go)；数据网格自身无撤销；**行色标记与 TSV 粘贴块已落地**（见第 10.2 节） |
+| 9 | 数据编辑 | 行增删改、批量、撤销、BLOB 编辑、**模拟数据生成** | 行增、删、单元格内联编辑（需主键）、**批量编辑**、**列选择器**、**长文本/BLOB 查看器**、**编辑器撤销/重做**、**模拟数据生成器**（按列类型生成、主键唯一递增、空值比例、seed 可复现、INSERT 脚本送新控制台） | 🟡 | [page.go](../page.go)、[batchedit_ui.go](../batchedit_ui.go)、[editor_undo.go](../editor_undo.go)、[mockdata.go](../mockdata.go)、[mock_ui.go](../mock_ui.go)；数据网格自身无撤销 |
 | 10 | 导入 | CSV/XLSX/XML/JSON/剪贴板、列映射、类型推断 | **CSV + XLSX + JSON + XML**（按扩展名识别、缺表建表、单事务） | ✅ | [importfmt.go](../importfmt.go)、[db.go](../db.go) `parseImportFile`；缺独立列映射 UI |
 | 11 | 导出 | 多格式、全库/全表、选项 | CSV/JSON/SQL/MD/HTML/XML/XLSX + 多表向导 | ✅ | [exportfmt.go](../exportfmt.go)、[multiexport.go](../multiexport.go) |
 | 12 | 数据传输 | 库↔库、表↔表、映射、预览、事务 | **传输向导**（源表→目标表，映射、分批写、事务、失败回滚） | ✅ | [transfer_ui.go](../transfer_ui.go)、[db.go](../db.go) `transferRows` |

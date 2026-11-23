@@ -762,6 +762,12 @@ type model struct {
 	// export menu open flag (the anchor is the button box, declared in-page)
 	exportMenu bool
 	favMenu    bool
+	// mockOpen is the mock data generator's dialog; its fields are the
+	// dialog's transient Select/TextField state.
+	mockOpen       bool
+	mockRows       string
+	mockNullRatio  string
+	mockSeed       string
 
 	xferOpen    bool
 	xferDstConn string
