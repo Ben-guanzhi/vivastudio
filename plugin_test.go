@@ -142,6 +142,14 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 		send(nil, "", "")
 	case plugindriver.MethodConnRollback:
 		send(nil, "", "")
+	// The extra-metadata family the host asks over the raw Call path. The
+	// fake returns one row of each so the host's wire decoding is exercised.
+	case "viva.enumtypes":
+		send([]dbcore.EnumTypeInfo{{Name: "mood", Labels: []string{"ok", "sad"}}}, "", "")
+	case "viva.checks":
+		send([]dbcore.CheckConstraintInfo{{Name: "chk_age", Expression: "age > 0"}}, "", "")
+	case "viva.partitions":
+		send([]dbcore.PartitionInfo{{Name: "p1", Bound: "VALUES LESS THAN (10)", Rows: 2}}, "", "")
 	default:
 		send(nil, "unknown method "+req.Method, dbcore.ErrCodeNotSupported)
 	}
@@ -252,6 +260,25 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 	settle(t, driver, func() bool { return !m.running && m.runErr != "" })
 	if !strings.Contains(m.runErr, "exploded") {
 		t.Fatalf("plugin error wrong: %q", m.runErr)
+	}
+
+	// The extra-metadata family reaches the plugin over the raw Call path.
+	// These three were the missing wire cases: the host asked for them and
+	// the process answered "unknown method", so the tree's enum/CHECK/
+	// partition sections were empty even on engines that have them.
+	conn := m.activeConn()
+	ctx := context.Background()
+	enums, err := conn.listEnumTypes(ctx, "main")
+	if err != nil || len(enums) != 1 || enums[0].Name != "mood" {
+		t.Fatalf("plugin enum types = %+v, err %v", enums, err)
+	}
+	checks, err := conn.listCheckConstraints(ctx, "main", "parts")
+	if err != nil || len(checks) != 1 || checks[0].Name != "chk_age" {
+		t.Fatalf("plugin checks = %+v, err %v", checks, err)
+	}
+	parts, err := conn.listPartitions(ctx, "main", "parts")
+	if err != nil || len(parts) != 1 || parts[0].Name != "p1" {
+		t.Fatalf("plugin partitions = %+v, err %v", parts, err)
 	}
 
 	// Disconnect releases the shared process.

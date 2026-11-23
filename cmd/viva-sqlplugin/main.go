@@ -393,7 +393,8 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 	// hides the section instead of surfacing an error. One wire shape —
 	// {connID, schema, name} — for the whole family.
 	case "viva.triggers", "viva.triggerdef", "viva.routines",
-		"viva.routinedef", "viva.sequences", "viva.viewdef":
+		"viva.routinedef", "viva.sequences", "viva.viewdef",
+		"viva.enumtypes", "viva.checks", "viva.partitions":
 		var p struct {
 			ConnID string `json:"connID"`
 			Schema string `json:"schema"`
@@ -465,7 +466,40 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 				send(def, "", "")
 				return
 			}
+		case "viva.enumtypes":
+			if em, has := dbcore.AsExtraMetadata(*drv); has {
+				types, err := em.EnumTypes(ctx, p.Schema)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(types, "", "")
+				return
+			}
+		case "viva.checks":
+			if em, has := dbcore.AsExtraMetadata(*drv); has {
+				checks, err := em.CheckConstraints(ctx, p.Schema, p.Name)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(checks, "", "")
+				return
+			}
+		case "viva.partitions":
+			if em, has := dbcore.AsExtraMetadata(*drv); has {
+				parts, err := em.Partitions(ctx, p.Schema, p.Name)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(parts, "", "")
+				return
+			}
 		}
+		// An engine without the concept answers ErrNotSupported so the host
+		// hides the section rather than showing an error.
+		fail(dbcore.ErrNotSupported)
 
 	// The server's own variables (the monitoring panel's counters): the
 	// kernel's ServerVariablesReader lists them, the engine decides which

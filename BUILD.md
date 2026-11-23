@@ -172,6 +172,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **SQL 编辑器原地着色**（编辑时实时高亮）：关键字、字符串、数字、注释、变量各用自己的颜色，光标与选区仍由框架绘制在其上。工具栏「着色」开关控制，原只读高亮视图保留为对照用的「高亮视图」。**这需要框架的一处扩展**：Viva 的 `components.TextareaSnapshot` 有私有的 `paintLine`（逐行自绘）钩子，但未导出、`ui` 层也未透出。仓库内新增 `viva-local/`（框架 v0.6.5 的本地副本，812 文件）并以 `go.mod` 的 `replace` 指向它，只做两处改动：导出 `PaintLine`、给 `ui.Field` 加同名字段。框架本就有 run 级绘制（`gfx.Canvas.LabelRuns`），缺的只是这个入口（`sqlruns.go`、`viva-local/README.vivastudio.md`）。
 
+- **插件元数据通道补齐**：宿主对插件引擎经原始 `Call` 询问 11 个 `viva.*` 方法，但插件进程此前只实现了 8 个——`viva.enumtypes`、`viva.checks`、`viva.partitions` 一律回 "unknown method"。这意味着能力矩阵里 PostgreSQL/MySQL 的枚举类型、CHECK 约束、分区浏览**在插件路径下其实取不到数据**。现在插件端把这三个方法转发给内核 `ExtraMetadataReader`（驱动本就实现了），并在引擎没有该能力时明确回 `ErrNotSupported`——此前什么都不回会让调用方一直等。`plugin_test.go` 的端到端测试证明三种数据经 wire 到达宿主（`cmd/viva-sqlplugin/main.go`）。
+
 - **编辑器多光标（Ctrl+D）**：内核 `text.Editor` 本就内置多光标（`AddSelection`/`Selections`），只是声明式层没有触发手势。现在 Ctrl+D 取光标下的词（或当前选区），把下一个**全词**匹配加为第二光标，到末尾后循环回开头；字符串/注释里的同名关键字由同一套 SQL 分词规则排除（`sqlmultiselect.go`，9 个测试含真实 editor 的第二光标验证）。
 
 - **数据网格行色标记**：给框架加了**可选**的 `TableRowTinter` 接口（源实现 `RowTint(row)` 才画逐行背景，其他源画法完全不变），数据网格右键可给选中行标记红/黄/绿/蓝或清除；颜色是视图状态、不碰数据（`viva-local/ui/table.go`、`gridtint_render_test.go` 证明颜色到达画布）。

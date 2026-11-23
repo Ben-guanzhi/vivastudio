@@ -308,6 +308,7 @@
 | 框架限制 | 可编辑框的多光标 | `text.Editor` 内部已有 `AddSelection`/`Selections`，但声明式 `ui.Field` 未暴露；只读视图的折叠已用 `components.CodeEditor` 现成能力接上（[sqlfold.go](../sqlfold.go)） |
 | 内核要求 | 更多引擎（DB2/Firebird/H2/DuckDB/ClickHouse…） | **需先在 dbcore 内核写驱动**，超出本仓库范围 |
 | 内核要求 | 包/作业/同义词 | **`ExtraMetadataReader` 无对应方法**，引擎的目录里也没有这些对象 |
+| 已修复 | 插件引擎的枚举类型/CHECK/分区 | 宿主经 `viva.enumtypes`/`viva.checks`/`viva.partitions` 原始 Call 询问，但插件进程此前没有这三个 case，一律回 "unknown method"——能力矩阵里 PG/MySQL 的 ✅ 在插件路径下其实取不到数据。现在插件端转发给内核 `ExtraMetadataReader`，并在能力缺失时明确回 `ErrNotSupported`（不再静默挂起）；`plugin_test.go` 端到端验证三个方法的数据经 wire 到达宿主（[cmd/viva-sqlplugin/main.go](../cmd/viva-sqlplugin/main.go)） |
 | 内核要求 | MySQL 的表/列注释编辑 | **注释存在表/列定义里**，改动等于重写定义（已归表设计器） |
 | 产品定位 | 书签、权限/角色、快捷键定制、AI 助手 | 属 DBeaver 的周边能力，非技术阻塞；按产品取舍 |
 | 已排除 | Eclipse 插件市场 | 已在非目标中明确排除（架构不同，投入产出比极低） |
