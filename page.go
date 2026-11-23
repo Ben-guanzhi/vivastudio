@@ -144,6 +144,8 @@ func (m *model) page(c ui.C) {
 	m.checkEditorDialog(c)
 	m.insertRowDialog(c)
 	m.mockDialog(c)
+	m.planCmpDialog(c)
+	m.vqbDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
 	m.designerDialog(c)
@@ -537,6 +539,9 @@ func (m *model) dataPane(c ui.C) {
 				ui.Spinner(c)
 			}
 			ui.Spacer(c)
+			if ui.Button(c, tr("可视化查询")).Ghost().Small().Tooltip(tr("选表、勾列、写条件，生成 SELECT 语句")).Clicked() {
+				m.vqbOpen()
+			}
 			if ui.Button(c, tr("模拟数据")).Ghost().Small().Tooltip(tr("给这张表生成假数据（INSERT 脚本送入新控制台）")).Clicked() {
 				c.After(func() { m.openMock() })
 			}

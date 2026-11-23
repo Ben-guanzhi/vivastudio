@@ -191,6 +191,10 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **DM8 能力接线（真实服务器逐项验证）**：在 WSL 里启动 DM8 容器（20241022），逐条探测哪些 SQL 真能跑——**推翻了两个错误假设**：① DM 的会话视图不是 Oracle 的 `v$session`（报 -2106 无效视图），而是 `v$sessions`（复数）；② kill 不是 `ALTER SYSTEM KILL SESSION`（DM 报语法错），而是 `CALL SP_CLOSE_SESSION(id)`。真实证据下接了八项：会话列表/kill（`sessions.go`）、锁监视 `v$lock`（`locks.go`）、CHECK（`ALL_CONSTRAINTS`，实测返回 `CK_AGE / AGE > 0`）、分区目录与分区数据读取（`SELECT ... FROM t PARTITION (p)`，实测返回该分区行；DM 拒绝带引号的分区名，界面用裸名且校验为安全标识符）、监控（插件直读 `v$sysstat` 的 NAME/STAT_VAL 与 `v$parameter` 的 VALUE/DEFAULT_VALUE/DESCRIPTION，指标卡用真机确认的变量名）、隔离级别（`SET TRANSACTION ISOLATION LEVEL` 被服务器接受）。DM 内核驱动没有 ExtraMetadataReader，CHECK/分区由插件进程直读目录映射（`cmd/viva-sqlplugin/main.go`）。`dm_live_test.go` 的 8 个 live 测试在真机上全过。能力矩阵中 DM8 从"几乎全空"变成**全能力**（内核无 ServerVariablesReader 的部分由插件直读目录补上）。
 
+- **可视化查询构建器**：数据页「可视化查询」按钮——对话框里选主表、可选 JOIN 第二张表并写连接条件（无条件的 JOIN 被拒绝：99% 是误操作产生笛卡尔积）、按目录勾选列、填 WHERE 与 ORDER BY，实时预览生成语句后送新控制台。构建器**只写 SQL 不执行**；标识符全部引用（保留字如 `order` 也安全）；目录未展开列时明确提示（当前生成 SELECT *）。生成 SQL 的每个部分都如实：勾选列来自目录，条件来自用户输入（`vqb.go`、`vqb_ui.go`）。
+
+- **执行计划对比**：计划页新增「对比」——对话框左右各输入一条语句（原语句 vs 改写后/建索引前后），跑两次 EXPLAIN 后按位置对齐两棵扁平树：同名节点估算差超 1% 或估算行数变化报「已变化」（0.4% 的规划器噪声不算发现）、树深度不同报「仅左侧/仅右侧」；头部一句话说总量方向（成本下降/上升/持平 + 估算行数变化）。两棵树都渲染供操作符细节查看，差异表可复制。复用单计划的同一条 EXPLAIN 配方路径，方言处理不重复实现（`plan_diff.go`、`plan_cmp.go`）。
+
 - **SQL 语句大纲**：编辑器上方可展开的「大纲」条——当前脚本的每条语句一个 chip（序号 + 首关键字 + 起始行，如 `3 INSERT · L7`，悬停显示语句摘要），**点击选中整条语句**并定位光标。切分与运行器/错误定位共用同一套 `splitStatementsLocated`（字符串里的分号不切分），所以大纲、运行与报错对"第几条语句"永远一致；纯注释的段不进大纲（分词器判定无实际 token）。chips 每帧从编辑器文本重推——滞留一拍的会指向错语句。行数/语句数变化即时跟随（`sqoutline.go`）。
 
 - **数据库维护动作**：目录树表右键新增维护组——**收集统计信息**（PG/MySQL `ANALYZE`；DM8 用真机验证的 `CALL SP_TAB_STAT_INIT(schema, table)`，其 Oracle 风格 `ANALYZE TABLE` 被 -2007 拒绝）、**优化表**（MySQL `OPTIMIZE TABLE`）、**重建索引**（SQLite `REINDEX`）、**清理空间**（PG/SQLite `VACUUM`）、**清空表 TRUNCATE**（六引擎通用，⚠ 标记 + 两步确认——第一次点击提示，再点同键才执行，防误点清表）。每条语句走 executeNow（写防护/历史/消息全程可见）；无配方的引擎不显示该菜单项而非显示会失败的项（`maintenance.go`）。

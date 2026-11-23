@@ -24,6 +24,10 @@ func (m *model) planPane(c ui.C) {
 				ui.Text(c, strings.ToUpper(m.planOutcome.Format)).FontSize(10).Muted().Mono()
 			}
 			ui.Spacer(c)
+			if ui.Button(c, tr("对比")).Ghost().XSmall().Tooltip(tr("两个语句的执行计划对比")).Clicked() {
+				m.planCmpOpen = true
+				m.requestRepaint()
+			}
 			if m.planOutcome.Raw != "" {
 				if ui.Button(c, tr("复制原文")).Ghost().XSmall().Clicked() {
 					c.After(func() {

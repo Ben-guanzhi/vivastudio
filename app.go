@@ -777,6 +777,17 @@ type model struct {
 	// outlineOpen is the SQL editor's outline strip (the script's statement
 	// chips); hidden until asked for, like the find bar.
 	outlineOpen bool
+	// planCmp is the plan comparison dialog: two statements, two plans, one
+	// aligned report.
+	planCmpOpen   bool
+	planCmp       planCmpState
+	planCmpKey    planCmpKey
+	planCmpOut    planCmpOutcome
+	planCmpEffect *ui.EffectState[planCmpOutcome, planCmpKey]
+	// vqb is the visual query builder's dialog state.
+	vqbOpenDlg bool
+	vqb        vqbState
+	vqbPreview string
 
 	xferOpen    bool
 	xferDstConn string
@@ -1486,6 +1497,31 @@ func newModel() *model {
 		}
 		return o, nil
 	})
+	// The plan comparison: both statements' plans through the same recipe as
+	// the single plan, so the two trees are directly comparable.
+	m.planCmpEffect = ui.NewEffectKeyed(func(ctx context.Context, k planCmpKey) (o planCmpOutcome, err error) {
+		defer guardEffect("planCmp", &err)
+		rawL, _, okL, err := k.conn.explainStructured(ctx, k.left)
+		if err != nil {
+			return planCmpOutcome{Err: firstLine(err.Error())}, nil
+		}
+		rawR, _, okR, err := k.conn.explainStructured(ctx, k.right)
+		if err != nil {
+			return planCmpOutcome{Err: firstLine(err.Error())}, nil
+		}
+		o.LeftRaw, o.RightRaw = rawL, rawR
+		if okL {
+			if root, pe := parseExplainJSON(rawL); pe == nil {
+				o.Left = root
+			}
+		}
+		if okR {
+			if root, pe := parseExplainJSON(rawR); pe == nil {
+				o.Right = root
+			}
+		}
+		return o, nil
+	})
 	// The full-text search: for every table with searchable columns, run a
 	// parameterized UNION query binding the term, then merge the hits. Reads
 	// and network work stay on the effect worker.
@@ -2079,6 +2115,20 @@ func (m *model) adopt() {
 			m.planOutcome = out
 		}
 		m.tab = tabPlan
+		m.requestRepaint()
+	}
+	// The plan comparison lands: fill the dialog's report.
+	if out, err, ok := m.planCmpEffect.Take(); ok {
+		if err != nil {
+			m.planCmpOut = planCmpOutcome{Err: firstLine(err.Error())}
+		} else {
+			m.planCmpOut = out
+		}
+		m.planCmp.Done = true
+		m.planCmp.Left = m.planCmpOut.Left
+		m.planCmp.Right = m.planCmpOut.Right
+		m.planCmp.Rows = diffPlanTrees(m.planCmpOut.Left, m.planCmpOut.Right)
+		m.planCmp.Err = m.planCmpOut.Err
 		m.requestRepaint()
 	}
 	// The element operation lands: report and re-read the selected key.
