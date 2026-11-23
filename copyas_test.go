@@ -45,9 +45,21 @@ func TestTsvOfQuotesCellsThatCarrySeparators(t *testing.T) {
 	}
 }
 
+// saveClipboard lets a test restore what was on the clipboard before it ran:
+// the clipboard is process-wide, and another test asserts its exact content.
+func saveClipboard(t *testing.T) {
+	t.Helper()
+	before, err := app.ClipboardText()
+	if err != nil {
+		return
+	}
+	t.Cleanup(func() { _ = app.SetClipboardText(before) })
+}
+
 // TestCopyResultAsKinds covers the dispatch: each kind puts the right
 // serializer's output on the clipboard, named by its label.
 func TestCopyResultAsKinds(t *testing.T) {
+	saveClipboard(t)
 	m := newTestModel(t)
 	m.result = &resultView{
 		Columns: []string{"id"},
@@ -77,6 +89,7 @@ func TestCopyResultAsKinds(t *testing.T) {
 // TestCopyResultAsSQLUsesTheBrowseTable pins the SQL copy: the INSERT names
 // the browsed table, not a placeholder, when one is open.
 func TestCopyResultAsSQLUsesTheBrowseTable(t *testing.T) {
+	saveClipboard(t)
 	m := newTestModel(t)
 	m.result = &resultView{Columns: []string{"id"}, Rows: [][]string{{"7"}}}
 	m.browseTable = "orders"

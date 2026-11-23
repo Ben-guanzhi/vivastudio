@@ -59,7 +59,20 @@ func (m *model) cellViewerDialog(c ui.C) {
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
 			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(c, m.cellViewerCol).FontSize(12).Bold().Grow(1)
-				ui.Text(c, fmt.Sprintf(tr("%d 字符"), len([]rune(m.cellViewerText)))).FontSize(10).Muted().Mono()
+				if m.cellViewerIsBlob {
+					ui.Text(c, fmt.Sprintf(tr("%d 字节"), len(m.cellViewerBlob))).FontSize(10).Muted().Mono()
+					if ui.Button(c, tr("十六进制")).Ghost().Small().Clicked() {
+						m.cellViewerHex = true
+					}
+					if ui.Button(c, tr("文本")).Ghost().Small().Clicked() {
+						m.cellViewerHex = false
+					}
+					if ui.Button(c, tr("保存为文件")).Outline().Small().Clicked() {
+						c.After(func() { m.saveCellBlob() })
+					}
+				} else {
+					ui.Text(c, fmt.Sprintf(tr("%d 字符"), len([]rune(m.cellViewerText)))).FontSize(10).Muted().Mono()
+				}
 				if ui.Button(c, tr("复制全文")).Outline().Small().Clicked() {
 					c.After(func() {
 						_ = app.SetClipboardText(m.cellViewerText)
@@ -68,7 +81,11 @@ func (m *model) cellViewerDialog(c ui.C) {
 				}
 			})
 			ui.Scroll(c).Height(320).FillWidth().Children(func() {
-				ui.Paragraph(c, m.cellViewerText, 500).FontSize(11).Mono()
+				body := m.cellViewerText
+				if m.cellViewerIsBlob && m.cellViewerHex {
+					body, _ = blobHexOrText(m.browseData, m.browseGrid.Selected(), m.editCol, m.cellViewerText)
+				}
+				ui.Paragraph(c, body, 500).FontSize(11).Mono()
 			})
 		})
 	}, func() {

@@ -55,8 +55,8 @@ type schemaNode struct {
 	// ExtraLoaded separates "not fetched yet" from "fetched, none here" —
 	// an engine without the concept fetches once (ErrNotSupported) and the
 	// tree then never asks again.
-	Sequences   []dbcore.SequenceInfo
-	Routines    []dbcore.RoutineInfo
+	Sequences []dbcore.SequenceInfo
+	Routines  []dbcore.RoutineInfo
 	// EnumTypes are the schema's user-defined enum types — the third
 	// schema-level object kind (after sequences and routines).
 	EnumTypes   []dbcore.EnumTypeInfo
@@ -102,6 +102,12 @@ type resultView struct {
 	Trunc    bool
 	Note     string
 	Elapsed  time.Duration
+	// Blobs keeps the raw bytes of BLOB cells, keyed by row*1000+column.
+	// The grid's text form of a BLOB is only "<blob N bytes>"; keeping the
+	// bytes here lets the viewer render a real hex dump and a save action
+	// write the original value. Engine columns never exceed 1000, so the
+	// key is unambiguous.
+	Blobs map[int][]byte
 	// TotalEst carries the server's COUNT when the browse asked for it (the
 	// kernel's TotalFound): the pager shows "共约 N 页" instead of guessing
 	// by page fullness. Zero when the count was skipped or refused.
@@ -351,16 +357,16 @@ func (c *dbConn) runScriptWith(ctx context.Context, sqlText string, exec func(co
 			return views, messages, err
 		case len(res.Columns) == 0:
 			messages = append(messages, messageLine{
-				Kind:    "ok",
-				Text:    fmt.Sprintf("#%d OK，%d 行受影响", i+1, res.Affected),
-				Elapsed: time.Since(oneStart),
+				Kind:      "ok",
+				Text:      fmt.Sprintf("#%d OK，%d 行受影响", i+1, res.Affected),
+				Elapsed:   time.Since(oneStart),
 				StmtIndex: i,
 			})
 		default:
 			messages = append(messages, messageLine{
-				Kind:    "ok",
-				Text:    fmt.Sprintf("#%d %d 行", i+1, len(res.Rows)),
-				Elapsed: time.Since(oneStart),
+				Kind:      "ok",
+				Text:      fmt.Sprintf("#%d %d 行", i+1, len(res.Rows)),
+				Elapsed:   time.Since(oneStart),
 				StmtIndex: i,
 			})
 			views = append(views, res)
@@ -1288,10 +1294,10 @@ func (c *dbConn) listSchemas(ctx context.Context) ([]schemaNode, error) {
 // tableDetail is the structure panel's payload: one table's columns, indexes,
 // foreign keys, triggers and DDL, read in one go.
 type tableDetail struct {
-	Columns  []dbcore.ColumnInfo
-	Indexes  []dbcore.IndexInfo
-	Foreigns []dbcore.ForeignKeyInfo
-	Triggers []dbcore.TriggerInfo
+	Columns    []dbcore.ColumnInfo
+	Indexes    []dbcore.IndexInfo
+	Foreigns   []dbcore.ForeignKeyInfo
+	Triggers   []dbcore.TriggerInfo
 	Checks     []dbcore.CheckConstraintInfo
 	Partitions []dbcore.PartitionInfo
 	// Grants is the table's privilege list (who can do what), and Users the
@@ -1300,7 +1306,7 @@ type tableDetail struct {
 	// and the tab hides.
 	Grants []grantInfo
 	Users  []userInfo
-	DDL      string
+	DDL    string
 }
 
 // describeTable reads one table's structure. Missing capability (a plugin
@@ -1513,6 +1519,12 @@ func viewOf(res *dbcore.QueryResult) *resultView {
 		for j := range v.Columns {
 			if j < len(row) {
 				cells[j], _ = cellText(row[j])
+				if b, ok := dbcore.TryGetBlob(row[j]); ok {
+					if v.Blobs == nil {
+						v.Blobs = map[int][]byte{}
+					}
+					v.Blobs[i*1000+j] = append([]byte(nil), b...)
+				}
 			}
 		}
 		v.Rows = append(v.Rows, cells)

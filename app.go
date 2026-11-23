@@ -618,6 +618,10 @@ type model struct {
 	cellViewerOpen bool
 	cellViewerCol  string
 	cellViewerText string
+	// cellViewerBlob is the raw cell bytes, set when the cell was a BLOB.
+	cellViewerBlob   []byte
+	cellViewerIsBlob bool
+	cellViewerHex    bool
 
 	// foldersOpen tracks which navigator connection folders are expanded.
 	foldersOpen map[string]bool
@@ -3130,6 +3134,8 @@ func (m *model) openCellViewer() {
 	}
 	m.cellViewerCol = m.browseData.Columns[m.editCol]
 	m.cellViewerText = m.browseData.Rows[sel][m.editCol]
+	m.cellViewerBlob, m.cellViewerIsBlob = blobAt(m.browseData, sel, m.editCol)
+	m.cellViewerHex = m.cellViewerIsBlob
 	m.cellViewerOpen = true
 	m.requestRepaint()
 }
