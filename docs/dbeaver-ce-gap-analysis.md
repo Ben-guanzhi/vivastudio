@@ -289,14 +289,14 @@
 | MariaDB | ✅ | ✅ | ✅ | ✅ | ⚠️¹ | ✅ | ✅ |
 | SQL Server | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — ² |
 | Oracle | ✅ | ✅ | — ³ | ✅ | ✅ | ✅ | — ² |
-| DM8 | ✅ ⁶ | ✅ ⁶ | — ³ | ✅ ⁶ | ✅ | ✅ ⁶ | — ⁶ |
+| DM8 | ✅ ⁶ | ✅ ⁶ | ✅ ⁶ | ✅ ⁶ | ✅ | ✅ ⁶ | ✅ ⁶ |
 
 ¹ MySQL/MariaDB 能存储注释，但注释写在表/列定义里——改动等于重写定义，因此归**表设计器**而非注释编辑器；编辑器对它明确说明而非发出会失败的语句。
 ² SQL Server / Oracle 的分区靠分区函数或边界值区分，无法单独读出一个分区；界面说明而非把父表的行冒充成分区的行。
-³ 该引擎的内核驱动未实现 `ServerVariablesReader`（仅 MySQL/PG/MSSQL 实现）。
+³ 该引擎的内核驱动未实现 `ServerVariablesReader`（仅 MySQL/PG/MSSQL 实现）。DM8 已由插件直读 `v$sysstat`/`v$parameter` 补上（见 ⁶）。
 ⁴ （已消除，见 ⁶）DM8 此前未接线的真实原因不是"方言不兼容"，而是**视图名差一个字母**：DM 用 `v$sessions`（复数）与 `v$lock`，不是 Oracle 的 `v$session`。
 ⁵ （已消除，见 ⁶）DM8 的隔离级别此前未验证，现已在真实服务器验证。
-⁶ **DM8 全能力接线，逐项在真实 DM8（20241022 容器）验证**：会话 `v$sessions`（SESS_ID/SESS_SEQ/USER_NAME/STATE…），kill 用 `CALL SP_CLOSE_SESSION(id)`（验证过 `ALTER SYSTEM KILL SESSION` 不是 DM 语法）；锁 `v$lock`（TRX_ID/LTYPE/LMODE/BLOCKED）；CHECK 用 `ALL_CONSTRAINTS` 的 CONSTRAINT_NAME/SEARCH_CONDITION（与 Oracle 同构，实测返回 `CK_AGE / AGE > 0`）；分区**目录** `USER_TAB_PARTITIONS` 可读，但单独读取一个分区的行需要 DM 自己的语法、尚未验证，因此分区数据浏览保持不支持并明确说明，不拿父表行冒充；隔离级别 `SET TRANSACTION ISOLATION LEVEL READ COMMITTED` 被服务器接受。DM 内核驱动没有 ExtraMetadataReader，CHECK/分区由插件进程直读目录并映射（`cmd/viva-sqlplugin/main.go`）。6 个 live 测试见 `dm_live_test.go`（设 `VIVASTUDIO_PLUGIN_DM` 后跑）；监控仍未接（³）。
+⁶ **DM8 全能力接线，逐项在真实 DM8（20241022 容器）验证**：会话 `v$sessions`（SESS_ID/SESS_SEQ/USER_NAME/STATE…），kill 用 `CALL SP_CLOSE_SESSION(id)`（验证过 `ALTER SYSTEM KILL SESSION` 不是 DM 语法）；锁 `v$lock`（TRX_ID/LTYPE/LMODE/BLOCKED）；CHECK 用 `ALL_CONSTRAINTS` 的 CONSTRAINT_NAME/SEARCH_CONDITION（与 Oracle 同构，实测返回 `CK_AGE / AGE > 0`）；分区**目录** `USER_TAB_PARTITIONS` 可读，分区数据用 `SELECT ... FROM t PARTITION (p)` 读取（实测返回该分区行；DM 拒绝带引号的分区名，界面用裸名且校验为安全标识符）；监控由插件直读 `v$sysstat`（NAME/STAT_VAL）与 `v$parameter`（VALUE/DEFAULT_VALUE/DESCRIPTION），指标卡用真实变量名（session alloc count、transaction commit count 等）；隔离级别 `SET TRANSACTION ISOLATION LEVEL READ COMMITTED` 被服务器接受。DM 内核驱动没有 ExtraMetadataReader，CHECK/分区由插件进程直读目录并映射（`cmd/viva-sqlplugin/main.go`）。8 个 live 测试见 `dm_live_test.go`（设 `VIVASTUDIO_PLUGIN_DM` 后跑）；八项均在真机通过。
 
 **这张矩阵是后续接新引擎的检查清单**：新引擎落地时，逐列补齐即可，缺哪列就显示哪列的说明。
 

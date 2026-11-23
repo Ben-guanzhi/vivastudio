@@ -122,6 +122,46 @@ func TestDMLiveKillSyntax(t *testing.T) {
 	}
 }
 
+// TestDMLiveMonitor reads the server variables through the plugin's
+// viva.servervars channel and checks the headline metrics resolve.
+func TestDMLiveMonitor(t *testing.T) {
+	conn := openDMLive(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	if !monitorSupported("dm") {
+		t.Fatal("DM8 reports no monitor metrics after the live verification")
+	}
+	vars, err := conn.serverVariables(ctx)
+	if err != nil {
+		t.Fatalf("server variables: %v", err)
+	}
+	if len(vars) < 100 {
+		t.Fatalf("only %d variables came back; expected DM's sysstat + parameter catalogs", len(vars))
+	}
+	var resolved int
+	for _, metric := range monitorMetrics("dm") {
+		if _, ok := monitorMetricValue(metric, vars); ok {
+			resolved++
+		}
+	}
+	if resolved == 0 {
+		t.Fatal("none of the DM headline metrics matched the server's variables")
+	}
+}
+
+// TestDMPartitionBrowseSQL pins the verified DM partition clause: the same
+// SELECT ... PARTITION (p) form MySQL uses, proved on a live 20241022 table.
+func TestDMPartitionBrowseSQL(t *testing.T) {
+	plan := planPartitionBrowse("SYSDBA", "VIVA_PART", "p1", "", "dm")
+	if plan.Kind != partitionBrowseClause {
+		t.Fatalf("DM partition plan = %v, want the PARTITION clause", plan.Kind)
+	}
+	sql := partitionBrowseSQL(plan, "dm")
+	if !strings.Contains(sql, "PARTITION (p1)") || strings.Contains(sql, `PARTITION ("p1")`) {
+		t.Fatalf("DM partition read SQL = %q (DM rejects a quoted partition name)", sql)
+	}
+}
+
 // TestDMLiveIsolation pins the real-server finding: DM8 accepts the standard
 // SET TRANSACTION ISOLATION LEVEL statement.
 func TestDMLiveIsolation(t *testing.T) {

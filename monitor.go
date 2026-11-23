@@ -65,6 +65,19 @@ func monitorMetrics(kind string) []monitorMetric {
 			{Label: "缓存命中", Variables: []string{"buffer_cache_hit_ratio", "Buffer Cache Hit Ratio"}},
 			{Label: "已提交事务", Variables: []string{"user_transactions"}},
 		}
+	case "dm":
+		// Names are DM8's v$sysstat NAME values, verified on a live 20241022
+		// instance. A metric the server does not report shows a dash.
+		return []monitorMetric{
+			{Label: "会话分配数", Variables: []string{"session alloc count"}},
+			{Label: "会话释放数", Variables: []string{"session free count"}},
+			{Label: "已提交事务", Variables: []string{"transaction commit count"}},
+			{Label: "已回滚事务", Variables: []string{"transaction rollback count"}},
+			{Label: "事务总数", Variables: []string{"transaction total count"}},
+			{Label: "死锁数", Variables: []string{"transaction deadlock count"}},
+			{Label: "锁等待数", Variables: []string{"transaction lock waits"}},
+			{Label: "事务总时长(秒)", Variables: []string{"transaction total time in sec"}},
+		}
 	default:
 		return nil
 	}

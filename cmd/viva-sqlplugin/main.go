@@ -531,6 +531,19 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		if !ok {
 			return
 		}
+		if (*drv).Kind() == dbcore.KindDM {
+			// DM8 has no kernel ServerVariablesReader, but a live 20241022
+			// instance exposes v$sysstat (NAME/STAT_VAL) and v$parameter
+			// (NAME/VALUE/DEFAULT_VALUE/DESCRIPTION). Read both here so the
+			// monitor panel gets real values instead of a blank.
+			vars, err := dmServerVariables(ctx, drv)
+			if err != nil {
+				fail(err)
+				return
+			}
+			send(vars, "", "")
+			return
+		}
 		if vr, has := dbcore.AsServerVariables(*drv); has {
 			vars, err := vr.ServerVariables(ctx)
 			if err != nil {
@@ -711,6 +724,47 @@ func dmPartitions(ctx context.Context, drv *dbcore.Driver, schema, table string)
 	for _, row := range res.Rows {
 		if len(row) > 0 && row[0].String() != "" {
 			out = append(out, dbcore.PartitionInfo{Name: row[0].String()})
+		}
+	}
+	return out, nil
+}
+
+// cellText maps one catalog cell to the variable's display value: a NULL is
+// empty, everything else is its plain text.
+func dmCell(v dbcore.Value) string {
+	if v.Kind == dbcore.ValNull {
+		return ""
+	}
+	return v.String()
+}
+
+// dmServerVariables reads DM8's two live catalogs the monitor panel needs:
+// v$sysstat holds cumulative statistics (NAME/STAT_VAL) and v$parameter the
+// server settings (NAME/VALUE/DEFAULT_VALUE/DESCRIPTION). Column names and
+// values were confirmed against a live 20241022 instance.
+func dmServerVariables(ctx context.Context, drv *dbcore.Driver) ([]dbcore.ServerVariable, error) {
+	sqlD, ok := (*drv).AsSQL()
+	if !ok {
+		return nil, dbcore.ErrNotSupported
+	}
+	var out []dbcore.ServerVariable
+	for _, q := range []string{
+		`SELECT NAME, STAT_VAL FROM v$sysstat`,
+		`SELECT NAME, VALUE, DEFAULT_VALUE, DESCRIPTION FROM v$parameter`,
+	} {
+		res, err := sqlD.Execute(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range res.Rows {
+			if len(row) == 0 || dmCell(row[0]) == "" {
+				continue
+			}
+			v := dbcore.ServerVariable{Name: dmCell(row[0]), Value: dmCell(row[1])}
+			if len(row) >= 4 {
+				v.Default, v.Desc = dmCell(row[2]), dmCell(row[3])
+			}
+			out = append(out, v)
 		}
 	}
 	return out, nil

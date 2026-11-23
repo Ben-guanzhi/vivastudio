@@ -483,6 +483,7 @@ var translations = map[string]map[string]string{
 	"按下组合键…":              {"en": "Press a chord…"},
 	"录制":                   {"en": "Record"},
 	"恢复默认快捷键":             {"en": "Reset shortcuts"},
+	"DM8 的分区用 PARTITION 子句读取，已在真机验证。": {"en": "DM8 reads a partition with the PARTITION clause (verified on a live instance)."},
 }
 
 // tr translates one source (Chinese) string into the active language, falling

@@ -13,6 +13,7 @@ package main
 
 import (
 	"fmt"
+	"unicode"
 
 	"github.com/Ben-guanzhi/dbcore"
 	"github.com/vivaui/viva/ui"
@@ -58,9 +59,10 @@ func planPartitionBrowse(schema, table, partition, bound, dialect string) partit
 		// the table to read.
 		plan.Kind = partitionBrowseTable
 		plan.Table = partition
-	case string(dbcore.KindMySQL):
-		// MySQL's partitions are slices of the table, reachable through the
-		// partition clause.
+	case string(dbcore.KindMySQL), string(dbcore.KindDM):
+		// MySQL and DM8 both reach a partition through the PARTITION (p)
+		// clause. DM's spelling was verified on a live 20241022 instance:
+		// SELECT ... FROM t PARTITION (p1) returned only that partition's row.
 		plan.Kind = partitionBrowseClause
 	default:
 		// Oracle's partitions live in the table and are told apart by the
@@ -83,9 +85,30 @@ func partitionBrowseSQL(plan partitionBrowse, dialect string) string {
 		// The partition is a table: the generic browse path reads it.
 		return ""
 	}
-	// MySQL: the partition clause names the slice.
+	// MySQL names the slice as an identifier; DM8 rejects a quoted partition
+	// name (-2629 on a live 20241022 instance) and needs the bare name. A
+	// partition name comes from the catalog, but keep it a safe bare token.
+	part := designerIdent(plan.Partition)
+	if kernelKind(dialect) == string(dbcore.KindDM) && bareIdent(plan.Partition) {
+		part = plan.Partition
+	}
 	table := designerTableName(plan.Schema, plan.Table)
-	return fmt.Sprintf("SELECT * FROM %s PARTITION (%s);", table, designerIdent(plan.Partition))
+	return fmt.Sprintf("SELECT * FROM %s PARTITION (%s);", table, part)
+}
+
+// bareIdent reports whether s is safe to place in SQL without quoting: only
+// letters, digits and underscores, starting with a letter or underscore.
+func bareIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if unicode.IsLetter(r) || r == '_' || (i > 0 && unicode.IsDigit(r)) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // partitionBrowseHint explains what a partition's rows need, for the tree's
@@ -96,6 +119,8 @@ func partitionBrowseHint(dialect string) string {
 		return tr("PostgreSQL 的分区是子表，可直接浏览其数据。")
 	case string(dbcore.KindMySQL):
 		return tr("MySQL 的分区是表的一部分，用分区子句读取。")
+	case string(dbcore.KindDM):
+		return tr("DM8 的分区用 PARTITION 子句读取，已在真机验证。")
 	default:
 		return tr("此引擎无法单独读取一个分区的数据。")
 	}
