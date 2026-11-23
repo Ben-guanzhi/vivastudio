@@ -50,7 +50,7 @@ func main() {
 	}
 	kind, ok := dbcoreKind(engine)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/mariadb/postgresql/mssql/oracle/dm)\n", engine)
+		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/mariadb/postgresql/mssql/oracle/dm/mongo)\n", engine)
 		os.Exit(2)
 	}
 
