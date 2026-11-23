@@ -422,6 +422,14 @@ func (m *model) editorPane(c ui.C) ui.Box {
 				m.sqlMirror = !m.sqlMirror
 				m.requestRepaint()
 			}
+			outlineLabel := tr("大纲")
+			if m.outlineOpen {
+				outlineLabel = tr("收起大纲")
+			}
+			if ui.Button(c, outlineLabel).Ghost().XSmall().Tooltip(tr("脚本大纲：语句列表，点击跳转")).Clicked() {
+				m.outlineOpen = !m.outlineOpen
+				m.requestRepaint()
+			}
 			if ui.Button(c, tr("格式化")).Ghost().XSmall().Tooltip(tr("美化 SQL (Ctrl+Shift+F)")).Clicked() {
 				c.After(func() { m.formatEditor() })
 			}
@@ -451,6 +459,11 @@ func (m *model) editorPane(c ui.C) ui.Box {
 		// The find/replace strip sits above the editor (DBeaver's Ctrl+F).
 		if m.findOpen {
 			m.findBar(c)
+		}
+		// The outline strip: the script's statements as chips, a click
+		// jumping to and selecting the statement (DBeaver's script outline).
+		if m.outlineOpen {
+			m.outlineBar(c)
 		}
 		// Console shortcuts are declared where the editor is: they act on it.
 		if m.hitShortcut(c, "new_console") {

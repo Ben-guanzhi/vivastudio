@@ -774,6 +774,9 @@ type model struct {
 	// pendingDestructive holds the label of the destructive maintenance
 	// action awaiting its second click (the two-step guard).
 	pendingDestructive string
+	// outlineOpen is the SQL editor's outline strip (the script's statement
+	// chips); hidden until asked for, like the find bar.
+	outlineOpen bool
 
 	xferOpen    bool
 	xferDstConn string
