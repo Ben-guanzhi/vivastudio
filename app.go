@@ -761,6 +761,7 @@ type model struct {
 
 	// export menu open flag (the anchor is the button box, declared in-page)
 	exportMenu bool
+	favMenu    bool
 
 	xferOpen    bool
 	xferDstConn string
@@ -792,6 +793,8 @@ type model struct {
 	prefOpen       bool
 	prefLang       string
 	prefPageSize   string
+	// prefDensity is the preferences dialog's UI size choice.
+	prefDensity string
 	// prefExportCap is the preferences dialog's export row bound choice.
 	prefExportCap string
 	prefGuard      string
@@ -4825,6 +4828,9 @@ func (m *model) toggleTheme() {
 		*m.themePtr = gfx.DarkTheme()
 		m.settings.DarkTheme = true
 	}
+	// The density is a size choice independent of the light/dark palette;
+	// reapply it after either theme swap so toggling the theme keeps the size.
+	applyDensity(m.themePtr, m.settings.Density)
 	if m.lastTheme != nil {
 		t := *m.themePtr
 		m.lastTheme = &t
@@ -4833,8 +4839,39 @@ func (m *model) toggleTheme() {
 	m.requestRepaint()
 }
 
+// applyDensity puts the persisted size tokens on a theme. The framework
+// supplies the three densities; an empty or unknown value leaves the theme's
+// own metrics alone.
+func applyDensity(theme *gfx.Theme, density string) {
+	if theme == nil {
+		return
+	}
+	switch density {
+	case "compact":
+		theme.Metrics = theme.Metrics.WithDensity(gfx.DensityCompact)
+	case "large":
+		theme.Metrics = theme.Metrics.WithDensity(gfx.DensityLarge)
+	}
+}
+
 // applyStoredTheme puts the persisted choice on the theme pointer before the
 // window paints (main, after newTestPage): a saved dark session opens dark.
+func (m *model) applyStoredTheme() {
+	if m.themePtr == nil {
+		return
+	}
+	if m.settings.DarkTheme {
+		*m.themePtr = gfx.DarkTheme()
+	} else {
+		*m.themePtr = gfx.LightTheme()
+	}
+	applyDensity(m.themePtr, m.settings.Density)
+	if m.lastTheme != nil {
+		t := *m.themePtr
+		m.lastTheme = &t
+	}
+}
+
 // toggleLanguage switches between zh and en and persists the choice. The
 // translated chrome uses tr(); strings without a translation stay in Chinese.
 func (m *model) toggleLanguage() {
@@ -4846,21 +4883,6 @@ func (m *model) toggleLanguage() {
 		m.settings.Language = next
 		saveSettings(m.settings)
 		m.requestRepaint()
-	}
-}
-
-func (m *model) applyStoredTheme() {
-	if m.themePtr == nil {
-		return
-	}
-	if m.settings.DarkTheme {
-		*m.themePtr = gfx.DarkTheme()
-	} else {
-		*m.themePtr = gfx.LightTheme()
-	}
-	if m.lastTheme != nil {
-		t := *m.themePtr
-		m.lastTheme = &t
 	}
 }
 

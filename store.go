@@ -80,6 +80,9 @@ type settings struct {
 	// dark. Applied before the window paints on launch, flipped by the
 	// toolbar's theme button.
 	DarkTheme bool      `json:"darkTheme,omitempty"`
+	// Density selects the UI's size tokens (font sizes and control padding):
+	// "compact", "large", or empty for the framework's standard density.
+	Density string `json:"density,omitempty"`
 	Frame     frameRect `json:"frame,omitempty"`
 	Maximized bool      `json:"maximized,omitempty"`
 
@@ -111,6 +114,17 @@ type settings struct {
 	// 偏好设置 dialog's 引擎与插件 section). Precedence: an environment
 	// declaration wins, then this, then the bundled auto-registration.
 	PluginPaths map[string]string `json:"pluginPaths,omitempty"`
+	// Favorites are the navigator's bookmarked tables (DBeaver's Favorites):
+	// a connection + schema + table triple, so the same table name on two
+	// connections stays distinct.
+	Favorites []favorite `json:"favorites,omitempty"`
+}
+
+// favorite is one bookmarked table.
+type favorite struct {
+	Conn   string `json:"conn"`
+	Schema string `json:"schema,omitempty"`
+	Table  string `json:"table"`
 }
 
 // editorSession is the serializable shape of the multi-console editor.

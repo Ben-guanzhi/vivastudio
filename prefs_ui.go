@@ -17,11 +17,46 @@ func (m *model) openPrefs() {
 		m.prefLang = "zh"
 	}
 	m.prefPageSize = strconv.Itoa(m.pageSize())
+	m.prefDensity = m.settings.Density
+	if m.prefDensity == "" {
+		m.prefDensity = "standard"
+	}
 	m.prefExportCap = strconv.Itoa(m.exportCap())
 	m.prefGuard = strconv.Itoa(m.settings.GuardLevel)
 	m.prefEngine = "postgresql"
 	m.prefPluginPath = m.settings.PluginPaths[m.prefEngine]
 	m.prefOpen = true
+}
+
+// densityCodes are the UI size choices. Empty maps to the framework's
+// standard metrics; the other two derive from them.
+var densityCodes = []string{"compact", "standard", "large"}
+
+func densityLabel(code string) string {
+	switch code {
+	case "compact":
+		return tr("紧凑")
+	case "large":
+		return tr("宽松")
+	default:
+		return tr("标准")
+	}
+}
+
+// setDensityChoice applies and persists a size choice. "standard" clears the
+// override so the framework's own metrics are used.
+func (m *model) setDensityChoice(code string) {
+	value := code
+	if value == "standard" {
+		value = ""
+	}
+	if value == m.settings.Density {
+		return
+	}
+	m.settings.Density = value
+	m.applyStoredTheme()
+	saveSettings(m.settings)
+	m.requestRepaint()
 }
 
 // engineStatusText is one engine's plugin registration status.
@@ -93,6 +128,13 @@ func (m *model) prefsDialog(c ui.C) {
 				ui.Text(c, tr("语言")).FontSize(11).Muted().Width(150)
 				ui.Select(c, &m.prefLang, languageCodes(), languageLabel).Width(160)
 				m.setLanguageChoice(m.prefLang)
+			})
+			// Density drives the framework's font sizes and control padding:
+			// a size choice independent of the light/dark palette.
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(c, tr("界面大小")).FontSize(11).Muted().Width(150)
+				ui.Select(c, &m.prefDensity, densityCodes, densityLabel).Width(160)
+				m.setDensityChoice(m.prefDensity)
 			})
 
 			// Data grid.

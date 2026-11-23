@@ -59,11 +59,11 @@
 | 19 | 元数据搜索 | 对象名搜索 | 树过滤 + 跨表全文搜索（参数化） | ✅➕ | [search.go](../search.go)、[tree.go](../tree.go) |
 | 20 | 历史 | 查询历史 | 持久化历史 + 过滤/搜索 | ✅ | [history.go](../history.go) |
 | 21 | 脚本/项目 | 脚本、项目、模板 | 脚本文件管理（保存/另存/删除/送入控制台） | 🟡 | [scriptstore.go](../scriptstore.go)、[scripts_ui.go](../scripts_ui.go)；无项目/模板 |
-| 22 | 书签/收藏 | 有 | 无 | ⬜ | — |
+| 22 | 书签/收藏 | 有 | **表收藏**：表右键「收藏此表」，工具栏「收藏」菜单一键打开（连接+schema+表三元组，跨连接不混淆，持久化） | ✅ | [favorites.go](../favorites.go) |
 | 23 | 会话/锁管理 | 会话列表、杀会话、锁监视 | **会话列表 + kill + 锁监视**（MySQL / PostgreSQL / MSSQL / Oracle） | 🟡 | [sessions.go](../sessions.go)、[sessions_ui.go](../sessions_ui.go)、[locks.go](../locks.go)；SQLite 无会话模型，DM 未接 |
 | 24 | 监控 | 部分引擎性能监控 | 服务器变量/关键指标 + 过滤 | 🟡 [monitor.go](../monitor.go)、[monitor_ui.go](../monitor_ui.go)（MySQL / PostgreSQL / MSSQL 的服务器变量与关键指标卡，全量列表可过滤；引擎没报的指标显示「—」而非 0） |
 | 25 | 权限/角色 | 有 | 无 | ⬜ | — |
-| 26 | 主题/字体 | 多主题、编辑器主题、字体设置 | 明/暗两套 + 偏好设置（主题、字号、每页行数、防护档位、语言） | 🟡 | [store.go](../store.go)、[prefs_ui.go](../prefs_ui.go)；缺编辑器主题与字体设置 |
+| 26 | 主题/字体 | 多主题、编辑器主题、字体设置 | 明/暗两套 + **界面大小三档**（紧凑/标准/宽松，用框架现成的 Metrics 密度令牌，字号与控制内边距一起变，与明暗主题独立且切换主题不丢失）+ 偏好设置（主题/大小、每页行数、防护档位、语言、编辑器选项） | 🟡 | [store.go](../store.go)、[prefs_ui.go](../prefs_ui.go)、[app.go](../app.go) `applyDensity`；编辑器独立主题/字体未做 |
 | 27 | 国际化 | 20+ 语言 | 中文/English（846 条词条，UI 文件全覆盖守卫） | 🟡 | [i18n.go](../i18n.go)、[i18n_extra.go](../i18n_extra.go)、[i18n_coverage_test.go](../i18n_coverage_test.go) |
 | 28 | 快捷键定制 | 有 | 固定快捷键 | ⬜ | — |
 | 29 | 插件生态 | Eclipse 插件市场/扩展 | SQL 插件进程协议 + manifest 自动发现 | ⬜ | [cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[engines.go](../engines.go) |

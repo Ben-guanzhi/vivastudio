@@ -172,6 +172,10 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **SQL 编辑器原地着色**（编辑时实时高亮）：关键字、字符串、数字、注释、变量各用自己的颜色，光标与选区仍由框架绘制在其上。工具栏「着色」开关控制，原只读高亮视图保留为对照用的「高亮视图」。**这需要框架的一处扩展**：Viva 的 `components.TextareaSnapshot` 有私有的 `paintLine`（逐行自绘）钩子，但未导出、`ui` 层也未透出。仓库内新增 `viva-local/`（框架 v0.6.5 的本地副本，812 文件）并以 `go.mod` 的 `replace` 指向它，只做两处改动：导出 `PaintLine`、给 `ui.Field` 加同名字段。框架本就有 run 级绘制（`gfx.Canvas.LabelRuns`），缺的只是这个入口（`sqlruns.go`、`viva-local/README.vivastudio.md`）。
 
+- **界面大小三档（紧凑/标准/宽松）**：框架 `gfx.Metrics` 本就提供三套密度令牌（字号 11/13/22、12/14/24、14/16/30，连控制高度与内边距一起变），此前偏好设置里没有入口。现在偏好设置「外观」新增「界面大小」选择，持久化且在启动时应用；它与明暗主题**独立**——切换主题时重新应用密度，字号不丢失。顺带纠正文档里"偏好设置已存字号"的说法（此前 settings 里根本没有字号字段）。
+
+- **表收藏（书签）**：目录树中表右键「收藏此表 / 取消收藏」，工具栏出现「收藏」菜单，一键打开任意收藏的表。收藏是**连接 + schema + 表**三元组，同名表跨连接不混淆；收藏列表持久化，重启还在。打开时若收藏所属连接未打开则明确提示而非崩溃（`favorites.go`）。
+
 - **插件元数据通道补齐**：宿主对插件引擎经原始 `Call` 询问 11 个 `viva.*` 方法，但插件进程此前只实现了 8 个——`viva.enumtypes`、`viva.checks`、`viva.partitions` 一律回 "unknown method"。这意味着能力矩阵里 PostgreSQL/MySQL 的枚举类型、CHECK 约束、分区浏览**在插件路径下其实取不到数据**。现在插件端把这三个方法转发给内核 `ExtraMetadataReader`（驱动本就实现了），并在引擎没有该能力时明确回 `ErrNotSupported`——此前什么都不回会让调用方一直等。`plugin_test.go` 的端到端测试证明三种数据经 wire 到达宿主（`cmd/viva-sqlplugin/main.go`）。
 
 - **编辑器多光标（Ctrl+D）**：内核 `text.Editor` 本就内置多光标（`AddSelection`/`Selections`），只是声明式层没有触发手势。现在 Ctrl+D 取光标下的词（或当前选区），把下一个**全词**匹配加为第二光标，到末尾后循环回开头；字符串/注释里的同名关键字由同一套 SQL 分词规则排除（`sqlmultiselect.go`，9 个测试含真实 editor 的第二光标验证）。

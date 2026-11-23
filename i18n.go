@@ -470,6 +470,14 @@ var translations = map[string]map[string]string{
 	"数据网格粘贴需要表有主键，且浏览列包含主键列": {"en": "Pasting into the grid needs a primary key, and the browse columns must include it"},
 	"没有可粘贴的更改":              {"en": "No changes to paste"},
 	"已粘贴":                    {"en": "Pasted"},
+	"界面大小":             {"en": "UI size"},
+	"紧凑":                {"en": "Compact"},
+	"宽松":                {"en": "Large"},
+	"标准":                {"en": "Standard"},
+	"收藏":                {"en": "Favorites"},
+	"收藏此表":             {"en": "Add to favorites"},
+	"取消收藏":             {"en": "Remove from favorites"},
+	"收藏的连接未打开":         {"en": "The bookmarked connection is not open"},
 }
 
 // tr translates one source (Chinese) string into the active language, falling

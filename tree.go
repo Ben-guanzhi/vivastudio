@@ -917,6 +917,15 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 		return
 	}
 	ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
+		// Bookmark this table (DBeaver's Favorites). The connection is part
+		// of the key, so a same-named table elsewhere stays distinct.
+		favLabel := tr("收藏此表")
+		if m.isFavorite(m.activeKey, r.Schema, r.Table) {
+			favLabel = tr("取消收藏")
+		}
+		if menu.Item(favLabel).Clicked() {
+			c.After(func() { m.toggleFavorite(m.activeKey, r.Schema, r.Table) })
+		}
 		if menu.Item(tr("打开数据")).Clicked() {
 			c.After(func() { m.openTable(r.Schema, r.Table) })
 		}

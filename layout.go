@@ -68,6 +68,21 @@ func (m *model) toolbar(c ui.C) {
 		if len(m.conns) > 1 {
 			ui.Select(c, &m.activeKey, m.connNames(), func(s string) string { return s }).Width(160)
 		}
+		// Bookmarked tables: one click to reopen a table from any connection.
+		if len(m.settings.Favorites) > 0 {
+			favBtn := ui.Button(c, tr("收藏")).Ghost().Small()
+			if favBtn.Clicked() {
+				m.favMenu = !m.favMenu
+			}
+			ui.Menu(c, favBtn, &m.favMenu, func(menu *ui.MenuItems) {
+				for _, f := range m.settings.Favorites {
+					f := f
+					if menu.Item(m.favoriteLabel(f)).Clicked() {
+						c.After(func() { m.openFavorite(f) })
+					}
+				}
+			})
+		}
 		ui.Divider(c)
 
 		// Run group: the primary action, with the narrower runs beside it.
