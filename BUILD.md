@@ -61,6 +61,23 @@ cd D:\tools\db\vivastudio
 # 0. 验证（与 CI 同一份跳过名单：三个剪贴板测试在无头环境不稳定）
 go build ./... ; go vet ./... ; go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard" ./...
+```
+
+`viva vet` 的离线备用路径：直接 `go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .` 需要联网拉独立 CLI；代理不可达时，可从模块缓存原地构建再用 `VIVA_VET_CHILD=1` 运行。关键点是用**与项目相同**的 Go 构建（本项目 go.mod 要求 1.27.3，缓存目录默认会降到 1.27.1，产出的 go/types 读不了 export v5）：
+
+```powershell
+$env:GOWORK = 'off'
+$src = (go env GOPATH) + '\pkg\mod\github.com\vivaui\viva@v0.6.5\cmd\viva'
+Push-Location $src
+$env:GOTOOLCHAIN = 'go1.27.3'          # 与项目 go.mod 一致，别用缓存默认的 1.27.1
+$bin = Join-Path $env:TEMP 'viva-1273.exe'
+go build -o $bin .
+Pop-Location
+Remove-Item Env:GOTOOLCHAIN
+$env:VIVA_VET_CHILD = '1'              # 阻止 vet 再用 go run ...@v0.6.5 联网重派生
+& $bin vet .
+Remove-Item Env:VIVA_VET_CHILD
+```
 
 # 1. 主程序（用 viva 构建，strip + 可复现）
 go run github.com/vivaui/viva/cmd/viva@v0.6.5 build --target windows --arch amd64
