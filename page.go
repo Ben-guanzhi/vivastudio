@@ -1218,6 +1218,15 @@ func (m *model) exportDialog(c ui.C) {
 			if m.exportNote != "" {
 				ui.Text(c, m.exportNote).FontSize(11).Color(theme.Accent)
 			}
+			// Export only what the grid shows: the "选择列" hiding applies
+			// to the file too, if the user asks for it.
+			if len(m.hiddenCols) > 0 {
+				ui.Checkbox(c, &m.exportVisibleOnly, tr("只导出可见列")).Clicked()
+				if m.exportVisibleOnly {
+					ui.Text(c, fmt.Sprintf(tr("将写出 %d / %d 列。"),
+						len(m.visibleColumnIndices(m.result)), len(m.result.Columns))).FontSize(10).Muted()
+				}
+			}
 			ui.Text(c, tr("NULL 导出为空字段（CSV）/ null（JSON）；结果与网格一致。")).FontSize(11).Muted()
 		})
 	}, func() {

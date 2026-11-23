@@ -735,9 +735,12 @@ type model struct {
 
 	// export state (dialog keeps target path; the write runs on confirm)
 	exportKind string // csv | json | sql | md | html | xml | xlsx
-	exportPath string
-	exportErr  string
-	exportOpen bool
+	// exportVisibleOnly writes only the grid's visible columns (the "选择列"
+	// hiding applied); the default exports every source column.
+	exportVisibleOnly bool
+	exportPath        string
+	exportErr         string
+	exportOpen        bool
 
 	// multi-table export wizard: pick several catalog tables, one format, one
 	// output directory; the worker writes one file per table.
@@ -4075,26 +4078,27 @@ func (m *model) doExport() {
 	}
 	var data []byte
 	var err error
+	src := m.exportResult()
 	switch m.exportKind {
 	case "json":
-		data = jsonOf(m.result)
+		data = jsonOf(src)
 	case "sql":
-		data = sqlOf(m.result, m.browseTable)
+		data = sqlOf(src, m.browseTable)
 	case "md":
-		data = markdownOf(m.result)
+		data = markdownOf(src)
 	case "html":
-		data = htmlOf(m.result)
+		data = htmlOf(src)
 	case "xml":
-		data = xmlOf(m.result)
+		data = xmlOf(src)
 	case "xlsx":
-		data, err = xlsxOf(m.result)
+		data, err = xlsxOf(src)
 		if err != nil {
 			m.exportErr = err.Error()
 			m.requestRepaint()
 			return
 		}
 	default:
-		data = csvOf(m.result)
+		data = csvOf(src)
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		m.exportErr = err.Error()
