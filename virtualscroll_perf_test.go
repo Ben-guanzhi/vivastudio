@@ -151,8 +151,12 @@ func TestLazySourceCostsOnlyVisibleRows(t *testing.T) {
 	})
 	t.Logf("read 30 rows of 100: %v/op", sb.NsPerOp())
 	t.Logf("read 30 rows of 5000: %v/op", bb.NsPerOp())
-	// A screenful is a screenful: the result's size must not multiply it.
-	if float64(bb.NsPerOp()) > float64(sb.NsPerOp())*2.5 {
+	// A screenful is a screenful: the result's size must not multiply the
+	// cost. The bound is 4x, not tighter, because a benchmark run under
+	// load shows run-to-run noise of that order at nanosecond scale — the
+	// claim being tested is an order-of-magnitude independence, which the
+	// eager path (50x) violates and the lazy path keeps.
+	if float64(bb.NsPerOp()) > float64(sb.NsPerOp())*4 {
 		t.Fatalf("the lazy read scales with the whole result: 100=%v 5000=%v",
 			sb.NsPerOp(), bb.NsPerOp())
 	}

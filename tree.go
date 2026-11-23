@@ -984,6 +984,22 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 		if menu.Item(tr("生成 DDL")).Clicked() {
 			c.After(func() { m.generateSQL(genDDL, r.Schema, r.Table) })
 		}
+		// Maintenance (DBeaver's Tools group): the statements this engine
+		// was checked against, run through the write guard. TRUNCATE asks
+		// twice — one misclick must not empty a table. The engine comes
+		// from the connection: the tree row's kind is an object kind.
+		if conn := m.activeConn(); conn != nil {
+			for _, action := range maintenanceActions(conn.Profile.Kind) {
+				action := action
+				label := action.Label
+				if action.Destructive {
+					label += " ⚠"
+				}
+				if menu.Item(label).Clicked() {
+					c.After(func() { m.runMaintenance(action, r.Schema, r.Table) })
+				}
+			}
+		}
 	})
 }
 

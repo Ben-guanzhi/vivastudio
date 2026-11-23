@@ -771,6 +771,9 @@ type model struct {
 	mockRows       string
 	mockNullRatio  string
 	mockSeed       string
+	// pendingDestructive holds the label of the destructive maintenance
+	// action awaiting its second click (the two-step guard).
+	pendingDestructive string
 
 	xferOpen    bool
 	xferDstConn string

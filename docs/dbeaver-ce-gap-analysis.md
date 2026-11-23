@@ -61,7 +61,7 @@
 | 21 | 脚本/项目 | 脚本、项目、模板 | 脚本文件管理（保存/另存/删除/送入控制台） | 🟡 | [scriptstore.go](../scriptstore.go)、[scripts_ui.go](../scripts_ui.go)；无项目/模板 |
 | 22 | 书签/收藏 | 有 | **表收藏**：表右键「收藏此表」，工具栏「收藏」菜单一键打开（连接+schema+表三元组，跨连接不混淆，持久化） | ✅ | [favorites.go](../favorites.go) |
 | 23 | 会话/锁管理 | 会话列表、杀会话、锁监视 | **会话列表 + kill + 锁监视**（MySQL / PostgreSQL / MSSQL / Oracle / **DM8**） | 🟡 | [sessions.go](../sessions.go)、[sessions_ui.go](../sessions_ui.go)、[locks.go](../locks.go)；SQLite 无会话模型；DM8 用 `v$sessions` / `CALL SP_CLOSE_SESSION`，已在真机验证 |
-| 24 | 监控 | 部分引擎性能监控 | 服务器变量/关键指标 + 过滤 | 🟡 [monitor.go](../monitor.go)、[monitor_ui.go](../monitor_ui.go)（MySQL / PostgreSQL / MSSQL 的服务器变量与关键指标卡，全量列表可过滤；引擎没报的指标显示「—」而非 0） |
+| 24 | 监控 | 部分引擎性能监控 | 服务器变量/关键指标 + 过滤（MySQL / PostgreSQL / MSSQL / **DM8**：插件直读 `v$sysstat`/`v$parameter`，指标卡用真机确认的变量名）；**维护动作**（表右键：收集统计/优化/重建索引/VACUUM/清空表，按引擎配方，TRUNCATE 两步确认） | 🟡 | [monitor.go](../monitor.go)、[monitor_ui.go](../monitor_ui.go)、[maintenance.go](../maintenance.go)；引擎没报的指标显示「—」而非 0 |
 | 25 | 权限/角色 | 有 | **授权查看器**（只读）：结构页「授权」标签列出此表的授权（被授权者/权限/可转授/授予者）与连接的用户角色目录；DM8/Oracle 走 `ALL_TAB_PRIVS`+`ALL_USERS`（真机验证：GRANT 后读回 PUBLIC SELECT），PG/MySQL/MSSQL 走标准字典视图；SQLite/KV 明确说明无权限系统。授权与回收不在此做——看可以，误授权不行 | 🟡 | [grants.go](../grants.go)、[grants_tab.go](../grants_tab.go)、[dm_live_test.go](../dm_live_test.go) |
 | 26 | 主题/字体 | 多主题、编辑器主题、字体设置 | 明/暗两套 + **界面大小三档**（紧凑/标准/宽松，用框架现成的 Metrics 密度令牌，字号与控制内边距一起变，与明暗主题独立且切换主题不丢失）+ 偏好设置（主题/大小、每页行数、防护档位、语言、编辑器选项） | 🟡 | [store.go](../store.go)、[prefs_ui.go](../prefs_ui.go)、[app.go](../app.go) `applyDensity`；编辑器独立主题/字体未做 |
 | 27 | 国际化 | 20+ 语言 | 中文/English（846 条词条，UI 文件全覆盖守卫） | 🟡 | [i18n.go](../i18n.go)、[i18n_extra.go](../i18n_extra.go)、[i18n_coverage_test.go](../i18n_coverage_test.go) |
