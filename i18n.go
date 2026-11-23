@@ -458,7 +458,18 @@ var translations = map[string]map[string]string{
 	"把 CSV / Excel / JSON / XML 文件导入一张表": {"en": "Import a CSV / Excel / JSON / XML file into a table"},
 	"C:\\data\\app.db（空 = :memory:）": {"en": "C:\\data\\app.db (empty = :memory:)"},
 	"展开折叠":                        {"en": "Expand fold"},
-	"折叠":                           {"en": "Fold"},
+	"折叠":       {"en": "Fold"},
+	"个单元格 ·":     {"en": "cells ·"},
+	"（超出网格范围的部分已忽略）": {"en": "(parts outside the grid were ignored)"},
+	"清除行标记":                 {"en": "Clear row marks"},
+	"标记：红":                  {"en": "Mark: red"},
+	"标记：黄":                  {"en": "Mark: yellow"},
+	"标记：绿":                  {"en": "Mark: green"},
+	"标记：蓝":                  {"en": "Mark: blue"},
+	"无法粘贴":                  {"en": "Cannot paste"},
+	"数据网格粘贴需要表有主键，且浏览列包含主键列": {"en": "Pasting into the grid needs a primary key, and the browse columns must include it"},
+	"没有可粘贴的更改":              {"en": "No changes to paste"},
+	"已粘贴":                    {"en": "Pasted"},
 }
 
 // tr translates one source (Chinese) string into the active language, falling

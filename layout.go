@@ -450,6 +450,9 @@ func (m *model) editorPane(c ui.C) ui.Box {
 		if ui.Shortcut(c, ui.Primary|ui.Shift, "h") {
 			m.replaceCurrent()
 		}
+		if ui.Shortcut(c, ui.Primary, "d") {
+			m.selectNextOccurrence()
+		}
 		if ui.Shortcut(c, ui.Primary, "z") {
 			m.undoEditor()
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/Ben-guanzhi/dbcore"
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -605,7 +606,7 @@ func (m *model) dataPane(c ui.C) {
 				columns[0].Width = max(columns[0].Width, 90)
 				frozen = 1
 			}
-			source := &textGrid{rows: m.browseData.Rows}
+			source := &textGrid{rows: m.browseData.Rows, tints: m.rowTints}
 			// The state's sort is the header indicator; the server's order is
 			// m.browseSort. The header click is the one place both change:
 			// toggle the state, read the direction back, send it to the
@@ -630,6 +631,19 @@ func (m *model) dataPane(c ui.C) {
 			if row, ok := t.RowClicked(); ok {
 				m.browseGrid.Select(row)
 			}
+			// A paste from the clipboard lands at the picked cell. When no
+			// column is picked yet, ask for the anchor column first — the
+			// grid reports row clicks only, so the column cannot be inferred.
+			if ui.Shortcut(c, ui.Primary, "v") {
+				c.After(func() {
+					if m.editCol < 0 || len(m.selectedRows(&m.browseGrid, len(m.browseData.Rows))) == 0 {
+						m.pickColumnFor("paste")
+					} else {
+						m.pasteIntoGrid()
+					}
+				})
+			}
+			m.columnPickPopover(c, t)
 			// The footer: page rows, the filter, the picked cell.
 			sel := m.browseGrid.Selected()
 			m.gridFooter(c, len(m.browseData.Rows), m.browseColValue != "", m.editCol, sel, sel >= 0)
@@ -654,6 +668,28 @@ func (m *model) dataPane(c ui.C) {
 				}
 				if menu.Item(tr("调整列宽")).Clicked() {
 					c.After(func() { m.fitColumns = true; m.requestRepaint() })
+				}
+				// Row colours: mark the selected row with a background tint,
+				// the way DBeaver's data grid flags rows. This is a view
+				// concern keyed by row position — it never touches the data.
+				for _, mark := range rowMarks {
+					mark := mark
+					if menu.Item(mark.label).Clicked() {
+						c.After(func() {
+							row := m.browseGrid.Selected()
+							if row < 0 || row >= len(m.browseData.Rows) {
+								return
+							}
+							if m.rowTints == nil {
+								m.rowTints = map[int]gfx.Color{}
+							}
+							m.rowTints[row] = mark.color
+							m.requestRepaint()
+						})
+					}
+				}
+				if len(m.rowTints) > 0 && menu.Item(tr("清除行标记")).Clicked() {
+					c.After(func() { m.rowTints = nil; m.requestRepaint() })
 				}
 			})
 			m.columnPickPopover(c, t)
@@ -1417,11 +1453,36 @@ func (m *model) pickDBFile() {
 	m.requestRepaint()
 }
 
+// rowMarks are the preset tints for flagging a data-grid row. They are
+// deliberately low-alpha so the row's text stays readable over the tint.
+var rowMarks = []struct {
+	label string
+	color gfx.Color
+}{
+	{tr("标记：红"), gfx.RGBA(220, 80, 80, 0.16)},
+	{tr("标记：黄"), gfx.RGBA(220, 180, 60, 0.16)},
+	{tr("标记：绿"), gfx.RGBA(80, 190, 110, 0.16)},
+	{tr("标记：蓝"), gfx.RGBA(80, 140, 220, 0.16)},
+}
+
 // textGrid adapts [][]string to the table's row source; Cell is only called
 // for rows on screen.
-type textGrid struct{ rows [][]string }
+type textGrid struct {
+	rows [][]string
+	// tints is the optional per-row background the data grid uses to mark
+	// rows; nil keeps the ordinary striped painting.
+	tints map[int]gfx.Color
+}
 
 func (g *textGrid) Len() int { return len(g.rows) }
+
+func (g *textGrid) RowTint(row int) (gfx.Color, bool) {
+	if g.tints == nil {
+		return gfx.Color{}, false
+	}
+	c, ok := g.tints[row]
+	return c, ok
+}
 
 func (g *textGrid) Cell(row, column int) string {
 	if cells := g.rows[row]; column < len(cells) {

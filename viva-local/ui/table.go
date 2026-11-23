@@ -17,6 +17,15 @@ type TableSource interface {
 	Cell(row, column int) string
 }
 
+// TableRowTinter is an OPTIONAL extra a TableSource can implement to give an
+// individual row a background colour, as a data grid marks a changed or an
+// error row. A source that does not implement it paints exactly as before —
+// the interface is additive, so every existing TableSource keeps working.
+// The bool is false when the row has no tint of its own.
+type TableRowTinter interface {
+	RowTint(row int) (gfx.Color, bool)
+}
+
 // TableRows is a TableSource for text that is already in memory.
 type TableRows [][]string
 
@@ -507,11 +516,23 @@ func (f *frame) paintTableRows(t *tableDecl, rows Rect, first, last int, top, co
 		w.cells = make([]string, len(t.spec.Columns))
 	}
 	cells := w.cells[:len(t.spec.Columns)]
+	tinter, _ := t.spec.Source.(TableRowTinter)
 	for row := first; row < last; row++ {
 		for column := range cells {
 			cells[column] = t.spec.Source.Cell(row, column)
 		}
-		if t.spec.Striped && row%2 == 1 {
+		// A row's own tint wins over the stripe: a grid marks a changed or
+		// an error row even on a row where a stripe would normally appear.
+		// The interface is optional, so an ordinary source pays one failed
+		// type assertion per paint and nothing else.
+		tinted := false
+		if tinter != nil {
+			if tint, ok := tinter.RowTint(row); ok {
+				canvas.Fill(Rect{X: rows.X, Y: top + float32(row)*rowHeight, Width: contentWidth, Height: rowHeight}, tint)
+				tinted = true
+			}
+		}
+		if !tinted && t.spec.Striped && row%2 == 1 {
 			stripe := f.theme.Muted
 			stripe.Alpha *= 0.6
 			canvas.Fill(Rect{X: rows.X, Y: top + float32(row)*rowHeight, Width: contentWidth, Height: rowHeight}, stripe)

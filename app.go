@@ -740,6 +740,9 @@ type model struct {
 	// bound. The wizard lists them: a short file that says nothing is the
 	// failure this field exists to prevent.
 	multiDropped []string
+	// rowTints marks data-grid rows with a background colour (DBeaver's
+	// row colouring). Keyed by the row's position in the current browse page.
+	rowTints map[int]gfx.Color
 	// exportNote records that a single-result export inherited the grid's
 	// display bound, so a test and the dialog can state it.
 	exportNote string
@@ -3023,6 +3026,9 @@ func (m *model) chooseColumn(i int) {
 	case "batch":
 		m.batchCol = m.browseData.Columns[i]
 		m.batchOpen = true
+	case "paste":
+		// The column chooser set editCol to the paste anchor.
+		m.pasteIntoGrid()
 	}
 	m.requestRepaint()
 }

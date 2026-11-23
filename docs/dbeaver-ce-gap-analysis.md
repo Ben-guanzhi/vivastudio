@@ -46,7 +46,7 @@
 | 6 | 执行 | 脚本/当前语句/停止/事务/隔离级别 | 脚本/当前语句/停止/提交模式、**隔离级别**（连接级，按引擎方言）、**运行中查询面板**（语句/连接/已用时/停止） | 🟡 | [db.go](../db.go) `runScriptViews`、[isolation.go](../isolation.go)、[runpanel_ui.go](../runpanel_ui.go)；无「运行中查询」的历史列表 |
 | 7 | 执行计划 | 图形化（多引擎）+ 文本 | PG/MySQL JSON → 树；SQLite 行集；MSSQL XML/Oracle/DM 未图形化 | 🟡 | [plan.go](../plan.go)、[db.go](../db.go) `explainStructured` |
 | 8 | 结果网格 | 排序、过滤、编辑、多结果、多格式复制、BLOB、行色 | 排序、过滤、转置、列选择、单元格详情、多选、复制 CSV/MD、冻结列、自适应列宽、**多结果 tab**、**长文本/BLOB 只读查看器** | 🟡 | [page.go](../page.go)、[app.go](../app.go) `openCellViewer`；缺 BLOB 导出与行色，复制仅 CSV/MD 两种 |
-| 9 | 数据编辑 | 行增删改、批量、撤销、BLOB 编辑 | 行增、删、单元格内联编辑（需主键）、**批量编辑**、**列选择器**、**长文本/BLOB 查看器**、**编辑器撤销/重做** | 🟡 | [page.go](../page.go)、[batchedit_ui.go](../batchedit_ui.go)、[editor_undo.go](../editor_undo.go)；数据网格自身无撤销、行色与粘贴块受框架限制 |
+| 9 | 数据编辑 | 行增删改、批量、撤销、BLOB 编辑 | 行增、删、单元格内联编辑（需主键）、**批量编辑**、**列选择器**、**长文本/BLOB 查看器**、**编辑器撤销/重做** | 🟡 | [page.go](../page.go)、[batchedit_ui.go](../batchedit_ui.go)、[editor_undo.go](../editor_undo.go)；数据网格自身无撤销；**行色标记与 TSV 粘贴块已落地**（见第 10.2 节） |
 | 10 | 导入 | CSV/XLSX/XML/JSON/剪贴板、列映射、类型推断 | **CSV + XLSX + JSON + XML**（按扩展名识别、缺表建表、单事务） | ✅ | [importfmt.go](../importfmt.go)、[db.go](../db.go) `parseImportFile`；缺独立列映射 UI |
 | 11 | 导出 | 多格式、全库/全表、选项 | CSV/JSON/SQL/MD/HTML/XML/XLSX + 多表向导 | ✅ | [exportfmt.go](../exportfmt.go)、[multiexport.go](../multiexport.go) |
 | 12 | 数据传输 | 库↔库、表↔表、映射、预览、事务 | **传输向导**（源表→目标表，映射、分批写、事务、失败回滚） | ✅ | [transfer_ui.go](../transfer_ui.go)、[db.go](../db.go) `transferRows` |
@@ -81,7 +81,7 @@
 2. **多结果集 tab** — P1，日常查询必用。**✅ 已完成**（`70ecd43`）：`runScriptViews` 保留每个结果集，结果区按 tab 展示。
 3. **表设计器可执行**（ALTER/CREATE 真正发往服务器）— P1。**✅ 已完成**（`70ecd43`）：DDL 预览 + 两步确认 + 失败回滚。
 4. **导入格式扩展**（XLSX/JSON/XML + 列映射）— P1。**✅ 已完成**（`70ecd43`）：XLSX/JSON/XML 按扩展名自动识别，缺表建表，单事务；独立列映射 UI 未做（列名匹配即可用）。
-5. **数据编辑增强**（批量编辑、撤销、BLOB 查看/编辑）— P1。**🟡 大部分完成**（`ec9d50d`）：批量编辑、列选择器、长文本/BLOB 查看器已落地；**编辑器的撤销/重做已补上**（`313c377`，撤销会还原光标与选区，程序改文不可撤销）；行色与粘贴块受框架限制（`ui.Table` 无逐行样式位、无粘贴事件）。
+5. **数据编辑增强**（批量编辑、撤销、BLOB 查看/编辑）— P1。**🟡 大部分完成**（`ec9d50d`）：批量编辑、列选择器、长文本/BLOB 查看器已落地；**编辑器的撤销/重做已补上**（`313c377`，撤销会还原光标与选区，程序改文不可撤销）；**行色标记与 TSV 粘贴块已落地**：行色经叠加式 `TableRowTinter` 接口（`viva-local/ui/table.go`），粘贴由宿主读剪贴板按主键生成 UPDATE（`gridpaste.go`）。
 6. **数据传输向导**（库/表之间搬数据）— P1，迁移场景刚需。**✅ 已完成**（`87d3a47`）。
 7. **会话/锁管理**（列出并 kill 会话、锁监视）— P1，DBA 场景刚需。**✅ 已完成**（`c6729eb` 会话、`2faf6a6` 锁监视）；监控视图与运行中查询面板随后补上（`8d6b6ce`、`e5ec3b7`）。
 8. **引擎/驱动面**（驱动管理器 + 更多引擎）— P0/P1。**🟡 部分完成**（`1fe3e3a` 驱动路径管理器 + MariaDB；`824bb25` Redis 内置引擎）：**8 个引擎**（SQLite/Redis 内置，PG/MySQL/MariaDB/MSSQL/Oracle/DM8 插件）；驱动自动下载未做。
@@ -303,7 +303,7 @@
 
 | 类别 | 项 | 阻塞原因 |
 |---|---|---|
-| 框架限制 | 结果网格的行色标记、粘贴块 | **`ui.Table` 的 `TableSource` 只出文本**，没有逐行样式位，也没有粘贴事件 |
+| 框架限制 | 行色与粘贴块现已落地 | 行色：给 `viva-local/ui/table.go` 加了**可选** `TableRowTinter` 接口（源实现它才画逐行背景，其他源零改动），数据网格用它标记行（`gridtint_render_test.go` 证明颜色到达画布）；粘贴块：宿主自己处理 Ctrl+V，读剪贴板 TSV、按主键生成 UPDATE（`gridpaste.go`） |
 | 框架限制 | ER 图导出 PNG | **`gfx.Canvas` 没有像素回读/导出 API**；已改为导出 SVG（矢量，更实用） |
 | 框架限制 | 可编辑框的多光标 | `text.Editor` 内部已有 `AddSelection`/`Selections`，但声明式 `ui.Field` 未暴露；只读视图的折叠已用 `components.CodeEditor` 现成能力接上（[sqlfold.go](../sqlfold.go)） |
 | 内核要求 | 更多引擎（DB2/Firebird/H2/DuckDB/ClickHouse…） | **需先在 dbcore 内核写驱动**，超出本仓库范围 |

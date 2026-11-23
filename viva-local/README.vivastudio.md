@@ -12,16 +12,19 @@ replace github.com/vivaui/viva => ./viva-local
 
 框架里**已经有** run 级文本绘制（`gfx.Canvas.LabelRuns`，每 run 独立颜色/粗细/斜体），只差一个把它接到文本区的公开入口。
 
-所以这里对框架做了**两处最小改动**：
+所以这里对框架做了**三处最小改动**：
 
 | 文件 | 改动 |
 |---|---|
 | `components/textarea.go` | 把私有的 `paintLine` 字段**重命名导出**为 `PaintLine`（绘制处的两处引用一并改名） |
 | `ui/field.go` | 给 `ui.Field` 加同名的公开字段 `PaintLine`，`FieldArea` 构造 snapshot 时把它透传下去 |
+| `ui/table.go` | 新增**可选**接口 `TableRowTinter`（`RowTint(row) (Color, bool)`），`paintTableRows` 在源实现它时给该行画背景色，未实现时画法与原来完全一致 |
+
+`TableRowTinter` 是**叠加式**的：现有 `TableSource` 不用改一行代码，只有需要逐行背景色的源（VivaStudio 的数据网格用它标记行）才实现它。
 
 **为什么可以直接重命名私有字段而不必保留它**：全模块搜索确认 `paintLine` 只有声明与读取，**没有任何赋值点**——它是预留却从未接通的钩子。外部包本就碰不到私有字段，内部无人写它，所以导出重命名对任何人都不构成破坏。
 
-除此之外，本目录与上游 v0.6.5 **完全一致**（复制自模块缓存，删去了测试文件与 demo/gallery 等无关的 internal 包；已用逐文件哈希比对核实，仅上述两文件不同）。
+除此之外，本目录与上游 v0.6.5 **完全一致**（复制自模块缓存，删去了测试文件与 demo/gallery 等无关的 internal 包；已用逐文件哈希比对核实，仅上述三文件不同）。
 
 ## 效果
 
@@ -54,11 +57,11 @@ foreach ($p in @('componentdemo','devreload','gallery','goldens','instance','pre
 # 3. 解除只读（模块缓存是只读的）
 Get-ChildItem viva-local -Recurse -File | ForEach-Object { $_.IsReadOnly = $false }
 
-# 4. 重新打上那两处改动（见上表），然后：
+# 4. 重新打上那三处改动（见上表），然后：
 go build ./... && go test ./...
 ```
 
-**建议**：把这两处改动同时提给上游（[vivaui/viva](https://github.com/vivaui/viva)）。上游合并后，删掉 `go.mod` 里的 `replace` 与本目录即可无缝切回官方版本。
+**建议**：把这三处改动分别提给上游（[vivaui/viva](https://github.com/vivaui/viva)）——`PaintLine` 的两处已有 PR 描述（`docs/upstream-pr-textarea-paintline.md`），`TableRowTinter` 可另提一个纯叠加式的小 PR。上游合并后，删掉 `go.mod` 里的 `replace` 与本目录即可无缝切回官方版本。
 
 ## 许可
 
