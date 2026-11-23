@@ -142,12 +142,29 @@ func (m *model) toolbar(c ui.C) {
 					c.After(func() { m.openMultiExport() })
 				}
 				// Straight to the clipboard: no file, no dialog (DBeaver's
-				// "copy as" half of the export menu).
+				// "copy as" half of the export menu). The serializers are
+				// the export's own, so a copy matches what the file would
+				// carry.
 				if menu.Item(tr("复制为 CSV")).Clicked() {
 					c.After(func() { m.copyResultAs("csv") })
 				}
 				if menu.Item(tr("复制为 Markdown")).Clicked() {
 					c.After(func() { m.copyResultAs("md") })
+				}
+				if menu.Item(tr("复制为 TSV")).Clicked() {
+					c.After(func() { m.copyResultAs("tsv") })
+				}
+				if menu.Item(tr("复制为 JSON")).Clicked() {
+					c.After(func() { m.copyResultAs("json") })
+				}
+				if menu.Item(tr("复制为 HTML")).Clicked() {
+					c.After(func() { m.copyResultAs("html") })
+				}
+				if menu.Item(tr("复制为 XML")).Clicked() {
+					c.After(func() { m.copyResultAs("xml") })
+				}
+				if menu.Item(tr("复制为 SQL INSERT")).Clicked() {
+					c.After(func() { m.copyResultAs("sql") })
 				}
 			})
 		}

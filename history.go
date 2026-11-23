@@ -219,6 +219,39 @@ func csvOf(res *resultView) []byte {
 	return []byte(sb.String())
 }
 
+// tsvOf renders a result as tab-separated values, the separator spreadsheets
+// paste on: a cell containing a tab or a newline is quoted, and a literal
+// quote is doubled — the CSV rules with a tab instead of a comma.
+func tsvOf(res *resultView) []byte {
+	var sb strings.Builder
+	for i, col := range res.Columns {
+		if i > 0 {
+			sb.WriteByte('\t')
+		}
+		sb.WriteString(tsvCell(col))
+	}
+	sb.WriteByte('\n')
+	for _, row := range res.Rows {
+		for i, cell := range row {
+			if i > 0 {
+				sb.WriteByte('\t')
+			}
+			sb.WriteString(tsvCell(cell))
+		}
+		sb.WriteByte('\n')
+	}
+	return []byte(sb.String())
+}
+
+// tsvCell quotes one cell for TSV: a tab, a newline or a quote needs the
+// whole cell quoted, the way csvCell does for the comma.
+func tsvCell(s string) string {
+	if strings.ContainsAny(s, "\t\n\"") {
+		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	}
+	return s
+}
+
 // jsonOf renders a result as a JSON array of objects (column → cell).
 // NULL becomes JSON null; everything else is the same text the grid shows.
 func jsonOf(res *resultView) []byte {

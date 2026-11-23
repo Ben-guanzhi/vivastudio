@@ -213,9 +213,9 @@ type kvElemKey struct {
 // kvCmdEntry is one line of the command console's history: the command as
 // typed and the raw reply (or error) it produced.
 type kvCmdEntry struct {
-	Cmd    string
-	Reply  string
-	IsErr  bool
+	Cmd   string
+	Reply string
+	IsErr bool
 }
 
 // kvCmdKey names one raw Redis command execution.
@@ -447,7 +447,7 @@ type model struct {
 
 	// query pane
 	query        ui.Field
-	queryEditor  *text.Editor // the editor behind query, for caret/selection
+	queryEditor  *text.Editor          // the editor behind query, for caret/selection
 	sqlView      components.CodeEditor // GPU 语法高亮的只读 SQL 视图
 	highlightSQL bool                  // 编辑器是否原地着色
 	sqlMirror    bool                  // 是否另开只读高亮视图（对照用）
@@ -457,36 +457,36 @@ type model struct {
 	sqlFolded map[int]bool
 
 	// the find/replace bar (DBeaver's Ctrl+F) and the SQL templates.
-	findOpen      bool
-	findText      string
-	findReplace   string
+	findOpen       bool
+	findText       string
+	findReplace    string
 	findIgnoreCase bool
 	findMatchIndex int
-	findMsg       string
+	findMsg        string
 
 	// the error's place in the editor: which statement failed and where it
 	// sits, so the editor can point at it.
-	errLoc      errorLocation
-	errLocSet   bool
+	errLoc       errorLocation
+	errLocSet    bool
 	errStmtIndex int
 
 	// the SQL template picker.
-	tmplOpen      bool
-	tmplIndex     int
-	tmplValues    []tmplValue
-	tmplPicked    int
-	result       *resultView
+	tmplOpen   bool
+	tmplIndex  int
+	tmplValues []tmplValue
+	tmplPicked int
+	result     *resultView
 	// results is every result set the last script produced; result is the
 	// active one (results[resultIdx]). A script that runs several SELECTs
 	// fills this, and the results pane shows a tab per set (DBeaver's
 	// multi-result behavior).
-	results       []*resultView
-	resultIdx     int
-	filter        string     // grid filter (lower-cased on read; "" = all rows)
-	filteredRows  [][]string // the filter's view, re-derived where the field is declared
-	messages      []messageLine
-	runErr        string
-	running       bool
+	results      []*resultView
+	resultIdx    int
+	filter       string     // grid filter (lower-cased on read; "" = all rows)
+	filteredRows [][]string // the filter's view, re-derived where the field is declared
+	messages     []messageLine
+	runErr       string
+	running      bool
 	// The statement in flight: what is running, since when, and on which
 	// connection. The running-query panel shows them, so a long statement
 	// says what it is instead of only spinning.
@@ -495,7 +495,7 @@ type model struct {
 	runStarted time.Time
 	// runCancelled records that the user asked to stop: the panel says the
 	// statement is being cancelled rather than pretending it stopped.
-	runCancelled bool
+	runCancelled  bool
 	history       *history
 	histUp        int    // ↑ recall index into recent()
 	historyConn   string // the history pane's connection filter ("" = all)
@@ -654,20 +654,20 @@ type model struct {
 
 	// the index and foreign-key editor: a draft, its DDL preview, and the
 	// confirmation before it is sent.
-	idxOpen       bool
-	idxMode       string // "index" | "fk"
-	idxEdit       bool   // an existing object is being changed (not created)
-	idxTarget     string // the index's or constraint's name
-	idxDraft      indexDraft
-	fkDraft       foreignKeyDraft
+	idxOpen        bool
+	idxMode        string // "index" | "fk"
+	idxEdit        bool   // an existing object is being changed (not created)
+	idxTarget      string // the index's or constraint's name
+	idxDraft       indexDraft
+	fkDraft        foreignKeyDraft
 	idxColumnsText string
 	fkLocalText    string
 	fkRefText      string
-	idxDDL        string
-	idxErr        string
-	idxPending    string // the object a delete is waiting for
-	idxApplyKey   idxApplyKey
-	idxApply      *ui.EffectState[int, idxApplyKey]
+	idxDDL         string
+	idxErr         string
+	idxPending     string // the object a delete is waiting for
+	idxApplyKey    idxApplyKey
+	idxApply       *ui.EffectState[int, idxApplyKey]
 
 	// the CHECK-constraint editor: a draft, its statement, and the
 	// confirmation before it is sent.
@@ -767,10 +767,10 @@ type model struct {
 	favMenu    bool
 	// mockOpen is the mock data generator's dialog; its fields are the
 	// dialog's transient Select/TextField state.
-	mockOpen       bool
-	mockRows       string
-	mockNullRatio  string
-	mockSeed       string
+	mockOpen      bool
+	mockRows      string
+	mockNullRatio string
+	mockSeed      string
 	// pendingDestructive holds the label of the destructive maintenance
 	// action awaiting its second click (the two-step guard).
 	pendingDestructive string
@@ -789,18 +789,18 @@ type model struct {
 	vqb        vqbState
 	vqbPreview string
 	// ai is the local AI assistant's dialog state (question in, SQL out).
-	aiOpenDlg bool
+	aiOpenDlg  bool
 	aiQuestion string
 	aiSQL      string
 	aiErr      string
 	aiBusy     bool
 
-	xferOpen    bool
-	xferDstConn string
+	xferOpen     bool
+	xferDstConn  string
 	xferDstTable string
-	xferRunning bool
-	xferErr     string
-	xferSrcName string // the source connection's name, for the summary line
+	xferRunning  bool
+	xferErr      string
+	xferSrcName  string // the source connection's name, for the summary line
 
 	xferKey xferKey
 	xfer    *ui.EffectState[xferOutcome, xferKey]
@@ -822,13 +822,13 @@ type model struct {
 	erExportErr  string
 
 	// preferences dialog (Phase 0): transient Select/Checkbox state.
-	prefOpen       bool
-	prefLang       string
-	prefPageSize   string
+	prefOpen     bool
+	prefLang     string
+	prefPageSize string
 	// prefDensity is the preferences dialog's UI size choice.
 	prefDensity string
 	// prefExportCap is the preferences dialog's export row bound choice.
-	prefExportCap string
+	prefExportCap  string
 	prefGuard      string
 	prefEngine     string
 	prefPluginPath string
@@ -898,16 +898,16 @@ type model struct {
 	mon        *ui.EffectState[[]dbcore.ServerVariable, monKey]
 
 	// the object-comment editor: a target, the text, and the statement.
-	cmtOpen    bool
-	cmtTarget  commentTarget
-	cmtText    string
-	cmtErr     string
-	cmtDDL     string
+	cmtOpen   bool
+	cmtTarget commentTarget
+	cmtText   string
+	cmtErr    string
+	cmtDDL    string
 	// pendingCommentColumn is the column whose comment is being edited: the
 	// row's button names it before the dialog opens.
 	pendingCommentColumn string
-	cmtKey     cmtKey
-	cmt        *ui.EffectState[int, cmtKey]
+	cmtKey               cmtKey
+	cmt                  *ui.EffectState[int, cmtKey]
 
 	cmpKey cmpKey
 	cmp    *ui.EffectState[rowDiffReport, cmpKey]
@@ -934,16 +934,16 @@ type model struct {
 
 	// KV (Redis) browser: pattern-driven SCAN pages, one selected key's value,
 	// and the key admin ops (delete/rename/TTL).
-	kvPattern      string
-	kvCursor       uint64 // the cursor the current page was read from
-	kvNextCursor   uint64 // the cursor the next page continues from; 0 = exhausted
-	kvPrevCursor   []uint64
-	kvKeys         []dbcore.RedisKeyEntry
-	kvSel          string
-	kvValue        dbcore.BoundedRedisValue
-	kvErr          string
-	kvLoading      bool
-	kvValueLoading bool
+	kvPattern       string
+	kvCursor        uint64 // the cursor the current page was read from
+	kvNextCursor    uint64 // the cursor the next page continues from; 0 = exhausted
+	kvPrevCursor    []uint64
+	kvKeys          []dbcore.RedisKeyEntry
+	kvSel           string
+	kvValue         dbcore.BoundedRedisValue
+	kvErr           string
+	kvLoading       bool
+	kvValueLoading  bool
 	kvDeletePending string
 	kvSelKind       dbcore.RedisKeyType // the selected key's type (drives element ops)
 
@@ -958,8 +958,8 @@ type model struct {
 	kvElemApplying      bool
 	kvElemDeletePending string
 
-	kvElemKey   kvElemKey
-	kvElem      *ui.EffectState[string, kvElemKey]
+	kvElemKey kvElemKey
+	kvElem    *ui.EffectState[string, kvElemKey]
 
 	// 命令控制台：执行任意 Redis 命令并保留历史。
 	kvCmdInput   string
@@ -968,11 +968,11 @@ type model struct {
 	kvCmdHistory []kvCmdEntry
 	kvCmdKey     kvCmdKey
 	kvCmd        *ui.EffectState[kvCmdOutcome, kvCmdKey]
-	kvRenameOpen   bool
-	kvRenameText   string
-	kvTTLOpen      bool
-	kvTTLText      string
-	kvGrid         ui.TableState
+	kvRenameOpen bool
+	kvRenameText string
+	kvTTLOpen    bool
+	kvTTLText    string
+	kvGrid       ui.TableState
 
 	kvScanKey    kvScanKey
 	kvScan       *ui.EffectState[kvScanOutcome, kvScanKey]
@@ -1033,12 +1033,12 @@ type model struct {
 // to (the effect's result lands after the user may have opened another), and
 // the columns themselves.
 type colsOutcome struct {
-	Schema   string
-	Table    string
-	Columns  []dbcore.ColumnInfo
-	Indexes  []dbcore.IndexInfo
-	Foreigns []dbcore.ForeignKeyInfo
-	Triggers []dbcore.TriggerInfo
+	Schema     string
+	Table      string
+	Columns    []dbcore.ColumnInfo
+	Indexes    []dbcore.IndexInfo
+	Foreigns   []dbcore.ForeignKeyInfo
+	Triggers   []dbcore.TriggerInfo
 	Checks     []dbcore.CheckConstraintInfo
 	Partitions []dbcore.PartitionInfo
 }
@@ -1633,7 +1633,7 @@ func newModel() *model {
 		return k.conn.serverVariables(ctx)
 	})
 	// The session manager: list the live connection's other sessions (engine
-// specific SQL), and kill one on the pane's confirmation.
+	// specific SQL), and kill one on the pane's confirmation.
 	m.sessList = ui.NewEffectKeyed(func(ctx context.Context, k sessKey) (out []sessionInfo, err error) {
 		defer guardEffect("sessions", &err)
 		sql, ok := sessionListSQL(k.conn.Profile.Kind)
@@ -1676,7 +1676,7 @@ func newModel() *model {
 		return out, nil
 	})
 	// The row-level data comparison: read both sides (paged, capped), derive the
-// key columns from the left table's primary key, and diff.
+	// key columns from the left table's primary key, and diff.
 	m.cmp = ui.NewEffectKeyed(func(ctx context.Context, k cmpKey) (o rowDiffReport, err error) {
 		defer guardEffect("datadiff", &err)
 		leftRows, leftCols, err := k.left.readTableRows(ctx, k.schema, k.leftTable, k.limit)
@@ -4989,16 +4989,31 @@ func (m *model) copyResultAs(kind string) {
 		return
 	}
 	var data []byte
+	var label string
 	switch kind {
 	case "md":
-		data = markdownOf(m.result)
+		data, label = markdownOf(m.result), "MD"
+	case "tsv":
+		// The spreadsheet's own separator: a paste into Excel or a Google
+		// Sheet splits the cells instead of folding them into one column.
+		data, label = tsvOf(m.result), "TSV"
+	case "json":
+		data, label = jsonOf(m.result), "JSON"
+	case "html":
+		data, label = htmlOf(m.result), "HTML"
+	case "xml":
+		data, label = xmlOf(m.result), "XML"
+	case "sql":
+		// INSERTs the user can replay; the table name is the browse page's
+		// when there is one, "exported" otherwise (sqlOf already handles it).
+		data, label = sqlOf(m.result, m.browseTable), "SQL"
 	default:
-		data = csvOf(m.result)
+		data, label = csvOf(m.result), "CSV"
 	}
 	if err := app.SetClipboardText(string(data)); err != nil {
 		m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
 	} else {
-		m.toast.Show(tr("已复制"), fmt.Sprintf(tr("%d 行 × %d 列（%s）"), len(m.result.Rows), len(m.result.Columns), strings.ToUpper(kind)), ui.ToastSuccess)
+		m.toast.Show(tr("已复制"), fmt.Sprintf(tr("%d 行 × %d 列（%s）"), len(m.result.Rows), len(m.result.Columns), label), ui.ToastSuccess)
 	}
 }
 
