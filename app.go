@@ -57,10 +57,11 @@ const (
 	detailForeigns
 	detailTriggers
 	detailChecks
+	detailGrants
 	detailDDL
 )
 
-var detailTabValues = []detailTab{detailColumns, detailIndexes, detailForeigns, detailTriggers, detailChecks, detailDDL}
+var detailTabValues = []detailTab{detailColumns, detailIndexes, detailForeigns, detailTriggers, detailChecks, detailGrants, detailDDL}
 
 func detailTabLabel(t detailTab) string {
 	switch t {
@@ -74,6 +75,8 @@ func detailTabLabel(t detailTab) string {
 		return tr("触发器")
 	case detailChecks:
 		return tr("约束")
+	case detailGrants:
+		return tr("授权")
 	default:
 		return "DDL"
 	}

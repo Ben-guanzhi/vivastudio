@@ -162,6 +162,61 @@ func TestDMPartitionBrowseSQL(t *testing.T) {
 	}
 }
 
+// TestDMLiveGrants reads one table's privileges through ALL_TAB_PRIVS and
+// the user catalog through ALL_USERS, the two halves of the 授权 tab.
+func TestDMLiveGrants(t *testing.T) {
+	conn := openDMLive(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	grants, err := conn.listGrants(ctx, "SYSDBA", "VIVA_PROBE")
+	if err != nil {
+		t.Fatalf("grants: %v", err)
+	}
+	// A fresh table carries no explicit rows (its owner's access is
+	// implicit and does not appear in ALL_TAB_PRIVS), so grant one first:
+	// this both seeds the assertion and proves the GRANT spelling.
+	if _, err := conn.execOne(ctx, "GRANT SELECT ON SYSDBA.VIVA_PROBE TO PUBLIC"); err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	grants, err = conn.listGrants(ctx, "SYSDBA", "VIVA_PROBE")
+	if err != nil {
+		t.Fatalf("grants after grant: %v", err)
+	}
+	if len(grants) == 0 {
+		t.Fatal("the granted row did not come back from ALL_TAB_PRIVS")
+	}
+	var sawPublicSelect bool
+	for _, g := range grants {
+		if strings.EqualFold(g.Grantee, "PUBLIC") && strings.EqualFold(g.Privilege, "SELECT") {
+			sawPublicSelect = true
+		}
+	}
+	if !sawPublicSelect {
+		t.Fatalf("PUBLIC SELECT missing from %d rows: %+v", len(grants), grants)
+	}
+	for _, g := range grants {
+		if g.Grantee == "" || g.Grantee == "-" {
+			t.Fatalf("a privilege row without a grantee: %+v", g)
+		}
+		if normalizeGrantable(g.Grantable) != "YES" && normalizeGrantable(g.Grantable) != "NO" {
+			t.Fatalf("grantable %q is not normalized", g.Grantable)
+		}
+	}
+	users, err := conn.listUsers(ctx)
+	if err != nil {
+		t.Fatalf("users: %v", err)
+	}
+	var sawSysdba bool
+	for _, u := range users {
+		if strings.EqualFold(u.Name, "SYSDBA") {
+			sawSysdba = true
+		}
+	}
+	if !sawSysdba {
+		t.Fatalf("SYSDBA missing from %d users", len(users))
+	}
+}
+
 // TestDMLiveIsolation pins the real-server finding: DM8 accepts the standard
 // SET TRANSACTION ISOLATION LEVEL statement.
 func TestDMLiveIsolation(t *testing.T) {

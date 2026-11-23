@@ -1294,6 +1294,12 @@ type tableDetail struct {
 	Triggers []dbcore.TriggerInfo
 	Checks     []dbcore.CheckConstraintInfo
 	Partitions []dbcore.PartitionInfo
+	// Grants is the table's privilege list (who can do what), and Users the
+	// connection's user/role catalog — the privilege viewer's two halves.
+	// Both are best-effort: an engine without the concept leaves them nil
+	// and the tab hides.
+	Grants []grantInfo
+	Users  []userInfo
 	DDL      string
 }
 
@@ -1329,7 +1335,56 @@ func (c *dbConn) describeTable(ctx context.Context, schema, table string) (*tabl
 	if ddl, err := sqlD.CreateTableSQL(ctx, schema, table); err == nil {
 		d.DDL = ddl
 	}
+	if grants, err := c.listGrants(ctx, schema, table); err == nil {
+		d.Grants = grants
+	}
+	if users, err := c.listUsers(ctx); err == nil {
+		d.Users = users
+	}
 	return d, nil
+}
+
+// listGrants reads one table's privilege rows through the engine's own
+// dictionary query. The query runs through execOne, so it reaches a plugin
+// connection the same way every read does; the row mapping is this file's.
+func (c *dbConn) listGrants(ctx context.Context, schema, table string) ([]grantInfo, error) {
+	sql, ok := grantsListSQL(c.Profile.Kind, schema, table)
+	if !ok {
+		return nil, dbcore.ErrNotSupported
+	}
+	view, err := c.execOne(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]grantInfo, 0, len(view.Rows))
+	for _, row := range view.Rows {
+		out = append(out, mapGrantRow(c.Profile.Kind, row))
+	}
+	return out, nil
+}
+
+// listUsers reads the connection's user/role catalog.
+func (c *dbConn) listUsers(ctx context.Context) ([]userInfo, error) {
+	sql, ok := usersListSQL(c.Profile.Kind)
+	if !ok {
+		return nil, dbcore.ErrNotSupported
+	}
+	view, err := c.execOne(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]userInfo, 0, len(view.Rows))
+	for _, row := range view.Rows {
+		u := userInfo{}
+		if len(row) > 0 {
+			u.Name = row[0]
+		}
+		if len(row) > 1 {
+			u.Detail = row[1]
+		}
+		out = append(out, u)
+	}
+	return out, nil
 }
 
 // browseRows pages one table's rows through the kernel's BrowseRows. When the

@@ -768,6 +768,8 @@ func (m *model) structurePane(c ui.C) {
 				m.detailTriggersTab(c)
 			case detailChecks:
 				m.detailChecksTab(c)
+			case detailGrants:
+				m.detailGrantsTab(c)
 			case detailDDL:
 				m.detailDDLTab(c)
 			}
