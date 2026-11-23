@@ -112,7 +112,7 @@ func (m *model) page(c ui.C) {
 	theme := c.Theme()
 	m.lastTheme = theme
 
-	if ui.Shortcut(c, ui.Primary, "enter") {
+	if m.hitShortcut(c, "run") {
 		m.runEditor()
 	}
 
@@ -634,7 +634,7 @@ func (m *model) dataPane(c ui.C) {
 			// A paste from the clipboard lands at the picked cell. When no
 			// column is picked yet, ask for the anchor column first — the
 			// grid reports row clicks only, so the column cannot be inferred.
-			if ui.Shortcut(c, ui.Primary, "v") {
+			if m.hitShortcut(c, "paste") {
 				c.After(func() {
 					if m.editCol < 0 || len(m.selectedRows(&m.browseGrid, len(m.browseData.Rows))) == 0 {
 						m.pickColumnFor("paste")

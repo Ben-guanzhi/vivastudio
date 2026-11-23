@@ -114,6 +114,10 @@ type settings struct {
 	// 偏好设置 dialog's 引擎与插件 section). Precedence: an environment
 	// declaration wins, then this, then the bundled auto-registration.
 	PluginPaths map[string]string `json:"pluginPaths,omitempty"`
+	// Recursive-style per-action key overrides. An action absent from this
+	// map uses its built-in chord (shortcutDefaults); a default is removed
+	// rather than stored, so resetting is one map clear.
+	Shortcuts map[string]shortcutChord `json:"shortcuts,omitempty"`
 	// Favorites are the navigator's bookmarked tables (DBeaver's Favorites):
 	// a connection + schema + table triple, so the same table name on two
 	// connections stays distinct.

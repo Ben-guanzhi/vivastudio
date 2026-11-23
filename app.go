@@ -800,6 +800,9 @@ type model struct {
 	prefGuard      string
 	prefEngine     string
 	prefPluginPath string
+	// prefBindAction is the action whose chord is being recorded in the
+	// preferences dialog; empty means no capture is pending.
+	prefBindAction string
 
 	// virtual foreign keys (P2-12): user-defined logical relationships.
 	vFks       []virtualFK

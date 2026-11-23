@@ -478,6 +478,11 @@ var translations = map[string]map[string]string{
 	"收藏此表":             {"en": "Add to favorites"},
 	"取消收藏":             {"en": "Remove from favorites"},
 	"收藏的连接未打开":         {"en": "The bookmarked connection is not open"},
+	"快捷键":                 {"en": "Shortcuts"},
+	"点「录制」后按下新组合键；Esc 取消。": {"en": "Press Record, then the new chord; Esc cancels."},
+	"按下组合键…":              {"en": "Press a chord…"},
+	"录制":                   {"en": "Record"},
+	"恢复默认快捷键":             {"en": "Reset shortcuts"},
 }
 
 // tr translates one source (Chinese) string into the active language, falling

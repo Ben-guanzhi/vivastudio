@@ -453,61 +453,61 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			m.findBar(c)
 		}
 		// Console shortcuts are declared where the editor is: they act on it.
-		if ui.Shortcut(c, ui.Primary, "t") {
+		if m.hitShortcut(c, "new_console") {
 			m.newConsole()
 		}
-		if ui.Shortcut(c, ui.Primary, "f") {
+		if m.hitShortcut(c, "find") {
 			m.openFind()
 		}
-		if ui.Shortcut(c, ui.Primary|ui.Shift, "t") {
+		if m.hitShortcut(c, "templates") {
 			m.openTemplates()
 		}
-		if ui.Shortcut(c, ui.Primary|ui.Shift, "h") {
+		if m.hitShortcut(c, "replace") {
 			m.replaceCurrent()
 		}
-		if ui.Shortcut(c, ui.Primary, "d") {
+		if m.hitShortcut(c, "multicaret") {
 			m.selectNextOccurrence()
 		}
-		if ui.Shortcut(c, ui.Primary, "z") {
+		if m.hitShortcut(c, "undo") {
 			m.undoEditor()
 		}
-		if ui.Shortcut(c, ui.Primary, "y") {
+		if m.hitShortcut(c, "redo") {
 			m.redoEditor()
 		}
 		// The code commands: indent, outdent, toggle the line comment, move
 		// the line. The kernel owns their behavior; the editor is in its code
 		// mode, so the same commands work everywhere.
-		if ui.Shortcut(c, 0, "tab") {
+		if m.hitShortcut(c, "indent") {
 			m.applySQLCodeCommand(components.CodeEditorIndent)
 		}
-		if ui.Shortcut(c, ui.Shift, "tab") {
+		if m.hitShortcut(c, "outdent") {
 			m.applySQLCodeCommand(components.CodeEditorOutdent)
 		}
-		if ui.Shortcut(c, ui.Ctrl, "/") {
+		if m.hitShortcut(c, "comment") {
 			m.applySQLCodeCommand(components.CodeEditorToggleComment)
 		}
-		if ui.Shortcut(c, ui.Alt, "up") {
+		if m.hitShortcut(c, "move_up") {
 			m.applySQLCodeCommand(components.CodeEditorMoveLinesUp)
 		}
-		if ui.Shortcut(c, ui.Alt, "down") {
+		if m.hitShortcut(c, "move_down") {
 			m.applySQLCodeCommand(components.CodeEditorMoveLinesDown)
 		}
-		if ui.Shortcut(c, ui.Primary, "tab") {
+		if m.hitShortcut(c, "next_console") {
 			m.nextConsole()
 		}
-		if ui.Shortcut(c, ui.Primary|ui.Shift, "tab") {
+		if m.hitShortcut(c, "prev_console") {
 			m.prevConsole()
 		}
-		if ui.Shortcut(c, ui.Primary, "w") {
+		if m.hitShortcut(c, "close_console") {
 			m.closeConsole()
 		}
-		if ui.Shortcut(c, ui.Primary|ui.Shift, "f") {
+		if m.hitShortcut(c, "format") {
 			m.formatEditor()
 		}
-		if ui.Shortcut(c, ui.Primary, "l") {
+		if m.hitShortcut(c, "run_current") {
 			m.runCurrentStatement()
 		}
-		if ui.Shortcut(c, ui.Ctrl, " ") {
+		if m.hitShortcut(c, "complete") {
 			m.openComplete()
 		}
 		m.completePopup(c, editor)
@@ -524,7 +524,7 @@ func (m *model) editorPane(c ui.C) ui.Box {
 // 关于). The strip names what is on screen; the panel below shows it.
 // Ctrl+C copies the selected grid row (or the whole grid) as TSV.
 func (m *model) resultsPane(c ui.C) ui.Box {
-	if ui.Shortcut(c, ui.Primary, "c") && m.tab == tabQuery {
+	if m.hitShortcut(c, "copy") && m.tab == tabQuery {
 		m.copyResult()
 	}
 	return ui.Column(c).Fill().Gap(0).Children(func() {

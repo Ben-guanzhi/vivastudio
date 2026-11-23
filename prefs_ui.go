@@ -8,8 +8,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
 )
+
 // openPrefs seeds the dialog's transient Select state from the live settings.
 func (m *model) openPrefs() {
 	m.prefLang = uiLang
@@ -171,6 +174,45 @@ func (m *model) prefsDialog(c ui.C) {
 				}
 			})
 			ui.Text(c, tr("无 WHERE 拒绝：不带 WHERE 的写语句直接拒绝执行。")).FontSize(10).Muted()
+
+			// Keyboard shortcuts: one row per action. "Record" focuses a
+			// capture box; the next chord replaces the binding. Esc cancels.
+			ui.Text(c, tr("快捷键")).FontSize(12).Bold().Muted()
+			ui.Text(c, tr("点「录制」后按下新组合键；Esc 取消。")).FontSize(10).Muted()
+			for _, action := range shortcutActions() {
+				action := action
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, action.Label).FontSize(11).Width(150)
+					if m.prefBindAction == action.Name {
+						// The capture box takes the next key press. A chord
+						// that belongs to another action is refused by
+						// setShortcut, which keeps the old binding.
+						ui.Text(c, tr("按下组合键…")).FontSize(11).Color(c.Theme().Accent).
+							AutoFocus().
+							OnKey(func(event gfx.KeyEvent) gfx.EventResult {
+								if event.Key == gfx.KeyEscape {
+									m.prefBindAction = ""
+									return gfx.EventResult{Handled: true}
+								}
+								if chord, ok := keymap.FromEvent(event); ok {
+									m.setShortcut(action.Name, shortcutChord{
+										Mods: chord.Modifiers, Key: chord.Name(),
+									})
+									m.prefBindAction = ""
+								}
+								return gfx.EventResult{Handled: true, Repaint: true}
+							})
+					} else {
+						ui.Text(c, shortcutText(m.shortcutOf(action.Name))).FontSize(11).Mono().Grow(1)
+						if ui.Button(c, tr("录制")).Ghost().XSmall().Clicked() {
+							m.prefBindAction = action.Name
+						}
+					}
+				})
+			}
+			if ui.Button(c, tr("恢复默认快捷键")).Ghost().Small().Clicked() {
+				c.After(func() { m.resetShortcuts() })
+			}
 
 			// Maintenance.
 			ui.Text(c, tr("维护")).FontSize(12).Bold().Muted()
