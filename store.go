@@ -44,7 +44,7 @@ type connProfile struct {
 	// Isolation is the connection's transaction isolation level, in the
 	// kernel's spelling ("" = the engine's default).
 	Isolation string `json:"isolation,omitempty"`
-	Params   string `json:"params,omitempty"` // sorted "k=v" pairs, comma-separated
+	Params    string `json:"params,omitempty"` // sorted "k=v" pairs, comma-separated
 	// Color tags the connection: DBeaver's connection color, a narrow band
 	// beside the navigator row and the editor so "which console am I typing
 	// into" reads before any text does. Empty = no band. One of
@@ -79,10 +79,10 @@ type settings struct {
 	// DarkTheme is the appearance toggle: false = light (the default), true =
 	// dark. Applied before the window paints on launch, flipped by the
 	// toolbar's theme button.
-	DarkTheme bool      `json:"darkTheme,omitempty"`
+	DarkTheme bool `json:"darkTheme,omitempty"`
 	// Density selects the UI's size tokens (font sizes and control padding):
 	// "compact", "large", or empty for the framework's standard density.
-	Density string `json:"density,omitempty"`
+	Density   string    `json:"density,omitempty"`
 	Frame     frameRect `json:"frame,omitempty"`
 	Maximized bool      `json:"maximized,omitempty"`
 
@@ -118,6 +118,9 @@ type settings struct {
 	// map uses its built-in chord (shortcutDefaults); a default is removed
 	// rather than stored, so resetting is one map clear.
 	Shortcuts map[string]shortcutChord `json:"shortcuts,omitempty"`
+	// UserTemplates are the user's own SQL snippets, persisted across runs
+	// and merged with the built-ins at startup.
+	UserTemplates []sqlTemplate `json:"userTemplates,omitempty"`
 	// AIURL / AIModel point the AI assistant at the user's own ollama
 	// runtime (default http://localhost:11434). No key, no cloud.
 	AIURL   string `json:"aiUrl,omitempty"`

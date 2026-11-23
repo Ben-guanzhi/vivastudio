@@ -115,7 +115,7 @@
 | 多结果集 tab | `runScript` 保留每个结果集，结果区按 tab 展示 | 5 条 SELECT 出现 5 个结果 tab | ✅ [db.go](../db.go) `runScriptViews` |
 | 参数化查询 | `:name` 与 `${var}` 识别（词法器已识别变量），执行前弹参数对话框并绑定 `dbcore.Value` | 同名参数复用；注入安全 | ✅ [params.go](../params.go)、[params_ui.go](../params_ui.go) |
 | 编辑器查找/替换 | 当前控制台内的 find/replace | Ctrl+F 可用 | ✅ [editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go) |
-| SQL 模板/片段 | 内置（SELECT/INSERT/UPDATE/JOIN…）+ 用户自定义，按前缀展开 | 输入 `sel` 可展开 | 🟡 内置九条片段 + 占位符对话框 ✅；用户自定义片段 ⬜ |
+| SQL 模板/片段 | 内置（SELECT/INSERT/UPDATE/JOIN…）+ 用户自定义，按前缀展开 | 输入 `sel` 可展开 | ✅ 内置九条片段 + 占位符对话框；**用户自定义片段**（模板对话框可新建/编辑/删除，持久化并在启动时与内置合并；空前缀/空内容/与内置重名被拒） |
 | 失败标记与错误定位 | 语句错误映射回编辑器行列 | 错误行高亮 | ✅ [errloc.go](../errloc.go)（错误条显示行号与出错片段，「定位」跳转并选中；无法确定位置时不显示位置） |
 | 编辑器字体/字号/主题 | 偏好设置接入 | 即时生效 | 🟡 偏好设置已存，编辑器侧未接 |
 | 代码模式（缩进/配对/注释/行移动） | 自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动 | 编辑器像代码编辑器 | ✅ [sqlcode.go](../sqlcode.go)（内核 `text.CodeOptions` + `CodeEditorCommand`，工具栏亦有按钮） |

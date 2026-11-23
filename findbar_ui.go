@@ -210,13 +210,29 @@ func (m *model) templateDialog(c ui.C) {
 	}
 	ui.Modal(c, &m.tmplOpen, tr("SQL 模板"), func() {
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			if m.tmplPicked == 0 {
+			if m.tmplPicked == 0 && m.tmplEditing == 0 {
 				ui.Text(c, tr("选择一个模板展开到光标处。")).FontSize(11).Muted()
+				if ui.Button(c, tr("＋ 新建模板")).Outline().Small().Clicked() {
+					m.tmplDraft = sqlTemplate{}
+					m.tmplDraftIndex = -1
+					m.tmplEditErr = ""
+					m.tmplEditing = 1
+					m.requestRepaint()
+				}
 				for i, t := range sqlTemplates {
 					i, t := i, t
 					ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 						ui.Text(c, t.Prefix).FontSize(11).Mono().Muted().Width(50)
 						ui.Text(c, t.Name).FontSize(12).Grow(1)
+						if m.isUserTemplate(i) {
+							if ui.Button(c, tr("编辑")).Ghost().XSmall().Clicked() {
+								m.tmplDraft = t
+								m.tmplDraftIndex = m.userTemplateIndex(i)
+								m.tmplEditErr = ""
+								m.tmplEditing = 1
+								m.requestRepaint()
+							}
+						}
 						if ui.Button(c, tr("展开")).Ghost().XSmall().Clicked() {
 							c.After(func() {
 								m.tmplIndex = i
@@ -226,6 +242,20 @@ func (m *model) templateDialog(c ui.C) {
 							})
 						}
 					})
+				}
+				return
+			}
+			if m.tmplEditing == 1 {
+				// The editor: prefix, display name and the SQL body. The
+				// body uses {{name}} placeholders, the same as the built-ins.
+				ui.Text(c, tr("前缀")).FontSize(11).Muted().Width(60)
+				ui.TextField(c, &m.tmplDraft.Prefix, "", "sel").Grow(1)
+				ui.Text(c, tr("名称")).FontSize(11).Muted().Width(60)
+				ui.TextField(c, &m.tmplDraft.Name, "", "SELECT").Grow(1)
+				ui.Text(c, tr("内容（用 {{占位符}}）")).FontSize(11).Muted()
+				ui.TextField(c, &m.tmplDraft.Body, "", "SELECT {{columns}} FROM {{table}};").Grow(1)
+				if m.tmplEditErr != "" {
+					ui.Text(c, m.tmplEditErr).FontSize(11).Color(c.Theme().Danger)
 				}
 				return
 			}
@@ -244,13 +274,34 @@ func (m *model) templateDialog(c ui.C) {
 		})
 	}, func() {
 		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			if m.tmplPicked == 1 {
+			if m.tmplPicked == 1 || m.tmplEditing == 1 {
 				if ui.Button(c, tr("← 返回列表")).Outline().Clicked() {
 					m.tmplPicked = 0
+					m.tmplEditing = 0
+					m.tmplEditErr = ""
 					m.requestRepaint()
 				}
 			}
 			ui.Spacer(c)
+			if m.tmplEditing == 1 {
+				if m.tmplDraftIndex >= 0 {
+					if ui.Button(c, tr("删除")).Outline().Destructive().Clicked() {
+						m.deleteUserTemplate(m.tmplDraftIndex)
+						m.tmplEditing = 0
+						m.requestRepaint()
+					}
+				}
+				if ui.Button(c, tr("保存模板")).Clicked() {
+					err := m.saveUserTemplate(m.tmplDraftIndex, m.tmplDraft)
+					if err != nil {
+						m.tmplEditErr = err.Error()
+					} else {
+						m.tmplEditing = 0
+						m.tmplEditErr = ""
+					}
+					m.requestRepaint()
+				}
+			}
 			if ui.Button(c, tr("取消")).Outline().Clicked() {
 				m.closeTemplates()
 			}

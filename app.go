@@ -475,7 +475,12 @@ type model struct {
 	tmplIndex  int
 	tmplValues []tmplValue
 	tmplPicked int
-	result     *resultView
+	// tmplEditing is the template-editor sub-page: 0 = list, 1 = editor.
+	tmplEditing    int
+	tmplDraft      sqlTemplate
+	tmplDraftIndex int // -1 = new, >=0 = the user template being edited
+	tmplEditErr    string
+	result         *resultView
 	// results is every result set the last script produced; result is the
 	// active one (results[resultIdx]). A script that runs several SELECTs
 	// fills this, and the results pane shows a tab per set (DBeaver's
@@ -1119,6 +1124,9 @@ func newModel() *model {
 		paramValues: map[string]string{},
 		vFks:        loadVirtualFKs(),
 	}
+	// The user's SQL snippets join the built-ins before the first paint, so
+	// both the picker and the prefix expansion at the caret see them.
+	m.refreshTemplates()
 	// The window's initial arrangement: a 240px navigator, an editor that
 	// takes a third of the workbench. Ratio keeps it across a resize.
 	m.splitSide.Pos = 240
