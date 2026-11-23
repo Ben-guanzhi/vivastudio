@@ -689,15 +689,22 @@ type model struct {
 	chk        *ui.EffectState[int, chkKey]
 
 	// table designer MVP: editable column drafts + live DDL preview.
-	designOpen     bool
-	designSchema   string
-	designTable    string
-	designCols     []colDraft // the editable column rows (name/type/default)
-	designErr      string
-	designDDL      string
-	designChanged  bool
-	designConfirm  bool // the inline "run this DDL?" confirmation
-	designApplying bool
+	designOpen   bool
+	designSchema string
+	designTable  string
+	designCols   []colDraft // the editable column rows (name/type/default)
+	// createTable is the standalone new-table wizard's dialog state.
+	createTableOpen    bool
+	createTableName    string
+	createTableCols    []colDraft
+	createTableDDL     string
+	createTableErr     string
+	pendingCreateTable string
+	designErr          string
+	designDDL          string
+	designChanged      bool
+	designConfirm      bool // the inline "run this DDL?" confirmation
+	designApplying     bool
 
 	designApplyKey designApplyKey
 	designApply    *ui.EffectState[designApplyOutcome, designApplyKey]

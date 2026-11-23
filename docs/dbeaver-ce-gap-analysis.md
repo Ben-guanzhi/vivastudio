@@ -53,7 +53,7 @@
 | 12 | 数据传输 | 库↔库、表↔表、映射、预览、事务 | **传输向导**（源表→目标表，映射、分批写、事务、失败回滚） | ✅ | [transfer_ui.go](../transfer_ui.go)、[db.go](../db.go) `transferRows` |
 | 13 | 数据对比 | 行级差异 | **两连接/两表行级差异**（主键匹配 + 差异列） | ✅ | [datadiff.go](../datadiff.go)、[diff_ui.go](../diff_ui.go) |
 | 14 | 结构对比 | 表/列/索引/FK 对比，可生成迁移 | 表/列/**索引/FK** 差异展示 + **迁移 SQL 生成**（列的新增/删除/改类型、表的新增/删除、**索引的创建/删除/重建**、外键备注，按引擎方言） | 🟡 | [structdiff.go](../structdiff.go)、[diff_ui.go](../diff_ui.go)、[ddlgen.go](../ddlgen.go)；索引按名字匹配、列集或唯一性不同报"columns-changed"（迁移生成 DROP+CREATE）；FK 同名不同目标报"definition-changed" |
-| 15 | 表设计器 | 建表/改列/索引/FK/约束/注释，可执行 | 改列/加列/删列、DDL 预览、**真正执行**（两步确认、失败回滚）；**索引/外键/CHECK 约束与注释另有编辑器** | ✅ | [designer.go](../designer.go)、[designer_ui.go](../designer_ui.go)、[indexfk.go](../indexfk.go)、[checkfk.go](../checkfk.go)、[comment.go](../comment.go)、[app.go](../app.go) `designApply` |
+| 15 | 表设计器 | 建表/改列/索引/FK/约束/注释，可执行 | 改列/加列/删列、DDL 预览、**真正执行**（两步确认、失败回滚）；**新建表向导**（列名/类型/主键/可空/默认值 + 实时 DDL + 两步确认建表，复合主键表级子句）；**索引/外键/CHECK 约束与注释另有编辑器** | ✅ | [designer.go](../designer.go)、[designer_ui.go](../designer_ui.go)、[indexfk.go](../indexfk.go)、[checkfk.go](../checkfk.go)、[comment.go](../comment.go)、[app.go](../app.go) `designApply` |
 | 16 | 元数据树 | 表/视图/索引/FK/触发器/过程/函数/序列/类型/包/作业… | 表/视图/索引/FK/触发器/序列/过程/函数/**检查约束**/**分区**/**枚举类型**/**对象与列注释**；**分区可浏览其数据**（按引擎形态：PG 子表 / MySQL 分区子句 / 其余明确说明） | 🟡 | [tree.go](../tree.go)、[partition_ui.go](../partition_ui.go)、[db.go](../db.go) `listEnumTypes`/`listCheckConstraints`/`listPartitions`；缺包/作业/同义词（内核无该能力） |
 | 17 | 对象源码 | 有 | 触发器/过程/视图（含物化视图）/**枚举类型**源码 | ✅ | [tree.go](../tree.go) 查看源码、[enumsrc.go](../enumsrc.go)（枚举类型由标签合成 `CREATE TYPE … AS ENUM`） |
 | 18 | ER 图 | 布局、导出、保存 | 网格布局、缩放、虚拟外键、**SVG 导出** | 🟡 | [er.go](../er.go)、[er_ui.go](../er_ui.go)、[er_export.go](../er_export.go)；缺自动布局，PNG 受阻（画布无像素回读） |
@@ -139,7 +139,7 @@
 | 任务 | 说明 | 验收 | 状态 |
 |---|---|---|---|
 | 表设计器可执行 | 生成并执行 ALTER/CREATE；失败回滚；确认对话框 | 改列类型在真实库生效 | ✅ [designer.go](../designer.go)、[designer_ui.go](../designer_ui.go) |
-| 建表/删表/重命名 | 向导 + 写防护确认 | 可建新表 | 🟡 建表随导入/传输落地；独立向导 ⬜ |
+| 建表/删表/重命名 | 向导 + 写防护确认 | 可建新表 | ✅ 独立建表向导（[create_table_ui.go](../create_table_ui.go)、[createtable.go](../createtable.go)）；删表由写防护确认；重命名 ⬜ |
 | 索引/外键/约束编辑器 | 增删改，DDL 预览+执行 | 建索引生效 | ✅ [indexfk.go](../indexfk.go)、[indexfk_ui.go](../indexfk_ui.go)、[checkfk.go](../checkfk.go)（索引、外键与 CHECK 约束的新建/删除，实时语句预览，按引擎方言生成 DDL；SQLite 的 CHECK 需重建表故明确说明） |
 | 列注释/表注释 | 读取展示 + 编辑（支持的引擎） | 注释可见可改 | ✅ 读取展示（`7504c4e`）+ 编辑（`comment.go`：PostgreSQL / Oracle / DM8 的 `COMMENT ON`、SQL Server 的扩展属性；MySQL 需重写定义故归表设计器，SQLite 无此概念） |
 | 对象类型扩展 | 类型/域、包、作业、同义词、序列编辑器 | 树中出现并可查看 | 🟡 检查约束/分区/枚举类型 ✅（`7504c4e`）；包/作业/同义词 ⬜（内核无该能力） |

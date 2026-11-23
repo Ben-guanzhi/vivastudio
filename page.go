@@ -151,6 +151,7 @@ func (m *model) page(c ui.C) {
 	m.exportDialog(c)
 	m.designerDialog(c)
 	m.multiExportDialog(c)
+	m.createTableDialog(c)
 	m.transferDialog(c)
 	m.virtualFKDialog(c)
 	m.connectionModal(c)
@@ -531,7 +532,12 @@ func (m *model) dataPane(c ui.C) {
 	theme := c.Theme()
 	ui.Column(c).Fill().Gap(8).Children(func() {
 		if m.browseTable == "" {
-			ui.Text(c, tr("在目录里选一张表。")).FontSize(13).Muted()
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(c, tr("在目录里选一张表。")).FontSize(13).Muted().Grow(1)
+				if ui.Button(c, tr("＋ 新建表")).Outline().Small().Clicked() {
+					m.openCreateTable()
+				}
+			})
 			return
 		}
 		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
@@ -540,6 +546,9 @@ func (m *model) dataPane(c ui.C) {
 				ui.Spinner(c)
 			}
 			ui.Spacer(c)
+			if ui.Button(c, tr("＋ 新建表")).Ghost().Small().Clicked() {
+				m.openCreateTable()
+			}
 			if ui.Button(c, tr("可视化查询")).Ghost().Small().Tooltip(tr("选表、勾列、写条件，生成 SELECT 语句")).Clicked() {
 				m.vqbOpen()
 			}
