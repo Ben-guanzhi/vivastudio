@@ -42,7 +42,7 @@
 | 2 | 驱动管理 | 驱动管理器、自动下载/更新、驱动属性 | **每引擎插件路径管理器**（设置持久化 + 环境变量 + 内置自动注册），手动路径 | 🟡 | [engines.go](../engines.go) `loadWith`、[prefs_ui.go](../prefs_ui.go) 引擎与插件段；缺自动下载 |
 | 3 | 连接管理 | 多连接、文件夹、颜色、复制、只读、代理、数据库浏览 | 多连接、文件夹、颜色、复制、测试、SSH、SSL 模式、重连 | 🟡 | [store.go](../store.go)、[layout.go](../layout.go)、[page.go](../page.go)；缺只读/代理/证书/库列表 |
 | 4 | 认证 | 密码、SSH（含 Agent）、SSL 客户端证书、Kerberos/LDAP/SSO | 密码、SSH（密码/私钥文件）、SSL 模式 | 🟡 | [ssh.go](../ssh.go)；缺 Agent、证书、企业认证 |
-| 5 | SQL 编辑器 | 着色、补全、格式化、折叠、括号匹配、多光标、参数、模板、错误标记、多结果 | 多控制台、补全（关键字/表/列/别名）、格式化、**原地着色**（编辑时实时高亮）、行号高亮视图、**多结果集 tab**、**参数化 `:name`**、**查找/替换**、**SQL 模板**、**错误定位**、**撤销/重做**、**代码模式**（自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动） | 🟡 | [complete.go](../complete.go)、[sqleditor.go](../sqleditor.go)、[highlight.go](../highlight.go)、[params.go](../params.go)、[editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go)、[errloc.go](../errloc.go)、[editor_undo.go](../editor_undo.go)、[sqlcode.go](../sqlcode.go)、[sqlruns.go](../sqlruns.go)；**原地着色经框架扩展实现**（`viva-local/`，见下）；折叠与多光标仍缺 |
+| 5 | SQL 编辑器 | 着色、补全、格式化、折叠、括号匹配、多光标、参数、模板、错误标记、多结果 | 多控制台、补全（关键字/表/列/别名）、格式化、**原地着色**（编辑时实时高亮）、行号高亮视图、**多结果集 tab**、**参数化 `:name`**、**查找/替换**、**SQL 模板**、**错误定位**、**撤销/重做**、**代码模式**（自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动） | 🟡 | [complete.go](../complete.go)、[sqleditor.go](../sqleditor.go)、[highlight.go](../highlight.go)、[params.go](../params.go)、[editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go)、[errloc.go](../errloc.go)、[editor_undo.go](../editor_undo.go)、[sqlcode.go](../sqlcode.go)、[sqlruns.go](../sqlruns.go)；**原地着色经框架扩展实现**（`viva-local/`，见下）；**只读高亮视图已接折叠**（`sqlfold.go`，`CASE`/`BEGIN…END` 块，点击展开/折叠，框架 `CodeEditor` 本就支持折叠）；可编辑框的多光标仍缺（`text.Editor` 内部已有多光标，但声明式 `ui.Field` 未暴露） |
 | 6 | 执行 | 脚本/当前语句/停止/事务/隔离级别 | 脚本/当前语句/停止/提交模式、**隔离级别**（连接级，按引擎方言）、**运行中查询面板**（语句/连接/已用时/停止） | 🟡 | [db.go](../db.go) `runScriptViews`、[isolation.go](../isolation.go)、[runpanel_ui.go](../runpanel_ui.go)；无「运行中查询」的历史列表 |
 | 7 | 执行计划 | 图形化（多引擎）+ 文本 | PG/MySQL JSON → 树；SQLite 行集；MSSQL XML/Oracle/DM 未图形化 | 🟡 | [plan.go](../plan.go)、[db.go](../db.go) `explainStructured` |
 | 8 | 结果网格 | 排序、过滤、编辑、多结果、多格式复制、BLOB、行色 | 排序、过滤、转置、列选择、单元格详情、多选、复制 CSV/MD、冻结列、自适应列宽、**多结果 tab**、**长文本/BLOB 只读查看器** | 🟡 | [page.go](../page.go)、[app.go](../app.go) `openCellViewer`；缺 BLOB 导出与行色，复制仅 CSV/MD 两种 |
@@ -305,7 +305,7 @@
 |---|---|---|
 | 框架限制 | 结果网格的行色标记、粘贴块 | **`ui.Table` 的 `TableSource` 只出文本**，没有逐行样式位，也没有粘贴事件 |
 | 框架限制 | ER 图导出 PNG | **`gfx.Canvas` 没有像素回读/导出 API**；已改为导出 SVG（矢量，更实用） |
-| 框架限制 | 编辑器折叠、多光标 | 框架未给文本区暴露这两个能力；其余编辑体验已通过 `viva-local/` 的扩展补齐（原地着色） |
+| 框架限制 | 可编辑框的多光标 | `text.Editor` 内部已有 `AddSelection`/`Selections`，但声明式 `ui.Field` 未暴露；只读视图的折叠已用 `components.CodeEditor` 现成能力接上（[sqlfold.go](../sqlfold.go)） |
 | 内核要求 | 更多引擎（DB2/Firebird/H2/DuckDB/ClickHouse…） | **需先在 dbcore 内核写驱动**，超出本仓库范围 |
 | 内核要求 | 包/作业/同义词 | **`ExtraMetadataReader` 无对应方法**，引擎的目录里也没有这些对象 |
 | 内核要求 | MySQL 的表/列注释编辑 | **注释存在表/列定义里**，改动等于重写定义（已归表设计器） |

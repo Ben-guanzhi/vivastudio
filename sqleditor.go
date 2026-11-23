@@ -50,14 +50,52 @@ func tokenColor(kind int) gfx.Color {
 	}
 }
 
+// foldMarkerLabel names a disclosure button for assistive technology, in the
+// language the rest of the UI speaks.
+func foldMarkerLabel(kind string, collapsed bool) string {
+	if collapsed {
+		return tr("展开折叠")
+	}
+	return tr("折叠") + " " + kind
+}
+
 // m.sqlView 是这块高亮视图持久的 CodeEditor：它缓存排版和滚动，必须跨帧存活。
 
 // sqlHighlightView 声明只读的 GPU 高亮视图。点击“高亮”开关由调用方控制。
 func (m *model) sqlHighlightView(c ui.C) ui.Box {
 	return ui.Slot(c).FillWidth().Grow(1).MinHeight(96).
+		Hit(ui.ID(c), "sql-highlight-view").
 		Tooltip(tr("SQL 语法高亮视图（只读，随编辑器实时更新）")).
 		Draw(func(d *ui.DrawContext) {
 			value := m.query.Text()
+			// Folding is a view over the text: the CASE/BEGIN ranges come
+			// from the same tokenizer the highlighter uses, and the collapsed
+			// set is keyed by header line. Nothing here touches the editor's
+			// text or the statement that will run.
+			blocks := sqlFoldBlocks(value)
+			scope := ui.ID(c).Scope()
+			var folded []components.CodeEditorFoldRange
+			markers := make([]components.CodeEditorFoldMarker, 0, len(blocks))
+			for _, b := range blocks {
+				id := scope.At(b.Header)
+				if d.Canvas.Clicked(id) {
+					if m.sqlFolded == nil {
+						m.sqlFolded = map[int]bool{}
+					}
+					m.sqlFolded[b.Header] = !m.sqlFolded[b.Header]
+					m.requestRepaint()
+				}
+				collapsed := m.sqlFolded[b.Header]
+				if collapsed {
+					folded = append(folded, components.CodeEditorFoldRange{
+						Header: b.Header, LastLine: b.LastLine,
+					})
+				}
+				markers = append(markers, components.CodeEditorFoldMarker{
+					Line: b.Header, ID: id, Collapsed: collapsed,
+					Label: foldMarkerLabel(b.Kind, collapsed),
+				})
+			}
 			// 让 CodeEditor 每帧读取编辑器当前的文本与光标：文本来自 Field 的
 			// editor，我们没有直接句柄，但 query.Text() 是它的快照。
 			snapshot := components.CodeEditorSnapshot{
@@ -68,6 +106,9 @@ func (m *model) sqlHighlightView(c ui.C) ui.Box {
 				LineNumbers: true,
 				CurrentLine: true,
 				ReadOnly:    true,
+				FoldGutter:  len(blocks) > 0,
+				FoldedLines: folded,
+				FoldMarkers: markers,
 			}
 			m.sqlView.Paint(d.Canvas, *d.Theme, d.Rect, snapshot)
 		})

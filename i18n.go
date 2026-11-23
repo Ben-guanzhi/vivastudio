@@ -457,6 +457,8 @@ var translations = map[string]map[string]string{
 	"支持 CSV / Excel(XLSX) / JSON / XML；按扩展名自动识别。": {"en": "Supports CSV / Excel (XLSX) / JSON / XML; detected by file extension."},
 	"把 CSV / Excel / JSON / XML 文件导入一张表": {"en": "Import a CSV / Excel / JSON / XML file into a table"},
 	"C:\\data\\app.db（空 = :memory:）": {"en": "C:\\data\\app.db (empty = :memory:)"},
+	"展开折叠":                        {"en": "Expand fold"},
+	"折叠":                           {"en": "Fold"},
 }
 
 // tr translates one source (Chinese) string into the active language, falling

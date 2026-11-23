@@ -448,6 +448,10 @@ type model struct {
 	sqlView      components.CodeEditor // GPU 语法高亮的只读 SQL 视图
 	highlightSQL bool                  // 编辑器是否原地着色
 	sqlMirror    bool                  // 是否另开只读高亮视图（对照用）
+	// sqlFolded holds the headers whose fold is collapsed in the read-only
+	// view. Keyed by header line: folding is a view concern and never changes
+	// the editor's text or the statement that runs.
+	sqlFolded map[int]bool
 
 	// the find/replace bar (DBeaver's Ctrl+F) and the SQL templates.
 	findOpen      bool

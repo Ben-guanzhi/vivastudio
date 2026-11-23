@@ -172,6 +172,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **SQL 编辑器原地着色**（编辑时实时高亮）：关键字、字符串、数字、注释、变量各用自己的颜色，光标与选区仍由框架绘制在其上。工具栏「着色」开关控制，原只读高亮视图保留为对照用的「高亮视图」。**这需要框架的一处扩展**：Viva 的 `components.TextareaSnapshot` 有私有的 `paintLine`（逐行自绘）钩子，但未导出、`ui` 层也未透出。仓库内新增 `viva-local/`（框架 v0.6.5 的本地副本，812 文件）并以 `go.mod` 的 `replace` 指向它，只做两处改动：导出 `PaintLine`、给 `ui.Field` 加同名字段。框架本就有 run 级绘制（`gfx.Canvas.LabelRuns`），缺的只是这个入口（`sqlruns.go`、`viva-local/README.vivastudio.md`）。
 
+- **只读 SQL 视图支持代码折叠**：探针发现框架 `components.CodeEditor` **本就自带**折叠能力（`FoldGutter` / `FoldedLines` / `FoldMarkers`），此前"折叠受框架限制"的判断不成立。只读高亮视图（`sqlMirror`）扫描 `CASE…END` 与 `BEGIN…END` 块生成折叠范围——用与高亮同一套分词器，字符串/注释里的关键字不会误开折叠，不成对的 `END` 不会折掉全文，嵌套块只给最外层；点击折叠栏箭头即可展开/折叠。折叠只是**视图层**，不改编辑器文本、不影响执行的语句（`sqlfold.go`、`sqleditor.go`）。顺带修掉一个既有 bug：只读高亮视图的 `ui.Slot` 没有 identity，`Tooltip` 一开启就 panic。
+
 - **枚举类型源码查看**：树中枚举类型节点右键「查看源码」→ 新控制台打开 `CREATE TYPE … AS ENUM (…)`。定义由内核报告的标签（按声明顺序）合成，标签中的单引号按字面量规则转义；无标签的类型只给出说明而不写出半截语句（`enumsrc.go`）。视图源码此前已具备（内核 `ViewDefinition`，含物化视图）。
 
 - **分区级数据浏览**：树中分区节点右键「浏览数据」。**分区在各引擎不是同一回事**，因此按引擎决定读法：**PostgreSQL** 的分区是子表 → 走完整浏览路径（排序/过滤/分页俱全）；**MySQL** 的分区是表的一部分 → 用分区子句 `SELECT … PARTITION (p)` 读取；**Oracle / SQL Server** 无法单独读出一个分区 → 明确提示，不把父表的行冒充成分区的行（`partition_ui.go`）。
