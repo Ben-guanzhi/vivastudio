@@ -33,10 +33,12 @@ func checkSupported(dialect string) bool {
 	if engine == string(dbcore.KindSQLite) || engine == "" {
 		return false
 	}
-	// The engines that report CHECK constraints in a catalog.
+	// The engines that report CHECK constraints in a catalog. DM8's Oracle-
+	// compatible ALL_CONSTRAINTS was verified on a live 20241022 instance;
+	// the plugin reads it because the kernel driver has no ExtraMetadataReader.
 	switch engine {
 	case string(dbcore.KindPostgres), string(dbcore.KindMySQL),
-		string(dbcore.KindMSSQL), string(dbcore.KindOracle):
+		string(dbcore.KindMSSQL), string(dbcore.KindOracle), string(dbcore.KindDM):
 		return true
 	}
 	return false

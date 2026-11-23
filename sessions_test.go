@@ -31,8 +31,12 @@ func TestSessionListSQLSupportedEngines(t *testing.T) {
 			wantOK:  true,
 			mustUse: []string{"v$session", "serial#", "logon_time"},
 		},
+		{
+			kind:    "dm",
+			wantOK:  true,
+			mustUse: []string{"v$sessions", "SESS_ID", "SESS_SEQ"},
+		},
 		{kind: "sqlite", wantOK: false},
-		{kind: "dm", wantOK: false},
 		{kind: "unknown", wantOK: false},
 		{kind: "", wantOK: false},
 	}
@@ -60,12 +64,12 @@ func TestSessionListSQLSupportedEngines(t *testing.T) {
 }
 
 func TestSessionEngineSupported(t *testing.T) {
-	for _, kind := range []string{"mysql", "postgresql", "mssql", "oracle"} {
+	for _, kind := range []string{"mysql", "postgresql", "mssql", "oracle", "dm"} {
 		if !sessionEngineSupported(kind) {
 			t.Errorf("%s: expected supported", kind)
 		}
 	}
-	for _, kind := range []string{"sqlite", "dm", "nosuch"} {
+	for _, kind := range []string{"sqlite", "nosuch"} {
 		if sessionEngineSupported(kind) {
 			t.Errorf("%s: expected unsupported", kind)
 		}
@@ -95,14 +99,19 @@ func TestSessionColumnsMatchSQL(t *testing.T) {
 	check("postgresql", 7) // pid, usename, host, datname, state, query, backend_start
 	check("mssql", 6)      // session_id, login_name, host_name, status, query, started
 	check("oracle", 7)     // sid, serial#, username, status, machine, '', logon_time
+	check("dm", 7)         // SESS_ID, SESS_SEQ, USER_NAME, STATE, CLNT_HOST, SQL_TEXT, CREATE_TIME
 
 	// Oracle synthesizes the ID from sid,serial#.
 	if m := sessionColumns("oracle"); m.ID != 0 || m.ID2 != 1 {
 		t.Errorf("oracle: ID/ID2 = %d/%d, want 0/1", m.ID, m.ID2)
 	}
-	// Unknown engine: all -1.
-	if m := sessionColumns("dm"); m.ID != -1 || m.User != -1 || m.Query != -1 {
-		t.Errorf("dm: expected all -1, got %+v", m)
+	// DM8 maps SESS_ID directly (SP_CLOSE_SESSION needs only the session id).
+	if m := sessionColumns("dm"); m.ID != 0 || m.ID2 != -1 {
+		t.Errorf("dm: ID/ID2 = %d/%d, want 0/-1", m.ID, m.ID2)
+	}
+	// Truly unknown engine: all -1.
+	if m := sessionColumns("nosuch"); m.ID != -1 || m.User != -1 || m.Query != -1 {
+		t.Errorf("nosuch: expected all -1, got %+v", m)
 	}
 }
 
@@ -168,9 +177,9 @@ func TestMapSessionRowOutOfBoundsSafe(t *testing.T) {
 	if info.ID != "-" || info.User != "-" {
 		t.Errorf("empty row defaults: %+v", info)
 	}
-	// Unknown engine: all indices -1, everything defaults.
-	info = mapSessionRow("dm", nil, []string{"a", "b"})
-	if info != (sessionInfo{ID: "-", User: "-", Host: "-", DB: "-", State: "-", Kind: "dm"}) {
+	// Truly unknown engine: all indices -1, everything defaults.
+	info = mapSessionRow("nosuch", nil, []string{"a", "b"})
+	if info != (sessionInfo{ID: "-", User: "-", Host: "-", DB: "-", State: "-", Kind: "nosuch"}) {
 		t.Errorf("unknown engine defaults: %+v", info)
 	}
 }
@@ -187,8 +196,8 @@ func TestKillSessionSQL(t *testing.T) {
 		{"mssql", sessionInfo{ID: "77"}, "KILL 77", true},
 		{"postgresql", sessionInfo{ID: "1234"}, "SELECT pg_terminate_backend(1234)", true},
 		{"oracle", oracle, "ALTER SYSTEM KILL SESSION '37,9182'", true},
+		{"dm", sessionInfo{ID: "1"}, "CALL SP_CLOSE_SESSION(1)", true},
 		{"sqlite", sessionInfo{ID: "1"}, "", false},
-		{"dm", sessionInfo{ID: "1"}, "", false},
 		{"unknown", sessionInfo{ID: "1"}, "", false},
 	}
 	for _, tc := range cases {

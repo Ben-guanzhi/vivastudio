@@ -477,6 +477,19 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 				return
 			}
 		case "viva.checks":
+			// DM8 has the Oracle-compatible dictionary views (proved against
+			// a live 20241022 instance) but its kernel driver has no
+			// ExtraMetadataReader yet. Read the catalog here instead of
+			// claiming the capability is absent.
+			if (*drv).Kind() == dbcore.KindDM {
+				checks, err := dmChecks(ctx, drv, p.Schema, p.Name)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(checks, "", "")
+				return
+			}
 			if em, has := dbcore.AsExtraMetadata(*drv); has {
 				checks, err := em.CheckConstraints(ctx, p.Schema, p.Name)
 				if err != nil {
@@ -487,6 +500,15 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 				return
 			}
 		case "viva.partitions":
+			if (*drv).Kind() == dbcore.KindDM {
+				parts, err := dmPartitions(ctx, drv, p.Schema, p.Name)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(parts, "", "")
+				return
+			}
 			if em, has := dbcore.AsExtraMetadata(*drv); has {
 				parts, err := em.Partitions(ctx, p.Schema, p.Name)
 				if err != nil {
@@ -632,4 +654,64 @@ func toConnResult(res *dbcore.QueryResult) *plugindriver.ConnQueryResult {
 		out.Rows = append(out.Rows, cells)
 	}
 	return out
+}
+
+// dmChecks reads one table's CHECK constraints from DM8's Oracle-compatible
+// dictionary. Verified on a live 20241022 instance: CONSTRAINT_NAME and
+// SEARCH_CONDITION are present and hold the user's predicate. System-named
+// constraints whose predicate is just IS NOT NULL are column nullability,
+// not user checks — the same filter Oracle's recipe applies.
+func dmChecks(ctx context.Context, drv *dbcore.Driver, schema, table string) ([]dbcore.CheckConstraintInfo, error) {
+	sqlD, ok := (*drv).AsSQL()
+	if !ok {
+		return nil, dbcore.ErrNotSupported
+	}
+	// The names come from the navigator, but a table can legitimately carry
+	// a quote in its name: double it so the catalog lookup stays literal.
+	owner := "'" + strings.ToUpper(strings.ReplaceAll(schema, "'", "''")) + "'"
+	name := "'" + strings.ToUpper(strings.ReplaceAll(table, "'", "''")) + "'"
+	q := `SELECT CONSTRAINT_NAME, SEARCH_CONDITION FROM ALL_CONSTRAINTS
+		WHERE OWNER = ` + owner + ` AND TABLE_NAME = ` + name + `
+		AND CONSTRAINT_TYPE = 'C'
+		AND NOT (CONSTRAINT_NAME LIKE 'SYS\_C%' ESCAPE '\' AND SEARCH_CONDITION LIKE '%" IS NOT NULL')
+		ORDER BY CONSTRAINT_NAME`
+	res, err := sqlD.Execute(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dbcore.CheckConstraintInfo, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		if len(row) < 2 {
+			continue
+		}
+		out = append(out, dbcore.CheckConstraintInfo{
+			Name: row[0].String(), Expression: row[1].String(),
+		})
+	}
+	return out, nil
+}
+
+// dmPartitions reads one table's partitions from DM8's USER_TAB_PARTITIONS.
+// The view exists on a live 20241022 instance (a non-partitioned table simply
+// returns no rows). The bound is upper-cased like every DM dictionary key.
+func dmPartitions(ctx context.Context, drv *dbcore.Driver, schema, table string) ([]dbcore.PartitionInfo, error) {
+	sqlD, ok := (*drv).AsSQL()
+	if !ok {
+		return nil, dbcore.ErrNotSupported
+	}
+	// A quote in a table name is legal; keep it a literal in the catalog query.
+	name := "'" + strings.ToUpper(strings.ReplaceAll(table, "'", "''")) + "'"
+	q := `SELECT PARTITION_NAME FROM USER_TAB_PARTITIONS
+		WHERE TABLE_NAME = ` + name + ` ORDER BY PARTITION_NAME`
+	res, err := sqlD.Execute(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dbcore.PartitionInfo, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		if len(row) > 0 && row[0].String() != "" {
+			out = append(out, dbcore.PartitionInfo{Name: row[0].String()})
+		}
+	}
+	return out, nil
 }

@@ -306,7 +306,11 @@ func TestEngineCapabilityMatrixPerKind(t *testing.T) {
 		{"mariadb", true, true, true, true, true, true, true},
 		{"mssql", true, true, true, true, true, true, false},
 		{"oracle", true, true, false, true, true, true, false},
-		{"dm", false, false, false, false, true, false, false},
+		// DM8: sessions/locks/isolation/CHECK verified against a live 20241022
+		// instance; partition CATALOG is readable but browsing one partition's
+		// rows needs DM's own syntax, not verified yet — so partitionBrowse
+		// stays unsupported and the tree says so rather than showing wrong data.
+		{"dm", true, true, false, true, true, true, false},
 		{"sqlite", false, false, false, false, false, false, false},
 		{"redis", false, false, false, false, false, false, false},
 	}

@@ -34,8 +34,13 @@ func lockListSQL(kind string) (string, bool) {
 		return `SELECT session_id, COALESCE(login_name,'-'), wait_type, COALESCE(wait_resource,'-'), CASE WHEN blocking_session_id <> 0 THEN 'no' ELSE 'yes' END, COALESCE(wait_time,0), '' FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 OR wait_type IS NOT NULL`, true
 	case "oracle":
 		return `SELECT sid, COALESCE(username,'-'), 'lock', COALESCE(lockwait,'-'), CASE WHEN blocking_session IS NOT NULL THEN 'no' ELSE 'yes' END, '-', '' FROM v$session WHERE blocking_session IS NOT NULL OR lockwait IS NOT NULL`, true
+	case "dm":
+		// DM8 exposes locks in v$lock (not v$locked_object, which is empty
+		// on a live 20241022). BLOCKED=1 means the holder is blocking
+		// another transaction. TRX_ID identifies the lock holder.
+		return `SELECT TRX_ID, '-', LTYPE, LMODE, CASE WHEN BLOCKED = 1 THEN 'no' ELSE 'yes' END, COALESCE(TABLE_ID,'-'), '' FROM v$lock ORDER BY BLOCKED DESC, TRX_ID`, true
 	default:
-		// sqlite, dm and unknown engines do not expose lock monitoring here.
+		// sqlite and unknown engines do not expose lock monitoring here.
 		return "", false
 	}
 }
@@ -71,6 +76,9 @@ func lockColumns(kind string) lockColumnMap {
 		return lockColumnMap{ID: 0, User: 1, LockType: 2, Mode: 3, Granted: 4, Target: 5, Query: 6}
 	case "oracle":
 		// sid, username, 'lock', lockwait, granted, '-', ''
+		return lockColumnMap{ID: 0, User: 1, LockType: 2, Mode: 3, Granted: 4, Target: 5, Query: 6}
+	case "dm":
+		// TRX_ID, '-', LTYPE, LMODE, granted, TABLE_ID, ''
 		return lockColumnMap{ID: 0, User: 1, LockType: 2, Mode: 3, Granted: 4, Target: 5, Query: 6}
 	default:
 		return lockColumnMap{ID: -1, User: -1, LockType: -1, Mode: -1, Granted: -1, Target: -1, Query: -1}

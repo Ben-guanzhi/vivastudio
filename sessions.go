@@ -30,8 +30,13 @@ func sessionListSQL(kind string) (string, bool) {
 		return `SELECT session_id, login_name, COALESCE(host_name,'-') AS host_name, status, '' AS query, '' AS started FROM sys.dm_exec_sessions WHERE is_user_process = 1`, true
 	case "oracle":
 		return `SELECT sid, serial#, COALESCE(username,'-'), status, COALESCE(machine,'-'), '', logon_time FROM v$session`, true
+	case "dm":
+		// DM8 spells the view v$sessions (plural) — verified on a live
+		// 20241022 instance. SESS_ID/SESS_SEQ play the role of Oracle's
+		// sid/serial#, so the Oracle column mapping applies unchanged.
+		return `SELECT SESS_ID, SESS_SEQ, COALESCE(USER_NAME,'-'), STATE, COALESCE(CLNT_HOST,'-'), COALESCE(SQL_TEXT,''), COALESCE(CREATE_TIME,'') FROM v$sessions`, true
 	default:
-		// sqlite, dm and unknown engines do not expose session lists here.
+		// sqlite and unknown engines do not expose session lists here.
 		return "", false
 	}
 }
@@ -66,6 +71,10 @@ func sessionColumns(kind string) sessionColumnMap {
 	case "oracle":
 		// sid, serial#, username, status, machine, '', logon_time
 		return sessionColumnMap{ID: 0, ID2: 1, User: 2, Host: 4, DB: -1, State: 3, Query: 5, Started: 6}
+	case "dm":
+		// SESS_ID, SESS_SEQ, USER_NAME, STATE, CLNT_HOST, SQL_TEXT, CREATE_TIME.
+		// Only SESS_ID is needed to close a session, so SESS_SEQ stays unmapped.
+		return sessionColumnMap{ID: 0, ID2: -1, User: 2, Host: 4, DB: -1, State: 3, Query: 5, Started: 6}
 	default:
 		return sessionColumnMap{ID: -1, ID2: -1, User: -1, Host: -1, DB: -1, State: -1, Query: -1, Started: -1}
 	}
@@ -124,6 +133,11 @@ func killSessionSQL(kind string, s sessionInfo) (string, bool) {
 	case "oracle":
 		// s.ID is already in "sid,serial#" form.
 		return "ALTER SYSTEM KILL SESSION '" + s.ID + "'", true
+	case "dm":
+		// DM8's system procedure closes a session by SESS_ID. Verified on a
+		// live 20241022 instance: the CALL form is valid (ALTER SYSTEM KILL
+		// SESSION is not DM syntax).
+		return "CALL SP_CLOSE_SESSION(" + s.ID + ")", true
 	default:
 		return "", false
 	}

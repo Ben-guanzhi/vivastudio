@@ -120,14 +120,15 @@ func isolationSQLSpelling(level string) string {
 // statement. A KV engine cannot either: it has no transactions to isolate,
 // and offering the choice for Redis is a control that does nothing.
 //
-// The list is deliberately the engines this client has evidence for. DM8 is
-// left out: its driver speaks the Oracle protocol, but the statement has not
-// been checked against a real server, and guessing here would show a control
-// that fails at connect time.
+// The list is deliberately the engines this client has evidence for: an
+// unlisted engine does not get a control that would fail at connect time.
 func isolationSupported(dialect string) bool {
 	switch kernelKind(dialect) {
+	// DM8 was checked against a live 20241022 instance: the standard SET
+	// TRANSACTION ISOLATION LEVEL statement is accepted, so its Oracle
+	// compatibility covers this too.
 	case string(dbcore.KindPostgres), string(dbcore.KindMySQL),
-		string(dbcore.KindMSSQL), string(dbcore.KindOracle):
+		string(dbcore.KindMSSQL), string(dbcore.KindOracle), string(dbcore.KindDM):
 		return true
 	}
 	return false

@@ -5,8 +5,9 @@ import (
 	"testing"
 )
 
-// lockEngines lists the engine kinds that support lock monitoring.
-var lockEngines = []string{"postgresql", "mysql", "mssql", "oracle"}
+// lockEngines lists the engine kinds that support lock monitoring. DM8's
+// v$lock was verified on a live 20241022 instance (see dm_live_test.go).
+var lockEngines = []string{"postgresql", "mysql", "mssql", "oracle", "dm"}
 
 func TestLockEngineSupported(t *testing.T) {
 	for _, kind := range lockEngines {
@@ -14,7 +15,7 @@ func TestLockEngineSupported(t *testing.T) {
 			t.Errorf("lockEngineSupported(%q) = false, want true", kind)
 		}
 	}
-	for _, kind := range []string{"sqlite", "dm", "", "unknown"} {
+	for _, kind := range []string{"sqlite", "", "unknown"} {
 		if lockEngineSupported(kind) {
 			t.Errorf("lockEngineSupported(%q) = true, want false", kind)
 		}
@@ -33,6 +34,7 @@ func TestLockListSQL(t *testing.T) {
 		"mysql":      {"information_schema.innodb_trx"},
 		"mssql":      {"sys.dm_exec_requests", "blocking_session_id"},
 		"oracle":     {"v$session", "blocking_session"},
+		"dm":         {"v$lock", "BLOCKED", "TRX_ID"},
 	}
 	for _, kind := range lockEngines {
 		sql, ok := lockListSQL(kind)
@@ -76,12 +78,13 @@ func splitSelectColumns(sql string) []string {
 }
 
 func TestLockColumnsMatchSelect(t *testing.T) {
-	wantCount := map[string]int{"postgresql": 7, "mysql": 7, "mssql": 7, "oracle": 7}
+	wantCount := map[string]int{"postgresql": 7, "mysql": 7, "mssql": 7, "oracle": 7, "dm": 7}
 	wantMap := map[string]lockColumnMap{
 		"postgresql": {ID: 0, User: 1, LockType: 2, Mode: 3, Granted: 4, Target: 5, Query: 6},
 		"mysql":      {ID: 1, User: -1, LockType: 2, Mode: -1, Granted: 0, Target: 5, Query: 6},
 		"mssql":      {ID: 0, User: 1, LockType: 2, Mode: 3, Granted: 4, Target: 5, Query: 6},
 		"oracle":     {ID: 0, User: 1, LockType: 2, Mode: 3, Granted: 4, Target: 5, Query: 6},
+		"dm":         {ID: 0, User: 1, LockType: 2, Mode: 3, Granted: 4, Target: 5, Query: 6},
 	}
 	for _, kind := range lockEngines {
 		sql, ok := lockListSQL(kind)
