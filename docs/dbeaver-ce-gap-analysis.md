@@ -38,7 +38,7 @@
 
 | # | 领域 | DBeaver CE | VivaStudio 现状 | 判定 | 证据/备注 |
 |---|---|---|---|---|---|
-| 1 | 引擎覆盖 | 约 100+ 数据库（JDBC，多数可自动下载驱动） | 8 个：SQLite + Redis 内置，PG/MySQL/MariaDB/MSSQL/Oracle/DM8 插件 | 🟡 | [engines.go](../engines.go)、[cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[db.go](../db.go) `openBuiltin` |
+| 1 | 引擎覆盖 | 约 100+ 数据库（JDBC，多数可自动下载驱动） | 9 个：SQLite + Redis 内置，PG/MySQL/MariaDB/MSSQL/Oracle/DM8/**MongoDB** 插件 | 🟡 | [engines.go](../engines.go)、[cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[db.go](../db.go) `openBuiltin`；MongoDB 需内核 `dbcore/mongo`（已提交，尚未发版） |
 | 2 | 驱动管理 | 驱动管理器、自动下载/更新、驱动属性 | **每引擎插件路径管理器**（设置持久化 + 环境变量 + 内置自动注册），手动路径 | 🟡 | [engines.go](../engines.go) `loadWith`、[prefs_ui.go](../prefs_ui.go) 引擎与插件段；缺自动下载 |
 | 3 | 连接管理 | 多连接、文件夹、颜色、复制、只读、代理、数据库浏览 | 多连接、文件夹、颜色、复制、测试、SSH、SSL 模式、重连 | 🟡 | [store.go](../store.go)、[layout.go](../layout.go)、[page.go](../page.go)；缺只读/代理/证书/库列表 |
 | 4 | 认证 | 密码、SSH（含 Agent）、SSL 客户端证书、Kerberos/LDAP/SSO | 密码、SSH（密码/私钥文件）、SSL 模式 | 🟡 | [ssh.go](../ssh.go)；缺 Agent、证书、企业认证 |
@@ -68,7 +68,7 @@
 | 27 | 国际化 | 20+ 语言 | 中文/English（846 条词条，UI 文件全覆盖守卫） | 🟡 | [i18n.go](../i18n.go)、[i18n_extra.go](../i18n_extra.go)、[i18n_coverage_test.go](../i18n_coverage_test.go) |
 | 28 | 快捷键定制 | 有 | **21 个动作可重绑定**：偏好设置「快捷键」逐项录制新组合键（Esc 取消），持久化；重复绑定被拒、无效键忽略、损坏的覆盖回落到内置默认；另有「恢复默认」。非修饰键（方向键/Enter/Esc 的文本输入语义）保持不变 | ✅ | [shortcuts.go](../shortcuts.go)、[prefs_ui.go](../prefs_ui.go) |
 | 29 | 插件生态 | Eclipse 插件市场/扩展 | SQL 插件进程协议 + manifest 自动发现 | ⬜ | [cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[engines.go](../engines.go) |
-| 30 | NoSQL | MongoDB/Redis 等 | **Redis 键浏览 + 键管理 + 元素级编辑 + 命令控制台** | 🟡 | [kv_ui.go](../kv_ui.go)、[kv_test.go](../kv_test.go)、[db.go](../db.go) KV 能力助手；MongoDB 未接 |
+| 30 | NoSQL | MongoDB/Redis 等 | **Redis 键浏览 + 键管理 + 元素级编辑 + 命令控制台**；**MongoDB**（内核驱动 `dbcore/mongo`：集合=表、抽样字段=列；插件进程承载；真机验证通过） | 🟡 | [kv_ui.go](../kv_ui.go)、[kv_test.go](../kv_test.go)、[db.go](../db.go) KV 能力助手、[mongo_live_test.go](../mongo_live_test.go)；MongoDB 无外键、无 SQL（控制台走 list/count/find/insert 命令层） |
 | 31 | AI 助手 | 新版有（多为 EE） | **本地 ollama AI 助手**：工具栏「AI」输入自然语言问题 + 已加载目录的 schema 上下文 → 模型生成的 SQL 只送到编辑器/新控制台供核对，**不自动执行**；服务地址/模型可配，默认 `127.0.0.1:11434` + qwen2.5:0.5b；模型回答中的 markdown 包裹与解释文字被剥掉（SQL 关键字起始 + 首个分号），非 SQL 回答不进编辑器 | 🟡 | [ai.go](../ai.go)、[ai_ui.go](../ai_ui.go)、[ai_test.go](../ai_test.go)；云服务/鉴权未做 |
 | 32 | 工程化 | CI、安装包、自动更新 | **git 仓库 + CI（build/test/race/vet/viva vet + 发布打包）+ `build-release.ps1` + `viva.toml` + 版本溯源（关于页与 crash.log 均打出提交）** | 🟡 | [.github/workflows/ci.yml](../.github/workflows/ci.yml)、[build-release.ps1](../build-release.ps1)、[buildinfo.go](../buildinfo.go)、[BUILD.md](../BUILD.md)；NSIS 安装包需装 makensis；自动更新（`viva feed`）未接 |
 

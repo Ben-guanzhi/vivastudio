@@ -31,6 +31,7 @@ import (
 	"github.com/Ben-guanzhi/dbcore/plugindriver"
 
 	_ "github.com/Ben-guanzhi/dbcore/dm"
+	_ "github.com/Ben-guanzhi/dbcore/mongo"
 	_ "github.com/Ben-guanzhi/dbcore/mssql"
 	_ "github.com/Ben-guanzhi/dbcore/mysql"
 	_ "github.com/Ben-guanzhi/dbcore/oracle"
@@ -95,6 +96,8 @@ func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 		return dbcore.KindOracle, true
 	case "dm":
 		return dbcore.KindDM, true
+	case "mongo", "mongodb":
+		return dbcore.KindMongo, true
 	}
 	return "", false
 }
