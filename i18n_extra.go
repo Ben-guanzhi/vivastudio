@@ -671,4 +671,10 @@ func init() {
 	add("完成（%d 行）", "Done (%d rows)")
 	add("失败：", "Failed: ")
 	add("已取消", "Cancelled")
+	add("自动建议", "Suggest")
+	add("从已加载的外键推导 JOIN 条件", "Derive the JOIN condition from the loaded foreign keys")
+	add("JOIN 条件已填入", "JOIN condition filled in")
+	add("没有可用的 JOIN 建议", "No JOIN suggestion available")
+	add("目录里没有这两张表之间的外键（展开两表可加载）；请手写 JOIN 条件", "The catalog has no foreign key between these two tables (expand them to load one); write the condition by hand")
+	add("虚拟外键", "Virtual FK")
 }

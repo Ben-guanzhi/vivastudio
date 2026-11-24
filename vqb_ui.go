@@ -51,6 +51,11 @@ func (m *model) vqbFormPane(c ui.C) {
 		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(c, tr("JOIN 条件")).FontSize(11).Bold().Width(70)
 			ui.TextField(c, &m.vqb.JoinOn, tr("a.id = b.uid"), "").Grow(1)
+				// The catalog's foreign keys (and the user's virtual ones)
+				// already know the condition: one click fills it in.
+				if ui.Button(c, tr("自动建议")).Ghost().XSmall().Tooltip(tr("从已加载的外键推导 JOIN 条件")).Clicked() {
+					c.After(func() { m.applyJoinHint() })
+				}
 		})
 		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(c, tr("WHERE")).FontSize(11).Bold().Width(70)
