@@ -179,11 +179,19 @@ func columnCandidates(alias string, aliases map[string]string, catalog []columnI
 	return out
 }
 
-// columnInfoLite is the completion's view of one catalog column: its name and
-// the table it belongs to (schema-qualified lookups normalize before compare).
+// columnInfoLite is the completion's view of one catalog column: its name,
+// the table it belongs to (schema-qualified lookups normalize before compare),
+// and — when the catalog knows them — its declared type and comment. The
+// last two are what the completion popup shows beside a candidate: a column
+// list without types is a guessing game.
 type columnInfoLite struct {
 	Name  string
 	Table string
+	// Type is the engine's declared type text ("INTEGER", "varchar(64)",
+	// "Nullable(Int64)"). Empty when the catalog reports none.
+	Type string
+	// Comment is the column's comment, when the engine has one.
+	Comment string
 }
 
 // currentStatement is the statement the text's tail belongs to: everything

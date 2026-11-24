@@ -578,7 +578,10 @@ type model struct {
 	completeOpen bool
 	completeList ui.ListState
 	completeOpts []string
-	completeWord string // the prefix the popup replaces
+	// completeHints are the per-candidate type hints, parallel to
+	// completeOpts: the popup shows them beside the names.
+	completeHints []string
+	completeWord  string // the prefix the popup replaces
 	// completeBefore / completeAfter split the editor text at the caret when
 	// the popup opened. A semantic completion replaces the word before the
 	// caret and leaves the text after it alone, which is what makes
@@ -3817,7 +3820,12 @@ func (m *model) catalogColumns() []columnInfoLite {
 	for _, s := range m.schemas {
 		for _, t := range s.Tables {
 			for _, c := range t.Columns {
-				out = append(out, columnInfoLite{Name: c.Name, Table: t.Name})
+				out = append(out, columnInfoLite{
+					Name:    c.Name,
+					Table:   t.Name,
+					Type:    c.Type,
+					Comment: c.Comment,
+				})
 			}
 		}
 	}
@@ -3854,6 +3862,7 @@ func (m *model) openComplete() {
 		if alias != "" {
 			if opts := columnCandidates(alias, aliases, m.catalogColumns()); len(opts) > 0 {
 				m.completeOpts = opts
+				m.completeHints = m.hintsFor(opts)
 				m.completeWord = "" // insert at the caret, after the dot
 				m.completeOpen = true
 				m.completeList.Select(0)
@@ -3869,6 +3878,7 @@ func (m *model) openComplete() {
 	// generic keywords.
 	sem := completeAt(before, after, m.catalogNames(), m.catalogColumns(), aliases, 30)
 	m.completeOpts = sem.Candidates
+	m.completeHints = m.hintsFor(sem.Candidates)
 	m.completeWord = sem.Prefix
 	if len(m.completeOpts) == 0 {
 		return
@@ -5083,6 +5093,10 @@ func (m *model) gridColumnName() string {
 
 // cellDetailText returns the full text of the selected cell plus its column
 // name (DBeaver's value viewer content). ok is false when no cell is picked.
+//
+// The column's TYPE and comment ride along when the catalog knows them: a
+// value viewer that shows only the text leaves "2026-01-02" ambiguous
+// between a date, a string and an epoch.
 func (m *model) cellDetailText() (name, value string, ok bool) {
 	v, ok := m.cellValue()
 	if !ok {
@@ -5096,6 +5110,22 @@ func (m *model) cellDetailText() (name, value string, ok bool) {
 		v = "NULL"
 	}
 	return name, v, true
+}
+
+// cellTypeHint describes the selected cell's column: its declared type and
+// its comment, when the catalog has them. Empty when it does not — the hint
+// never guesses.
+func (m *model) cellTypeHint() (detail, note string) {
+	name := m.gridColumnName()
+	if name == "" {
+		return "", ""
+	}
+	for _, c := range m.catalogColumns() {
+		if strings.EqualFold(c.Name, name) {
+			return c.Type, c.Comment
+		}
+	}
+	return "", ""
 }
 
 // copyCell puts one cell's raw value on the clipboard (DBeaver's copy cell;

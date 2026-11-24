@@ -274,6 +274,20 @@ func (m *model) queryResults(c ui.C) {
 					ui.Column(c).FillWidth().Pad(8).Gap(4).Radius(6).Background(theme.Card).Children(func() {
 						ui.Row(c).FillWidth().Items(ui.Center).Children(func() {
 							ui.Text(c, tr("单元格值 · ")+name).FontSize(11).Bold().Muted().Grow(1)
+							// The column's type and comment: a value viewer
+							// that shows only the text leaves "2026-01-02"
+							// ambiguous between a date, a string and an
+							// epoch.
+							if detail, note := m.cellTypeHint(); detail != "" || note != "" {
+								hint := detail
+								if note != "" {
+									if hint != "" {
+										hint += "  ·  "
+									}
+									hint += note
+								}
+								ui.Text(c, hint).FontSize(10).Muted()
+							}
 							if ui.Button(c, tr("复制值")).Ghost().XSmall().Clicked() {
 								c.After(func() { m.copyCell() })
 							}
@@ -302,13 +316,24 @@ func (m *model) completePopup(c ui.C, anchor ui.Box) {
 	if !m.completeOpen {
 		return
 	}
-	ui.PopoverWith(c, anchor, ui.PopoverSpec{Width: 260}, &m.completeOpen, func() {
+	ui.PopoverWith(c, anchor, ui.PopoverSpec{Width: 380}, &m.completeOpen, func() {
 		ui.Text(c, tr("补全")+map[bool]string{true: " · " + m.completeWord, false: ""}[m.completeWord != ""]).
 			FontSize(10).Muted()
 		list := ui.List(c, &m.completeList, len(m.completeOpts), func(row ui.ListRow) {
 			choice := m.completeOpts[row.Index]
 			row.Element.PadX(6).PadY(3).Children(func() {
-				ui.Text(c, choice).FontSize(12).Mono()
+				// The type hint beside the name: a column list without
+				// types is a guessing game ("id" and "created_at" look
+				// alike until you know one is a timestamp).
+				ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
+					ui.Text(c, choice).FontSize(12).Mono()
+					ui.Spacer(c)
+					if row.Index < len(m.completeHints) {
+						if hint := m.completeHints[row.Index]; hint != "" {
+							ui.Text(c, hint).FontSize(10).Muted()
+						}
+					}
+				})
 			})
 		})
 		// Enter or a double click submits the highlighted row. Arrow keys
