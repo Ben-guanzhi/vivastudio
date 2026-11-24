@@ -581,6 +581,9 @@ type model struct {
 	// completeKinds is parallel to completeOpts: the category of each
 	// candidate (table, column, alias, function, keyword), shown as a glyph.
 	completeKinds []completionKind
+	// completionMRU holds the recently-picked candidates, used as a tie-break
+	// within each candidate kind. In memory only, per session.
+	completeMRU *completionMRU
 	// completeHints are the per-candidate type hints, parallel to
 	// completeOpts: the popup shows them beside the names.
 	completeHints []string
@@ -1222,6 +1225,8 @@ func newModel() *model {
 		// The export queue runs off the window thread, so a large export does
 		// not freeze the UI.
 		exportQueue: newExportQueue(),
+		// Completions the user actually picks float to the top of their kind.
+		completeMRU: newCompletionMRU(20),
 	}
 	// The user's SQL snippets join the built-ins before the first paint, so
 	// both the picker and the prefix expansion at the caret see them.
@@ -3864,9 +3869,11 @@ func (m *model) openComplete() {
 		alias := trailingWord(dotted[:len(dotted)-1])
 		if alias != "" {
 			if opts := columnCandidates(alias, aliases, m.catalogColumns()); len(opts) > 0 {
-				m.completeOpts = opts
-				m.completeKinds = make([]completionKind, len(opts)) // all columns
-				m.completeHints = m.hintsFor(opts)
+				// All these candidates are columns; the MRU just floats the
+				// ones picked before to the front of that single group.
+				kinds := make([]completionKind, len(opts))
+				m.completeOpts, m.completeKinds = rankCandidates(opts, kinds, completionGroup, m.completeMRU)
+				m.completeHints = m.hintsFor(m.completeOpts)
 				m.completeWord = "" // insert at the caret, after the dot
 				m.completeOpen = true
 				m.completeList.Select(0)
@@ -3881,9 +3888,11 @@ func (m *model) openComplete() {
 	// columns after "alias."), and the catalog's real names come before the
 	// generic keywords.
 	sem := completeAt(before, after, m.catalogNames(), m.catalogColumns(), aliases, 30)
-	m.completeOpts = sem.Candidates
-	m.completeKinds = sem.Kinds
-	m.completeHints = m.hintsFor(sem.Candidates)
+	// The MRU reorders WITHIN a group only: a recently-picked keyword cannot
+	// jump ahead of a real catalog name, which is what the semantic order
+	// exists to guarantee.
+	m.completeOpts, m.completeKinds = rankCandidates(sem.Candidates, sem.Kinds, completionGroup, m.completeMRU)
+	m.completeHints = m.hintsFor(m.completeOpts)
 	m.completeWord = sem.Prefix
 	if len(m.completeOpts) == 0 {
 		return
@@ -3945,6 +3954,9 @@ func (m *model) textBeforeCaret() string {
 // own alias ("u.id"), so nothing fuses into "u.u.id" or "uu.id".
 func (m *model) completeChoose(choice string) {
 	m.completeOpen = false
+	// A choice the user actually made floats to the front of its kind next
+	// time. Recorded BEFORE the edit, so even a cancel-safe completion counts.
+	m.completeMRU.record(choice)
 	prefix := m.completeWord
 	before, after := m.completeBefore, m.completeAfter
 
