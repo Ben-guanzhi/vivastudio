@@ -420,6 +420,9 @@ func (m *model) resultGrid(c ui.C, state *ui.TableState, res *resultView, view *
 	tbl := ui.Table(c, state, ui.TableSpec{
 		Headers: headers, Columns: columns, Source: view.src, Striped: true,
 		Sortable: sortable, FrozenColumns: frozen,
+		// The header says what the column HOLDS: its type and comment, when
+		// the catalog has them.
+		HeaderTooltips: m.headerTooltipsFor(headers),
 	}).Fill().Hit(ui.ID(c), "result-grid")
 	if col, ok := tbl.HeaderClicked(); ok {
 		state.SortBy(col)
@@ -665,6 +668,7 @@ func (m *model) dataPane(c ui.C) {
 			t := ui.Table(c, &m.browseGrid, ui.TableSpec{
 				Headers: m.browseData.Columns, Columns: columns, Source: source,
 				Striped: true, Sortable: sortable, FrozenColumns: frozen,
+				HeaderTooltips: m.headerTooltipsFor(m.browseData.Columns),
 			}).Fill().Hit(ui.ID(c), "browse-grid")
 			if col, ok := t.HeaderClicked(); ok {
 				m.browseGrid.SortBy(col)

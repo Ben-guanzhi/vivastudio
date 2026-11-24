@@ -19,12 +19,14 @@ replace github.com/vivaui/viva => ./viva-local
 | `components/textarea.go` | 把私有的 `paintLine` 字段**重命名导出**为 `PaintLine`（绘制处的两处引用一并改名） |
 | `ui/field.go` | 给 `ui.Field` 加同名的公开字段 `PaintLine`，`FieldArea` 构造 snapshot 时把它透传下去 |
 | `ui/table.go` | 新增**可选**接口 `TableRowTinter`（`RowTint(row) (Color, bool)`），`paintTableRows` 在源实现它时给该行画背景色，未实现时画法与原来完全一致 |
+| `ui/table.go` | 新增 `TableSpec.HeaderTooltips []string`（每列一条提示），表头命中改用 `HitWithOptions` 携带 Hint——数据网格的列头悬浮显示该列的类型与注释 |
+| `ui/tooltip.go` | `frame.paintTooltip` 的守卫放宽：hover 目标是带 Hint 的 canvas hit 时也放行（此前只认 frame 元素，canvas 绘制的表头被拦下；`components.HoverTooltip` 文档本就约定 Hint 声明在 hit 上） |
 
 `TableRowTinter` 是**叠加式**的：现有 `TableSource` 不用改一行代码，只有需要逐行背景色的源（VivaStudio 的数据网格用它标记行）才实现它。
 
 **为什么可以直接重命名私有字段而不必保留它**：全模块搜索确认 `paintLine` 只有声明与读取，**没有任何赋值点**——它是预留却从未接通的钩子。外部包本就碰不到私有字段，内部无人写它，所以导出重命名对任何人都不构成破坏。
 
-除此之外，本目录与上游 v0.6.5 **完全一致**（复制自模块缓存，删去了测试文件与 demo/gallery 等无关的 internal 包；已用逐文件哈希比对核实，仅上述三文件不同）。
+除此之外，本目录与上游 v0.6.5 **完全一致**（复制自模块缓存，删去了测试文件与 demo/gallery 等无关的 internal 包；已用逐文件哈希比对核实，仅上述改动文件不同）。
 
 ## 效果
 

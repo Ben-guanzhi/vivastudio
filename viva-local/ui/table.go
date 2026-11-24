@@ -48,6 +48,12 @@ type TableSpec struct {
 	Columns []components.TableColumn
 	// Headers are the column titles; none means no header row.
 	Headers []string
+	// HeaderTooltips are the hints of the header cells, one per column: the
+	// text a tooltip shows while the pointer rests on that header. A data grid
+	// uses them to say what a column HOLDS — its type and comment — which the
+	// title alone cannot. An empty string means no hint for that column, and
+	// a table without this field behaves exactly as before.
+	HeaderTooltips []string
 	// Sortable says which columns can be sorted by clicking their header (a nil
 	// slice, none); the Table shows the arrow of the one TableState says is sorted.
 	Sortable []bool
@@ -724,6 +730,15 @@ func (f *frame) paintTableHeaderRow(t *tableDecl, r Rect, headerHeight, rowHeigh
 			}
 			canvas.LabelCenter(arrow, Rect{X: x, Y: cell.Y, Width: 12, Height: cell.Height}, gfx.TextStyle{Size: fontSize, Weight: gfx.WeightMedium, Color: f.theme.MutedForeground})
 		}
-		canvas.HitWithLabel(t.spec.Header.At(column), cell, title)
+		// The hint rides the hit, so the tooltip machinery shows it: the
+		// canvas's HoverTooltip reads the Hint of the hit under the pointer.
+		hint := ""
+		if column < len(t.spec.HeaderTooltips) {
+			hint = t.spec.HeaderTooltips[column]
+		}
+		canvas.HitWithOptions(t.spec.Header.At(column), cell, title, gfx.HitOptions{
+			Role: gfx.RoleButton,
+			Hint: hint,
+		})
 	}
 }

@@ -66,6 +66,34 @@ func (m *model) hintsFor(candidates []string) []string {
 	return out
 }
 
+// headerTooltipsFor builds the header-cell hints for a result grid: one
+// string per column, saying what the column HOLDS (its declared type and its
+// comment). A column the catalog does not know gets an empty hint, and the
+// table header then behaves exactly as before.
+func (m *model) headerTooltipsFor(headers []string) []string {
+	columns := m.catalogColumns()
+	out := make([]string, len(headers))
+	for i, name := range headers {
+		for _, c := range columns {
+			if strings.EqualFold(c.Name, name) {
+				var b strings.Builder
+				if c.Type != "" {
+					b.WriteString(c.Type)
+				}
+				if c.Comment != "" {
+					if b.Len() > 0 {
+						b.WriteString("\n")
+					}
+					b.WriteString(c.Comment)
+				}
+				out[i] = b.String()
+				break
+			}
+		}
+	}
+	return out
+}
+
 // hintText renders the hint for the popup's right-hand column.
 func hintText(h completionHint) string {
 	switch {

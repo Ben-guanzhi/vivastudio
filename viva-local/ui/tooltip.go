@@ -52,11 +52,18 @@ func (b Box) TooltipOn(side TooltipSide) Box {
 
 // paintTooltip paints the Tooltip of the element the pointer rests on, over
 // everything the frame painted.
+//
+// The pointer's target may also be a CANVAS hit that carries a Hint (a table
+// header painted through gfx.Scope, for instance): components.HoverTooltip
+// documents Hint on hits as the way to ask for a tip, so the guard lets those
+// through too. A frame element with a Tooltip still wins, because it is
+// checked first.
 func (f *frame) paintTooltip() {
 	if f.canvas == nil {
 		return
 	}
-	if !f.hasTooltip(f.canvas.Hovered()) {
+	hovered := f.canvas.Hovered()
+	if !f.hasTooltip(hovered) && !f.hitHasHint(hovered) {
 		// The pointer is on another frame's element (a page in a pane of this one),
 		// whose frame paints its tip, or on none.
 		f.tooltip = components.HoverTooltip{}
@@ -64,6 +71,22 @@ func (f *frame) paintTooltip() {
 	}
 	f.tooltip.Paint(f.canvas, f.theme, f.bounds, components.TooltipOptions{Layer: TooltipLayer, SideOf: f.tooltipSideOf},
 		components.HoverTooltipDelay)
+}
+
+// hitHasHint reports whether the hovered pointer target is a canvas hit that
+// carries a Hint. The table's header cells are painted through the canvas
+// rather than declared as frame elements, so their tooltips travel on the hit
+// itself.
+func (f *frame) hitHasHint(id gfx.ID) bool {
+	if id.IsZero() {
+		return false
+	}
+	for _, hit := range f.canvas.Hits() {
+		if hit.ID == id && hit.Hint != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // tooltipSideOf is the side TooltipOn gave the element id, or below.
