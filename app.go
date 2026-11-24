@@ -719,6 +719,14 @@ type model struct {
 	designChanged      bool
 	designConfirm      bool // the inline "run this DDL?" confirmation
 	designApplying     bool
+	// ren* is the table-rename dialog state (schema change, two-step confirm).
+	renOpen    bool
+	renSchema  string
+	renOld     string
+	renNew     string
+	renDDL     string
+	renErr     string
+	renConfirm bool
 
 	designApplyKey designApplyKey
 	designApply    *ui.EffectState[designApplyOutcome, designApplyKey]

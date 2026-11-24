@@ -154,6 +154,7 @@ func (m *model) page(c ui.C) {
 	m.createTableDialog(c)
 	m.databaseBrowserDialog(c)
 	m.pluginManagerDialog(c)
+	m.renameDialog(c)
 	m.transferDialog(c)
 	m.virtualFKDialog(c)
 	m.connectionModal(c)

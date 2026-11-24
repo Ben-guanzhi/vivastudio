@@ -1062,6 +1062,11 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 		if menu.Item(tr("复制表名")).Clicked() {
 			c.After(func() { m.copyTableName(r.Table) })
 		}
+		// Rename: a schema change, so it goes through its own preview +
+		// two-step confirmation rather than an inline prompt.
+		if menu.Item(tr("重命名…")).Clicked() {
+			c.After(func() { m.openTableRename(r.Schema, r.Table) })
+		}
 		// Generate SQL (DBeaver's most-used context group): the statement
 		// skeletons for this table, written into a NEW console so the one
 		// being typed into is not disturbed.

@@ -139,7 +139,7 @@
 | 任务 | 说明 | 验收 | 状态 |
 |---|---|---|---|
 | 表设计器可执行 | 生成并执行 ALTER/CREATE；失败回滚；确认对话框 | 改列类型在真实库生效 | ✅ [designer.go](../designer.go)、[designer_ui.go](../designer_ui.go) |
-| 建表/删表/重命名 | 向导 + 写防护确认 | 可建新表 | ✅ 独立建表向导（[create_table_ui.go](../create_table_ui.go)、[createtable.go](../createtable.go)）；删表由写防护确认；重命名 ⬜ |
+| 建表/删表/重命名 | 向导 + 写防护确认 | 可建新表 | ✅ 独立建表向导（[create_table_ui.go](../create_table_ui.go)、[createtable.go](../createtable.go)）+ **表重命名**（[renametable.go](../renametable.go)：右键「重命名…」，按方言生成语句——MySQL 用反引号因默认 sql_mode 下双引号是字符串字面量；Oracle/DM8 目标名必须裸写；同名/仅大小写不同被拒为 no-op）；删表由写防护确认 |
 | 索引/外键/约束编辑器 | 增删改，DDL 预览+执行 | 建索引生效 | ✅ [indexfk.go](../indexfk.go)、[indexfk_ui.go](../indexfk_ui.go)、[checkfk.go](../checkfk.go)（索引、外键与 CHECK 约束的新建/删除，实时语句预览，按引擎方言生成 DDL；SQLite 的 CHECK 需重建表故明确说明） |
 | 列注释/表注释 | 读取展示 + 编辑（支持的引擎） | 注释可见可改 | ✅ 读取展示（`7504c4e`）+ 编辑（`comment.go`：PostgreSQL / Oracle / DM8 的 `COMMENT ON`、SQL Server 的扩展属性；MySQL 需重写定义故归表设计器，SQLite 无此概念） |
 | 对象类型扩展 | 类型/域、包、作业、同义词、序列编辑器 | 树中出现并可查看 | ✅ 检查约束/分区/枚举类型（`7504c4e`）；**包/作业/同义词**（内核独立能力 `PackageReader`/`JobReader`/`SynonymReader`，Oracle 三者、DM8 包+同义词；DM8 实测无作业目录故不声明 JobReader）；包可查看 spec+body 源码 |
