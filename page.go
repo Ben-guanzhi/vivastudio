@@ -325,7 +325,14 @@ func (m *model) completePopup(c ui.C, anchor ui.Box) {
 				// The type hint beside the name: a column list without
 				// types is a guessing game ("id" and "created_at" look
 				// alike until you know one is a timestamp).
-				ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
+				ui.Row(c).FillWidth().Gap(6).Items(ui.Center).Children(func() {
+					// The glyph says WHAT the candidate is (table, column,
+					// alias, function, keyword) — names alone cannot.
+					glyph := "▤"
+					if row.Index < len(m.completeKinds) {
+						glyph = m.completeKinds[row.Index].Glyph()
+					}
+					ui.Text(c, glyph).FontSize(11).Color(c.Theme().MutedForeground).Width(14)
 					ui.Text(c, choice).FontSize(12).Mono()
 					ui.Spacer(c)
 					if row.Index < len(m.completeHints) {

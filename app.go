@@ -578,6 +578,9 @@ type model struct {
 	completeOpen bool
 	completeList ui.ListState
 	completeOpts []string
+	// completeKinds is parallel to completeOpts: the category of each
+	// candidate (table, column, alias, function, keyword), shown as a glyph.
+	completeKinds []completionKind
 	// completeHints are the per-candidate type hints, parallel to
 	// completeOpts: the popup shows them beside the names.
 	completeHints []string
@@ -3862,6 +3865,7 @@ func (m *model) openComplete() {
 		if alias != "" {
 			if opts := columnCandidates(alias, aliases, m.catalogColumns()); len(opts) > 0 {
 				m.completeOpts = opts
+				m.completeKinds = make([]completionKind, len(opts)) // all columns
 				m.completeHints = m.hintsFor(opts)
 				m.completeWord = "" // insert at the caret, after the dot
 				m.completeOpen = true
@@ -3878,6 +3882,7 @@ func (m *model) openComplete() {
 	// generic keywords.
 	sem := completeAt(before, after, m.catalogNames(), m.catalogColumns(), aliases, 30)
 	m.completeOpts = sem.Candidates
+	m.completeKinds = sem.Kinds
 	m.completeHints = m.hintsFor(sem.Candidates)
 	m.completeWord = sem.Prefix
 	if len(m.completeOpts) == 0 {

@@ -680,4 +680,9 @@ func init() {
 	add("未闭合的字符串：后面的内容都在字面量里（补一个 ' 结束它）", "Unclosed string: everything after this is inside the literal (add a ' to end it)")
 	add("未闭合的块注释：/* 之后没有对应的 */", "Unclosed block comment: no */ after the /*")
 	add("有 %d 个未闭合的括号", "%d unclosed parenthesis(es)")
+	add("表", "Table")
+	add("别名", "Alias")
+	add("函数", "Function")
+	add("关键字", "Keyword")
+	add("列", "Column")
 }

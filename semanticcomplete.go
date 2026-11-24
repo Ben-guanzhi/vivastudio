@@ -66,12 +66,58 @@ func (c completionContext) String() string {
 }
 
 // completionAt is the result for a caret position.
+// completionKind is what a candidate IS: the popup shows a small glyph for
+// it, so a table and a column with the same-looking name can be told apart.
+type completionKind int
+
+const (
+	kindColumn   completionKind = iota // a catalog column
+	kindTable                          // a catalog table
+	kindAlias                          // an alias declared in the statement
+	kindFunction                       // a SQL function
+	kindKeyword                        // a SQL keyword
+)
+
+// Glyph is the single character shown before a candidate. Chosen to be
+// readable in a monospace font and distinct at a glance.
+func (k completionKind) Glyph() string {
+	switch k {
+	case kindTable:
+		return "▦" // a grid of rows: a table
+	case kindAlias:
+		return "→" // points at the table it stands for
+	case kindFunction:
+		return "ƒ" // a function
+	case kindKeyword:
+		return "◆" // a language word
+	}
+	return "▤" // a column: a slice of a table
+}
+
+// Label names a kind for the status line / accessibility.
+func (k completionKind) Label() string {
+	switch k {
+	case kindTable:
+		return tr("表")
+	case kindAlias:
+		return tr("别名")
+	case kindFunction:
+		return tr("函数")
+	case kindKeyword:
+		return tr("关键字")
+	}
+	return tr("列")
+}
+
 type completionAt struct {
 	Context completionContext
 	Prefix  string
 	// Candidates in display order (keywords, tables, columns as the context
 	// calls for). The caller inserts the chosen one over Prefix.
 	Candidates []string
+	// Kinds is parallel to Candidates: the category of each candidate, for
+	// the popup's glyph.
+	Kinds []completionKind
 }
 
 // completeAt computes completion for the caret split. `before` is the text
@@ -156,23 +202,38 @@ func completeAt(before, after string, catalogTables []string, catalogColumns []c
 	// WHERE clause), call it twice: fill from names, then top up with keywords.
 	prefixLower := strings.ToLower(prefix)
 	var out []string
-	for _, n := range dedupe(names) {
+	var kinds []completionKind
+	appendMatch := func(n string, kind completionKind) {
 		if len(out) >= cap {
-			break
+			return
 		}
 		if prefixLower == "" || strings.HasPrefix(strings.ToLower(n), prefixLower) {
 			out = append(out, n)
+			kinds = append(kinds, kind)
 		}
+	}
+	for _, n := range dedupe(names) {
+		kind := kindColumn
+		switch ctx {
+		case ctxFrom:
+			// Aliases and tables share this list; an alias is the one that
+			// appears in the statement's alias map.
+			if _, ok := aliases[strings.ToLower(n)]; ok {
+				kind = kindAlias
+			} else {
+				kind = kindTable
+			}
+		}
+		appendMatch(n, kind)
 	}
 	for _, k := range dedupe(keywords) {
-		if len(out) >= cap {
-			break
+		kind := kindKeyword
+		if _, ok := sqlFunctions[k]; ok {
+			kind = kindFunction
 		}
-		if prefixLower == "" || strings.HasPrefix(strings.ToLower(k), prefixLower) {
-			out = append(out, k)
-		}
+		appendMatch(k, kind)
 	}
-	return completionAt{Context: ctx, Prefix: prefix, Candidates: out}
+	return completionAt{Context: ctx, Prefix: prefix, Candidates: out, Kinds: kinds}
 }
 
 // contextAt reads the statement around the caret and decides what the user is
