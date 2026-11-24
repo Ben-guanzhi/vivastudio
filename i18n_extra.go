@@ -766,4 +766,10 @@ func init() {
 	add("原会话已保留", "The original conversation is kept")
 	add("已回到原会话", "Returned to the original conversation")
 	add("回到原会话", "Back to original")
+	add("AI 优化", "Optimize with AI")
+	add("把语句与这份计划交给 AI 提优化建议", "Hand the statement and this plan to the AI for advice")
+	add("下面这条 SQL 查询较慢。请给出具体的优化建议：可以改写语句，也可以建议索引。说明每条建议针对计划里的哪一步。", "This SQL query is slow. Give concrete optimization advice: rewrite the statement and/or suggest indexes, and say which plan step each suggestion targets.")
+	add("没有执行计划；建议将基于语句本身", "No execution plan; the advice will be based on the statement alone")
+	add("没有可优化的语句", "No statement to optimize")
+	add("先运行一条语句", "Run a statement first")
 }

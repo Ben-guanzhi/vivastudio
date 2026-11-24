@@ -155,7 +155,30 @@ func aiSchemaContextForRefs(catalog []schemaNode, maxTables int, refs []aiRef) (
 			filtered = append(filtered, copySchema)
 		}
 	}
-	return aiSchemaContext(filtered, maxTables), names
+	// With explicit references the budget is not the constraint (a handful of
+	// tables), so send the CREATE statements: types, nullability and the
+	// primary key are what a correct DDL or JOIN answer needs, and a bare
+	// column list cannot express them (TablePlus's approach).
+	var b strings.Builder
+	for _, s := range filtered {
+		for _, t := range s.Tables {
+			if ddl := aiCreateStatement(s.Name, t); ddl != "" {
+				b.WriteString(ddl)
+				b.WriteString(";\n\n")
+				continue
+			}
+			b.WriteString(aiSchemaLine(s.Name, t))
+		}
+	}
+	if b.Len() == 0 {
+		return aiSchemaContext(filtered, maxTables), names
+	}
+	// Still honour the budget: a referenced table with hundreds of columns
+	// must not blow the prompt.
+	if b.Len() > aiSchemaBudget {
+		return b.String()[:aiSchemaBudget] + "\n(-- truncated to fit the prompt budget)\n", names
+	}
+	return b.String(), names
 }
 
 // aiSchemaLine renders one table's schema line. The foreign keys go along
@@ -181,6 +204,50 @@ func aiSchemaLine(schema string, t tableNode) string {
 		fmt.Fprintf(&b, "  FK %s(%s) -> %s(%s)\n",
 			t.Name, strings.Join(fk.Columns, ","), fk.RefTable, strings.Join(fk.RefColumns, ","))
 	}
+	return b.String()
+}
+
+// aiCreateStatement renders a table as a compact CREATE TABLE. TablePlus adds
+// the CREATE statement (not just a column list) to the assistant's context
+// for a reason: types, nullability and keys are what a correct DDL answer
+// needs, and a bare column list cannot express them.
+//
+// The statement is a SKETCH, not a dump: it carries the columns with their
+// types and the primary key, and says so in a comment. A full DDL renderer
+// already exists (ddlgen.go) — this is the shape the model needs, kept short
+// enough to stay inside the prompt budget.
+func aiCreateStatement(schema string, t tableNode) string {
+	if len(t.Columns) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	name := t.Name
+	if schema != "" {
+		name = schema + "." + t.Name
+	}
+	fmt.Fprintf(&b, "CREATE TABLE %s (\n", name)
+	var primaries []string
+	for i, c := range t.Columns {
+		typ := c.Type
+		if typ == "" {
+			typ = "?"
+		}
+		fmt.Fprintf(&b, "  %s %s", c.Name, typ)
+		if !c.Nullable {
+			b.WriteString(" NOT NULL")
+		}
+		if c.IsPrimaryKey {
+			primaries = append(primaries, c.Name)
+		}
+		if i < len(t.Columns)-1 {
+			b.WriteString(",")
+		}
+		b.WriteString("\n")
+	}
+	if len(primaries) > 0 {
+		fmt.Fprintf(&b, "  , PRIMARY KEY (%s)\n", strings.Join(primaries, ", "))
+	}
+	b.WriteString(")")
 	return b.String()
 }
 

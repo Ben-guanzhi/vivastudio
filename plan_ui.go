@@ -24,6 +24,11 @@ func (m *model) planPane(c ui.C) {
 				ui.Text(c, strings.ToUpper(m.planOutcome.Format)).FontSize(10).Muted().Mono()
 			}
 			ui.Spacer(c)
+			// Optimize with AI: the plan is the evidence, so hand it over
+			// rather than asking the model to guess from the SQL alone.
+			if ui.Button(c, tr("AI 优化")).Ghost().XSmall().Tooltip(tr("把语句与这份计划交给 AI 提优化建议")).Clicked() {
+				c.After(func() { m.aiOptimizeRun() })
+			}
 			if ui.Button(c, tr("对比")).Ghost().XSmall().Tooltip(tr("两个语句的执行计划对比")).Clicked() {
 				m.planCmpOpen = true
 				m.requestRepaint()
