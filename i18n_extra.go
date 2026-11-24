@@ -267,6 +267,7 @@ func init() {
 	add("该引擎没有数据库列表。", "This engine has no database list.")
 	add("该引擎不支持浏览数据库列表。", "This engine cannot browse a database list.")
 	add("打开", "Open")
+	add(`C:\data\app.duckdb（空 = 内存数据库）`, `C:\data\app.duckdb (empty = in-memory)`)
 	add("插件管理…", "Plugin manager…")
 	add("插件管理", "Plugin manager")
 	add("插件目录地址", "Plugin catalog URL")

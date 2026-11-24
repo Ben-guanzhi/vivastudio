@@ -62,6 +62,7 @@ var externalEngines = []struct {
 	{"mongo", "MongoDB"},
 	{"clickhouse", "ClickHouse"},
 	{"trino", "Trino"},
+	{"duckdb", "DuckDB"},
 }
 
 // dbcoreKind maps the host's engine spelling onto the kernel's enum. It is
@@ -79,6 +80,8 @@ func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 		return dbcore.KindOracle, true
 	case "dm":
 		return dbcore.KindDM, true
+	case "duckdb":
+		return dbcore.DatabaseKind("duckdb"), true
 	case "trino":
 		return dbcore.DatabaseKind("trino"), true
 	case "clickhouse":
@@ -375,6 +378,12 @@ func engineLabel(kind string) string {
 // over: SSLMode and extras ride Options so the plugin decides what they mean.
 func plugindriverConnectParams(p connProfile, password string) plugindriver.ConnectParams {
 	opts := map[string]string{}
+	// An embedded engine's address is a file path. The plugin protocol has no
+	// File field, so it rides Options and the plugin lifts it back into
+	// ConnSpec.File (SQLite and DuckDB need it).
+	if strings.TrimSpace(p.File) != "" {
+		opts["file"] = p.File
+	}
 	if p.SSLMode != "" {
 		opts["sslmode"] = p.SSLMode
 	}

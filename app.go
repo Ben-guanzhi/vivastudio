@@ -2696,7 +2696,10 @@ func (m *model) saveAndConnect() {
 		m.dialogErr = "给连接起个名字"
 		return
 	}
-	if p.Kind == builtInKind {
+	if p.Kind == builtInKind || p.Kind == "duckdb" {
+		// SQLite and DuckDB are embedded: their address is a file path.
+		// Blank the network fields so a stale host cannot confuse the UI,
+		// but keep File — it is the whole address.
 		p.Host, p.Port, p.User, p.Database, p.SSLMode = "", 0, "", "", ""
 	} else {
 		p.Host = strings.TrimSpace(p.Host)
@@ -2907,10 +2910,10 @@ func (m *model) validateForm() string {
 	if strings.TrimSpace(p.Name) == "" {
 		return "给连接起个名字"
 	}
-	if p.Kind == builtInKind {
+	if p.Kind == builtInKind || p.Kind == "duckdb" {
+		// Both embedded engines address a file, not a host. An empty path
+		// means an in-memory database and needs no directory check.
 		if f := strings.TrimSpace(p.File); f != "" && f != ":memory:" {
-			// A path is valid when its directory exists and the file (or a
-			// new one) can live there; the check is cheap and catches typos.
 			if _, err := os.Stat(filepath.Dir(f)); err != nil {
 				return "数据库文件所在目录不存在"
 			}

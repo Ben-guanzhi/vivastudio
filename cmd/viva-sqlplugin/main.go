@@ -32,6 +32,7 @@ import (
 
 	_ "github.com/Ben-guanzhi/dbcore/clickhouse"
 	_ "github.com/Ben-guanzhi/dbcore/dm"
+	_ "github.com/Ben-guanzhi/dbcore/duckdb"
 	_ "github.com/Ben-guanzhi/dbcore/mongo"
 	_ "github.com/Ben-guanzhi/dbcore/mssql"
 	_ "github.com/Ben-guanzhi/dbcore/mysql"
@@ -52,7 +53,7 @@ func main() {
 	}
 	kind, ok := dbcoreKind(engine)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/mariadb/postgresql/mssql/oracle/dm/mongo/clickhouse/trino)\n", engine)
+		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/mariadb/postgresql/mssql/oracle/dm/mongo/clickhouse/trino/duckdb)\n", engine)
 		os.Exit(2)
 	}
 
@@ -98,6 +99,8 @@ func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 		return dbcore.KindOracle, true
 	case "dm":
 		return dbcore.KindDM, true
+	case "duckdb":
+		return dbcore.KindDuckDB, true
 	case "trino":
 		return dbcore.KindTrino, true
 	case "clickhouse":
@@ -684,7 +687,11 @@ func (s *server) connSpec(p plugindriver.ConnectParams) (dbcore.ConnSpec, error)
 	// The client-certificate trio rides the Options map too; lift it into
 	// the kernel's ConnSpec fields so the engine's DSN builder reads the
 	// right place (the Postgres builder looks at sslcert/sslkey/sslrootcert
-	// on the ConnSpec, not in the query params).
+	// on the ConnSpec, not in the query params). "file" is the embedded
+	// engines' address (SQLite/DuckDB): the plugin protocol has no File
+	// field, so the host sends it as an option and it must be lifted here.
+	file := p.Options["file"]
+	delete(params, "file")
 	return dbcore.ConnSpec{
 		Name:           p.Name,
 		Kind:           s.kind,
@@ -693,6 +700,7 @@ func (s *server) connSpec(p plugindriver.ConnectParams) (dbcore.ConnSpec, error)
 		User:           p.User,
 		Password:       p.Password,
 		Database:       p.Database,
+		File:           file,
 		SSLMode:        p.Options["sslmode"],
 		Params:         params,
 		ClientCert:     p.Options["sslcert"],

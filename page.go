@@ -1287,11 +1287,15 @@ func (m *model) connectionModal(c ui.C) {
 					ui.Select(c, &m.editing.Kind, engineChoices(), engineLabel)
 				})
 			})
-			if m.editing.Kind == builtInKind {
+			if m.editing.Kind == builtInKind || m.editing.Kind == "duckdb" {
 				ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
 					ui.Column(c).Grow(1).Gap(4).Children(func() {
 						ui.Text(c, tr("数据库文件")).FontSize(11).Muted()
-						ui.TextField(c, &m.editing.File, tr("文件"), tr("C:\\data\\app.db（空 = :memory:）"))
+						hint := tr("C:\\data\\app.db（空 = :memory:）")
+						if m.editing.Kind == "duckdb" {
+							hint = tr("C:\\data\\app.duckdb（空 = 内存数据库）")
+						}
+						ui.TextField(c, &m.editing.File, tr("文件"), hint)
 					})
 					if ui.Button(c, tr("浏览…")).Outline().Clicked() {
 						m.pickDBFile()
