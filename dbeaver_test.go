@@ -663,6 +663,9 @@ func TestTestConnectionReportsWithoutSaving(t *testing.T) {
 }
 
 func TestSortThenCopyMatchesDisplayOrder(t *testing.T) {
+	// The clipboard is process-wide: clear it so a stale value from an
+	// earlier test cannot masquerade as this copy's result.
+	_ = app.SetClipboardText("")
 	// The integration the grid implies: sort the rows, then copy — the
 	// clipboard order is the display order (sortRows is what both read).
 	var st ui.TableState

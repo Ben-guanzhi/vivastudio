@@ -386,7 +386,8 @@ type aiGenKey struct {
 	base     string
 	model    string
 	apiKey   string
-	prompt   string
+	question string // the user's words, for the history turn
+	prompt   string // the question plus the catalog context actually sent
 	gen      int
 }
 
@@ -882,6 +883,9 @@ type model struct {
 	aiGenKey aiGenKey
 	aiGenSeq int
 	aiRaw    string // the model's unextracted answer, for review and copy
+	// aiHist holds the session's question/answer turns so the assistant is a
+	// conversation rather than a scratchpad: follow-ups, retry and replay.
+	aiHist *aiHistory
 
 	xferOpen     bool
 	xferDstConn  string
@@ -1245,6 +1249,7 @@ func newModel() *model {
 		exportQueue: newExportQueue(),
 		// Completions the user actually picks float to the top of their kind.
 		completeMRU: newCompletionMRU(20),
+		aiHist:      newAIHistory(20),
 	}
 	// The user's SQL snippets join the built-ins before the first paint, so
 	// both the picker and the prefix expansion at the caret see them.
@@ -2544,23 +2549,33 @@ func (m *model) adopt() {
 	// SQL in prose is normal, and the raw text stays available for review.
 	if out, err, ok := m.aiGen.Take(); ok {
 		m.aiBusy = false
+		turn := aiTurn{
+			Question: m.aiGenKey.question,
+			Provider: string(m.aiGenKey.provider),
+			Model:    m.aiGenKey.model,
+		}
 		if err != nil {
-			m.aiErr = firstLine(err.Error())
+			turn.Err = firstLine(err.Error())
+			m.aiErr = turn.Err
 			m.aiSQL = ""
 			m.aiRaw = ""
 		} else {
+			turn.Raw = out.Response
 			m.aiRaw = out.Response
 			if out.SQL == "" {
-				m.aiErr = tr("模型没有给出 SQL；看原文自行取用或换个问法。")
+				turn.Err = tr("模型没有给出 SQL；看原文自行取用或换个问法。")
+				m.aiErr = turn.Err
 				m.aiSQL = ""
 			} else {
+				turn.SQL = out.SQL
 				m.aiSQL = out.SQL
 				m.aiErr = ""
-				m.settings.AIProvider = string(m.aiProviderKind())
-				m.settings.AIURL = m.aiBaseURL()
+				m.settings.AIProvider = string(m.aiGenKey.provider)
+				m.settings.AIURL = m.aiGenKey.base
 				saveSettings(m.settings)
 			}
 		}
+		m.aiHist.add(turn)
 		m.requestRepaint()
 	}
 	// The dialog's test probe lands: the result is the dialog's message.

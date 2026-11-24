@@ -688,4 +688,13 @@ func init() {
 	add("模型原文：", "Model's raw answer:")
 	add("复制原文", "Copy raw answer")
 	add("已复制原文", "Raw answer copied")
+	add("失败", "Failed")
+	add("已生成", "Generated")
+	add("无结果", "No result")
+	add("本次会话", "This session")
+	add("重试", "Retry")
+	add("追问", "Follow up")
+	add("清空会话", "Clear conversation")
+	add("没有可追问的结果", "No result to follow up on")
+	add("基于以下 SQL 继续：\n", "Continue from this SQL:\n")
 }

@@ -87,6 +87,20 @@ func (m *model) aiDialog(c ui.C) {
 			}
 			ui.Text(c, tr("用自然语言描述要查什么")).FontSize(11).Bold().Muted()
 			ui.TextField(c, &m.aiQuestion, tr("例如：最近 10 条订单及其用户名"), "").Grow(1)
+			// The conversation: each turn can be recalled into the question
+			// box or have its SQL put in the result pane, so a follow-up can
+			// refine an earlier answer instead of retyping it.
+			if turns := m.aiHist.all(); len(turns) > 0 {
+				ui.Text(c, tr("本次会话")).FontSize(10).Bold().Muted()
+				ui.Scroll(c).Height(90).FillWidth().Children(func() {
+					for i := range turns {
+						turn := turns[i]
+						if ui.Button(c, aiTurnLabel(turn)).Ghost().XSmall().Clicked() {
+							m.aiRecallTurn(turn)
+						}
+					}
+				})
+			}
 			if m.aiErr != "" {
 				ui.Text(c, m.aiErr).FontSize(11).Color(c.Theme().Danger)
 			}
@@ -112,6 +126,18 @@ func (m *model) aiDialog(c ui.C) {
 			}
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				ui.Spacer(c)
+				if turns := m.aiHist.all(); len(turns) > 0 {
+					if ui.Button(c, tr("重试")).Ghost().Small().Clicked() {
+						m.aiRetry()
+					}
+					if ui.Button(c, tr("追问")).Ghost().Small().Clicked() {
+						m.aiFollowUp()
+					}
+					if ui.Button(c, tr("清空会话")).Ghost().Small().Clicked() {
+						m.aiHist.clear()
+						m.requestRepaint()
+					}
+				}
 				if ui.Button(c, tr("生成 SQL")).Outline().Small().Disabled(m.aiBusy).Clicked() {
 					m.aiRun()
 				}
@@ -158,6 +184,7 @@ func (m *model) aiRun() {
 		base:     m.aiBaseURL(),
 		model:    m.aiModelName(),
 		apiKey:   loadAIKey(),
+		question: question,
 		prompt:   prompt,
 		gen:      m.aiGenSeq,
 	}
@@ -165,6 +192,38 @@ func (m *model) aiRun() {
 	m.aiErr = ""
 	m.aiSQL = ""
 	m.aiRaw = ""
+	m.requestRepaint()
+}
+
+// aiRecallTurn puts a past turn back into view: its question into the input
+// and its SQL into the result pane, so it can be refined or copied again.
+func (m *model) aiRecallTurn(t aiTurn) {
+	m.aiQuestion = t.Question
+	m.aiSQL = t.SQL
+	m.aiRaw = t.Raw
+	m.aiErr = t.Err
+	m.requestRepaint()
+}
+
+// aiRetry re-asks the most recent question. It goes through aiRun, so the
+// prompt, provider and cancellation path are identical to the first ask.
+func (m *model) aiRetry() {
+	if q := m.aiHist.lastQuestion(); q != "" {
+		m.aiQuestion = q
+		m.aiRun()
+	}
+}
+
+// aiFollowUp seeds a follow-up with the last SQL that actually worked: the
+// user can phrase "add a WHERE on that" and the previous statement is right
+// there in the input for reference.
+func (m *model) aiFollowUp() {
+	sql := m.aiHist.lastSuccessfulSQL()
+	if sql == "" {
+		m.toast.Show(tr("没有可追问的结果"), "", ui.ToastWarning)
+		return
+	}
+	m.aiQuestion = tr("基于以下 SQL 继续：\n") + sql + "\n\n"
 	m.requestRepaint()
 }
 
