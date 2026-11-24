@@ -727,6 +727,10 @@ type model struct {
 	renDDL     string
 	renErr     string
 	renConfirm bool
+	// dp* is the driver-property editor (the profile's Params as rows).
+	dpOpen  bool
+	dpErr   string
+	dpPairs []paramPair
 
 	designApplyKey designApplyKey
 	designApply    *ui.EffectState[designApplyOutcome, designApplyKey]

@@ -155,6 +155,7 @@ func (m *model) page(c ui.C) {
 	m.databaseBrowserDialog(c)
 	m.pluginManagerDialog(c)
 	m.renameDialog(c)
+	m.driverParamsDialog(c)
 	m.transferDialog(c)
 	m.virtualFKDialog(c)
 	m.connectionModal(c)
@@ -1340,6 +1341,11 @@ func (m *model) connectionModal(c ui.C) {
 				ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
 					ui.Text(c, "SSL").FontSize(11).Muted()
 					ui.Select(c, &m.editing.SSLMode, sslModes(), sslModeLabel).Grow(1)
+					// The driver-property editor (DBeaver's JDBC properties):
+					// named options handed straight to the engine's Go driver.
+					if ui.Button(c, tr("驱动属性…")).Ghost().Small().Clicked() {
+						c.After(func() { m.openDriverParams() })
+					}
 				})
 				// Client certificates make sense only when the server is
 				// verified: require does not even look at a CA. The paths
