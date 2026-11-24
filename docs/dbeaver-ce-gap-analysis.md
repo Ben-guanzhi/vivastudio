@@ -24,7 +24,7 @@
 | 维度 | 判断 |
 |---|---|
 | 已基本对齐 | 连接管理（多连接/文件夹/颜色/测试/SSH/SSL 模式）、结果网格、导出格式、SQL 历史、对象源码查看、执行计划（PG/MySQL/SQLite）、ER 图（基础 + SVG 导出）、脚本管理、元数据缓存、i18n（zh/en，846 条词条）、**多结果集 tab**、**表设计器可执行**、**索引/外键/CHECK 约束与注释编辑器**、**导入四格式**、**数据编辑增强**、**数据传输向导**、**数据对比**、**结构迁移脚本**、**全库 DDL 生成**、**会话/锁/监控**、**隔离级别**、**运行中查询面板**、**驱动路径管理** |
-| 有明显差距 | 引擎/驱动数量、SQL 编辑器（原地着色/折叠）、数据编辑（行色/粘贴块，受框架限制）、对象类型（包/作业/同义词，内核无该能力） |
+| 有明显差距 | 引擎/驱动数量（12 个 vs DBeaver 100+）、SQL 编辑器的原生输入深度（编辑器独立字体族需 Viva 上游） |
 | 基本缺失 | 企业认证（Kerberos/LDAP/SSO）、MongoDB、Eclipse 插件市场（已排除）；书签/收藏、权限/角色、快捷键定制、AI 助手均已落地 |
 | 局部超出 | 跨表全文搜索（参数化）、虚拟外键、元数据本地缓存、"无 WHERE 写拒绝"防护档位、**Redis 键浏览 + 元素级编辑 + 命令控制台**、**编辑器查找替换/模板/错误定位/撤销重做** |
 
@@ -64,7 +64,7 @@
 | 23 | 会话/锁管理 | 会话列表、杀会话、锁监视 | **会话列表 + kill + 锁监视**（MySQL / PostgreSQL / MSSQL / Oracle / **DM8**） | 🟡 | [sessions.go](../sessions.go)、[sessions_ui.go](../sessions_ui.go)、[locks.go](../locks.go)；SQLite 无会话模型；DM8 用 `v$sessions` / `CALL SP_CLOSE_SESSION`，已在真机验证 |
 | 24 | 监控 | 部分引擎性能监控 | 服务器变量/关键指标 + 过滤（MySQL / PostgreSQL / MSSQL / **DM8**：插件直读 `v$sysstat`/`v$parameter`，指标卡用真机确认的变量名）；**维护动作**（表右键：收集统计/优化/重建索引/VACUUM/清空表，按引擎配方，TRUNCATE 两步确认） | 🟡 | [monitor.go](../monitor.go)、[monitor_ui.go](../monitor_ui.go)、[maintenance.go](../maintenance.go)；引擎没报的指标显示「—」而非 0 |
 | 25 | 权限/角色 | 有 | **授权查看器**（只读）：结构页「授权」标签列出此表的授权（被授权者/权限/可转授/授予者）与连接的用户角色目录；DM8/Oracle 走 `ALL_TAB_PRIVS`+`ALL_USERS`（真机验证：GRANT 后读回 PUBLIC SELECT），PG/MySQL/MSSQL 走标准字典视图；SQLite/KV 明确说明无权限系统。授权与回收不在此做——看可以，误授权不行 | 🟡 | [grants.go](../grants.go)、[grants_tab.go](../grants_tab.go)、[dm_live_test.go](../dm_live_test.go) |
-| 26 | 主题/字体 | 多主题、编辑器主题、字体设置 | 明/暗两套 + **界面大小三档**（紧凑/标准/宽松，用框架现成的 Metrics 密度令牌，字号与控制内边距一起变，与明暗主题独立且切换主题不丢失）+ 偏好设置（主题/大小、每页行数、防护档位、语言、编辑器选项） | 🟡 | [store.go](../store.go)、[prefs_ui.go](../prefs_ui.go)、[app.go](../app.go) `applyDensity`；编辑器独立主题/字体未做 |
+| 26 | 主题/字体 | 多主题、编辑器主题、字体设置 | 明/暗两套 + **界面大小三档**（紧凑/标准/宽松，用框架现成的 Metrics 密度令牌，字号与控制内边距一起变，与明暗主题独立且切换主题不丢失）+ 偏好设置（主题/大小、每页行数、防护档位、语言、编辑器选项） | 🟡 | [store.go](../store.go)、[prefs_ui.go](../prefs_ui.go)、[app.go](../app.go) `applyDensity`；**编辑器 token 着色随主题走**（[sqlruns.go](../sqlruns.go)）；编辑器独立**字体族**需 Viva 上游（框架所有文字统一走 `Theme.Metrics`，无独立字体族 API） |
 | 27 | 国际化 | 20+ 语言 | 中文/English（846 条词条，UI 文件全覆盖守卫） | 🟡 | [i18n.go](../i18n.go)、[i18n_extra.go](../i18n_extra.go)、[i18n_coverage_test.go](../i18n_coverage_test.go) |
 | 28 | 快捷键定制 | 有 | **21 个动作可重绑定**：偏好设置「快捷键」逐项录制新组合键（Esc 取消），持久化；重复绑定被拒、无效键忽略、损坏的覆盖回落到内置默认；另有「恢复默认」。非修饰键（方向键/Enter/Esc 的文本输入语义）保持不变 | ✅ | [shortcuts.go](../shortcuts.go)、[prefs_ui.go](../prefs_ui.go) |
 | 29 | 插件生态 | Eclipse 插件市场/扩展 | SQL 插件进程协议 + manifest 自动发现 | ⬜ | [cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[engines.go](../engines.go) |
@@ -87,7 +87,7 @@
 7. **会话/锁管理**（列出并 kill 会话、锁监视）— P1，DBA 场景刚需。**✅ 已完成**（`c6729eb` 会话、`2faf6a6` 锁监视）；监控视图与运行中查询面板随后补上（`8d6b6ce`、`e5ec3b7`）。
 8. **引擎/驱动面**（驱动管理器 + 更多引擎）— P0/P1。**🟡 部分完成**（`1fe3e3a` 驱动路径管理器 + MariaDB；`824bb25` Redis 内置引擎）：**8 个引擎**（SQLite/Redis 内置，PG/MySQL/MariaDB/MSSQL/Oracle/DM8 插件）；驱动自动下载未做。
 9. **参数化查询**（`:name` / `${var}` 绑定对话框）— P1。**✅ 已完成**（`ac78150`）。
-10. **对象类型覆盖**（类型/包/作业/同义词、注释展示、索引/FK 编辑器）— P2。**🟡 部分完成**（`7504c4e` 检查约束/分区/枚举类型/对象与列注释；`e5189e9` 索引与外键编辑器；`fe51f36` CHECK 约束编辑器；`1662c65` 注释编辑）：**包/作业/同义词内核无该能力**，无法实现。
+10. **对象类型覆盖**（类型/包/作业/同义词、注释展示、索引/FK 编辑器）— P2。**🟡 部分完成**（`7504c4e` 检查约束/分区/枚举类型/对象与列注释；`e5189e9` 索引与外键编辑器；`fe51f36` CHECK 约束编辑器；`1662c65` 注释编辑）：**包/作业/同义词已落地**：内核独立能力 `PackageReader`/`JobReader`/`SynonymReader`，Oracle 三者、DM8 包+同义词（实测无作业目录故不声明 JobReader）；包可查看 spec+body 源码。
 
 ---
 
@@ -107,7 +107,7 @@
 
 **为什么先做**：没有版本控制和 CI，后面每一项改动都在裸奔；这是当前最大的"工程债"。
 
-### Phase 1 —— SQL 编辑体验对齐（约 3–4 人周）—— **🟡 主体已完成，着色受框架限制**
+### Phase 1 —— SQL 编辑体验对齐（约 3–4 人周）—— **✅ 主体完成（含原地着色）**
 
 | 任务 | 说明 | 验收 | 状态 |
 |---|---|---|---|
@@ -127,12 +127,12 @@
 | 任务 | 说明 | 验收 | 状态 |
 |---|---|---|---|
 | 导入格式扩展 | XLSX（复用现有 `archive/zip`+`encoding/xml` 思路）、JSON、XML；列映射与类型推断 UI | 三种格式可导入并自动建表 | ✅ [importfmt.go](../importfmt.go)（列映射 UI 未做，列名匹配） |
-| 数据编辑增强 | 多单元格批量编辑、撤销/重做、行色标记、粘贴块 | 选中区域批量改值 | 🟡 批量编辑 ✅（[batchedit_ui.go](../batchedit_ui.go)）；**编辑器撤销/重做 ✅**（[editor_undo.go](../editor_undo.go)）；行色 ⬜ 与粘贴块 ⬜ —— **两者均被框架卡住**：`ui.Table` 的 `TableSource` 只出文本，没有逐行样式位，也没有粘贴事件 |
-| BLOB/大文本 | 图片/十六进制/纯文本查看器与保存 | 可查看并导出 BLOB | 🟡 纯文本查看器 ✅（`openCellViewer`）；图片/十六进制 ⬜ |
-| 复制为多格式 | HTML/JSON/XML/SQL/TSV（当前仅 CSV/MD） | 右键菜单可选 | 🟡 CSV/MD ✅（`copyResultAs`）；HTML/JSON/XML/SQL/TSV ⬜ |
+| 数据编辑增强 | 多单元格批量编辑、撤销/重做、行色标记、粘贴块 | 选中区域批量改值 | ✅ 批量编辑（[batchedit_ui.go](../batchedit_ui.go)）、编辑器撤销/重做（[editor_undo.go](../editor_undo.go)）；**行色标记 + TSV 粘贴块已落地**：`TableRowTinter` 可选扩展画逐行背景（[gridtint_render_test.go](../gridtint_render_test.go) 证明颜色到达画布），宿主处理 Ctrl+V 读剪贴板按主键生成 UPDATE（[gridpaste.go](../gridpaste.go)） |
+| BLOB/大文本 | 图片/十六进制/纯文本查看器与保存 | 可查看并导出 BLOB | ✅ 单元格查看器三视图：文本 / **十六进制 dump + 原始字节保存**（[blobhex.go](../blobhex.go)）/ **图片**（PNG/JPEG 解码为 BGRA，走框架 `ui.Image`，[blobimage.go](../blobimage.go)）；非图片 BLOB 自动保持十六进制视图 |
+| 复制为多格式 | HTML/JSON/XML/SQL/TSV（当前仅 CSV/MD） | 右键菜单可选 | ✅ 七格式：CSV/MD/TSV/JSON/HTML/XML/SQL INSERT（[copyas_test.go](../copyas_test.go)），复制即导出同款序列化器 |
 | 数据传输向导 | 源表→目标表（同库/跨库/跨引擎）：映射、预览、分批写、事务 | 1 万行迁移成功且可回滚 | ✅ [transfer_ui.go](../transfer_ui.go)、[db.go](../db.go) `transferRows` |
 | 数据对比 | 两表/两连接的行级差异（键匹配 + 差异列） | 输出差异表 | ✅ [datadiff.go](../datadiff.go) |
-| 导出增强 | 全库 DDL、按列选择、BLOB、导出选项（分隔符/编码/是否含表头） | 一键导出整库结构+数据 | 🟡 多表向导 + 七格式 ✅（[exportfmt.go](../exportfmt.go)、[multiexport.go](../multiexport.go)）；**全库 DDL ✅**（`ddlgen.go`，逐表 `CreateTableSQL`）；按列选择/导出选项 ⬜ |
+| 导出增强 | 全库 DDL、按列选择、BLOB、导出选项（分隔符/编码/是否含表头） | 一键导出整库结构+数据 | ✅ 多表向导 + 七格式（[exportfmt.go](../exportfmt.go)、[multiexport.go](../multiexport.go)）、全库 DDL（`ddlgen.go`）、**按列选择导出**（[exportcolumns.go](../exportcolumns.go)：勾选「只导出可见列」，网格隐藏的列不进文件，七格式共用同一投影） |
 
 ### Phase 3 —— 结构与对象工具（约 2–3 人周）—— **🟡 主体已完成**
 
@@ -142,9 +142,9 @@
 | 建表/删表/重命名 | 向导 + 写防护确认 | 可建新表 | ✅ 独立建表向导（[create_table_ui.go](../create_table_ui.go)、[createtable.go](../createtable.go)）；删表由写防护确认；重命名 ⬜ |
 | 索引/外键/约束编辑器 | 增删改，DDL 预览+执行 | 建索引生效 | ✅ [indexfk.go](../indexfk.go)、[indexfk_ui.go](../indexfk_ui.go)、[checkfk.go](../checkfk.go)（索引、外键与 CHECK 约束的新建/删除，实时语句预览，按引擎方言生成 DDL；SQLite 的 CHECK 需重建表故明确说明） |
 | 列注释/表注释 | 读取展示 + 编辑（支持的引擎） | 注释可见可改 | ✅ 读取展示（`7504c4e`）+ 编辑（`comment.go`：PostgreSQL / Oracle / DM8 的 `COMMENT ON`、SQL Server 的扩展属性；MySQL 需重写定义故归表设计器，SQLite 无此概念） |
-| 对象类型扩展 | 类型/域、包、作业、同义词、序列编辑器 | 树中出现并可查看 | 🟡 检查约束/分区/枚举类型 ✅（`7504c4e`）；包/作业/同义词 ⬜（内核无该能力） |
+| 对象类型扩展 | 类型/域、包、作业、同义词、序列编辑器 | 树中出现并可查看 | ✅ 检查约束/分区/枚举类型（`7504c4e`）；**包/作业/同义词**（内核独立能力 `PackageReader`/`JobReader`/`SynonymReader`，Oracle 三者、DM8 包+同义词；DM8 实测无作业目录故不声明 JobReader）；包可查看 spec+body 源码 |
 | 全库 DDL 生成 | `CREATE` 脚本导出 | 可离线重建 schema | ✅ [ddlgen.go](../ddlgen.go)（逐表 `CreateTableSQL` + 对象头注释；无法描述的表以注释说明） |
-| ER 图增强 | 自动布局（力导向）、导出 PNG/SVG、布局保存、按 schema 过滤 | 图可导出 | 🟡 **导出 SVG ✅**（[er_export.go](../er_export.go)）；PNG 受阻（`gfx.Canvas` 无像素回读 API）；力导向布局 ⬜ |
+| ER 图增强 | 自动布局（力导向）、导出 PNG/SVG、布局保存、按 schema 过滤 | 图可导出 | ✅ **导出 SVG**（[er_export.go](../er_export.go)）；**力导向布局**（[erforce.go](../erforce.go)：弹簧+库仑+低重力，确定性可缓存，与屏幕一致）；PNG 导出仍受阻（`gfx.Canvas` 无像素回读，属真实框架限制） |
 | 结构对比增强 | 索引/FK/约束差异；生成迁移 SQL | 一键生成 ALTER 迁移脚本 | 🟡 表/列差异 ✅；**索引/FK 差异 ✅**（`structdiff.go`：索引按名字匹配、列集或唯一性不同报 columns-changed，迁移生成 DROP+CREATE；FK 同名不同目标报 definition-changed；两侧未展开的表不猜差异）；**迁移 SQL ✅**（`ddlgen.go`，MySQL/标准/SQLite 三种方言） |
 
 ### Phase 4 —— 管理与会话（约 1–2 人周）—— **🟡 主体已完成**
@@ -161,9 +161,9 @@
 
 | 任务 | 说明 | 验收 | 状态 |
 |---|---|---|---|
-| 驱动管理器 | 注册/下载/更新驱动，版本管理 | 新增引擎不重新编译主程序 | 🟡 路径管理器 + manifest 自动发现 ✅；自动下载 ⬜ |
+| 驱动管理器 | 注册/下载/更新驱动，版本管理 | 新增引擎不重新编译主程序 | ✅ 路径管理器 + manifest 自动发现 + **插件目录与自动下载**（[plugincatalog.go](../plugincatalog.go)：SHA-256 校验通过后才改名落盘，坏文件永不注册；目录 URL 留空则完全不联网） |
 | 引擎扩展 | MariaDB、DB2、Firebird、H2、DuckDB、ClickHouse、Snowflake、Redshift…（按 dbcore 已有/可加驱动逐个接入） | 每引擎连接+查询通过 | 🟡 **8 个**：SQLite、Redis 内置；PG/MySQL/**MariaDB**/MSSQL/Oracle/DM8 插件。其余需先写 dbcore 驱动 |
-| 连接增强 | 数据库列表浏览、SSL 客户端证书、SSH Agent、代理、只读连接、JDBC/驱动属性编辑器 | 各配置可用 | 🟡 SSH 隧道 + SSL 模式 + 客户端证书 + 只读连接 + SOCKS5/HTTP 代理 ✅；SSH Agent、库列表浏览 ⬜ |
+| 连接增强 | 数据库列表浏览、SSL 客户端证书、SSH Agent、代理、只读连接、JDBC/驱动属性编辑器 | 各配置可用 | ✅ SSH 隧道 + SSL 模式 + 客户端证书 + 只读连接 + SOCKS5/HTTP 代理 + **SSH Agent**（[ssh.go](../ssh.go)：Unix `$SSH_AUTH_SOCK` / Windows OpenSSH 命名管道 / `tcp://`） + **数据库列表浏览**（[databases.go](../databases.go)：PG/MySQL/MSSQL 引擎特定 SQL，打开即克隆 profile 固定库名）；JDBC/驱动属性编辑器 ⬜ |
 | 连接测试与诊断 | 详细错误分类、网络诊断 | 错误可定位 | 🟡 连接测试 ✅；错误分类 ⬜ |
 
 ### Phase 6 —— 生态与高阶（持续，按产品战略取舍）
@@ -190,7 +190,7 @@
 
 | 风险 | 影响 | 对策 |
 |---|---|---|
-| Viva 框架的输入/编辑器能力不足 | Phase 1 受阻 | **已发生并确认**：`components.CodeEditor` 存在，但声明式层无法把原生输入路由给它，原地着色受阻；其余 Phase 1 项（多结果、参数化）已绕开该限制完成。后续需给 Viva 上游提 PR，或自建 `text.Editor` 输入层 |
+| Viva 框架的输入/编辑器能力不足 | **已解决**（本地扩展） | `viva-local/` 导出 `TextareaSnapshot.PaintLine` + `ui.Field.PaintLine`，实现编辑时原地着色（渲染测试实测）；`text.Editor` 的原生输入层已自建。剩余：编辑器独立字体族需 Viva 上游（框架统一走 `Theme.Metrics`） |
 | ~~结果集 5000 行上限~~ | 大结果集体验差 | **已消除（导出与网格两侧）**：`rowCap` 现在只是**显示**上限——导出读自己的可配置上限（默认 10 万行，偏好设置里 1 万～100 万可选），修复前的真实缺陷比"体验差"严重：多表导出用 `browseRows(...,1,5000,...)` 只取第一页，**每张表静默丢 5000 行之后的数据**，而文件短了是唯一线索。现在导出走分页完整读取，且达到上限时点名是哪几张表被截断（[exportlimit.go](../exportlimit.go)）。网格侧也改为**惰性读取**：框架的 `TableSource` 本就只取屏幕上的行，但宿主每帧把全部结果投影成新字符串切片；现在网格与所有读取方共用一个视图对象（转置/列显隐/过滤/表头排序），读一屏的成本与结果大小无关（实测 100 行与 5000 行同为 ~170ns，此前 5000 行整表投影约 3.6ms/帧），转置视图同理（[gridsource.go](../gridsource.go)）。**结果本身也不再有物化上限**：内核的 `Execute` 会在 10000 行处截断（实测 12000 行的查询只回来 10000 行），现在编辑器的只读路径接上了内核真正的增量流式（`QueryStream`，逐行走游标、分批交付），12000 行完整返回（[db.go](../db.go)）。插件进程也实现了 wire 流式方法（`connQueryStream`，逐批发帧），插件查询同样不受物化上限约束；旧插件在两个拼写都不认识时由宿主在零批次处安全回退到普通 Execute（[cmd/viva-sqlplugin/main.go](../cmd/viva-sqlplugin/main.go)）。|
 | 驱动许可与分发 | 部分引擎不能随包发布 | 驱动管理器"按需下载 + 用户自担许可"模式 |
 | ~~无版本控制~~ | 回归风险 | **已消除**：git 仓库 + CI 流水线已建立（每次提交全量验证） |
