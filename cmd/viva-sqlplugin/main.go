@@ -30,6 +30,7 @@ import (
 	"github.com/Ben-guanzhi/dbcore"
 	"github.com/Ben-guanzhi/dbcore/plugindriver"
 
+	_ "github.com/Ben-guanzhi/dbcore/clickhouse"
 	_ "github.com/Ben-guanzhi/dbcore/dm"
 	_ "github.com/Ben-guanzhi/dbcore/mongo"
 	_ "github.com/Ben-guanzhi/dbcore/mssql"
@@ -50,7 +51,7 @@ func main() {
 	}
 	kind, ok := dbcoreKind(engine)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/mariadb/postgresql/mssql/oracle/dm/mongo)\n", engine)
+		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/mariadb/postgresql/mssql/oracle/dm/mongo/clickhouse)\n", engine)
 		os.Exit(2)
 	}
 
@@ -96,6 +97,8 @@ func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 		return dbcore.KindOracle, true
 	case "dm":
 		return dbcore.KindDM, true
+	case "clickhouse":
+		return dbcore.KindClickHouse, true
 	case "mongo", "mongodb":
 		return dbcore.KindMongo, true
 	}

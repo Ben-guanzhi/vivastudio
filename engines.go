@@ -60,6 +60,7 @@ var externalEngines = []struct {
 	{"oracle", "Oracle"},
 	{"dm", "达梦 DM8"},
 	{"mongo", "MongoDB"},
+	{"clickhouse", "ClickHouse"},
 }
 
 // dbcoreKind maps the host's engine spelling onto the kernel's enum. It is
@@ -77,6 +78,8 @@ func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 		return dbcore.KindOracle, true
 	case "dm":
 		return dbcore.KindDM, true
+	case "clickhouse":
+		return dbcore.DatabaseKind("clickhouse"), true
 	case "mongo", "mongodb":
 		// The kind is the engine's own spelling. dbcore's KindMongo constant
 		// arrives with the driver release; the literal keeps this client
