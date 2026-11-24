@@ -1,9 +1,9 @@
-# 成熟数据库工具的 AI 功能横向对比 —— DBeaver / DBX / dbx Studio vs VivaStudio
+# 成熟数据库工具的 AI 功能横向对比 —— DBeaver / DBX / DataGrip / Navicat / TablePlus / Cursor vs VivaStudio
 
 > 分析日期：2026-11-25。**所有产品侧事实来自官方一手资料**（文档、发布公告、官网，逐条附 URL）；VivaStudio 侧以当前工作区源码为准。
 > 配套：[dbeaver-ai-comparison.md](dbeaver-ai-comparison.md)（DBeaver CE/PRO 边界的细项）。
 >
-> 注意名称：**DBX（`dbxio.com`，[github.com/t8y2/dbx](https://github.com/t8y2/dbx)）** 与 **dbx Studio（`dbxstudio.com`）是两个不同产品**，后者主打「本地优先、零云」。两者都纳入对比。
+> 注意名称：**DBX（`dbxio.com`，[github.com/t8y2/dbx](https://github.com/t8y2/dbx)）** 与 **dbx Studio（`dbxstudio.com`）是两个不同产品**，后者主打「本地优先、零云」。两者都纳入对比。第二轮补充了 [JetBrains DataGrip](https://www.jetbrains.com/help/ai-assistant/chat-mode.html)、[Navicat](https://navicat.com/products/ai-assistant?product=navicat-premium)、[TablePlus](https://www.tableplus.com/docs/llm-plugin)、[Cursor](https://cursor.com/for/data-science) 的官方文档。
 
 ---
 
@@ -40,6 +40,17 @@
 | 请求审计日志 | ✅ debug log | ⚠️ 文档提示别分享 debug log | 零遥测 | ❌ **未做** |
 
 来源：[DBX AI Assistant](https://dbxio.com/en/docs/ai-assistant)、[DBX 产品总览](https://dbxio.com/en)、[dbx Studio 官网](https://www.dbxstudio.com/)、[DBeaver AI assistance 25.2](https://dbeaver.com/docs/dbeaver/25.2/AI-Smart-Assistance/)、[DBeaver PRO 25.1 公告](https://dbeaver.com/?p=524714/)。
+
+### 1.1 第二轮补充：另外四款产品的独特设计
+
+| 产品 | 独有/领先设计 | 我们的状态 | 来源 |
+|---|---|---|---|
+| **JetBrains DataGrip** | `@dbObject:` 附加表/库到 chat（2025.2+）；2026.1+ **"mention database context"**——SQL 片段创建文件时自动关联数据源/schema；`@selection` / `@problems` / `@localChanges` 等丰富上下文类别；**附加数据库对象默认要确认**，可设为总是允许 | ❌ 无 `@` 引用、无确认；我们的目录只在后台拼接 | [Chat with AI / AI Assistant](https://www.jetbrains.com/help/ai-assistant/chat-mode.html)、[DataGrip AI Assistant](https://www.jetbrains.com/zh-cn/help/datagrip/ai-assistant-in-jetbrains-ides.html) |
+| **Navicat Premium** | **跨模型响应对比**（同一问题并排看不同模型的答案）；**Chat forking**（从某轮分叉新会话，不丢原线程）；**In-Grid Fill with AI**（在结果网格里按上下文生成/翻译/填充数据）；**AI 表设计与自动注释**；SQL 变更**并排 diff 审查**后才执行 | ❌ 全部未做；其中"多模型对比"与"会话分叉"是低成本可借鉴项 | [Navicat AI Assistant](https://navicat.com/products/ai-assistant?product=navicat-premium)、[Query Editing](https://navicat.com/products/query-editing?product=navicat-for-redis) |
+| **TablePlus** | `@` 勾选表后把 **CREATE 语句**加入上下文；SQL 块带 Copy / Run 按钮；**只读查询直接跑、写操作需 Approve SQL 且明确显示目标库**；MCP Server 提供细粒度 token（Read Only / Read & Write / Full / 按连接 Custom）并可撤销；**Activity 页展示 MCP 客户端请求** | 部分：我们只发"列清单"而非 CREATE；从不自动执行（比其默认更安全）；无 MCP | [TablePlus LLM Plugin](https://www.tableplus.com/docs/llm-plugin)、[TablePlus 中文首页](https://tableplus.com/zh) |
+| **Cursor** | 通篇以 **MCP + 扩展**把数据库接进 Agent；通过 `.sql` 文件让 AI 索引可复用查询模式；**查询优化与索引建议**走 Agent 而非专用 UI | 我们走独立客户端路线，无代码库/文件概念；属产品取舍 | [Cursor for Data Science](https://cursor.com/for/data-science) |
+
+**共同趋势**（六家一致）：① `@` 显式引用对象；② 上下文绑定/审批；③ 只读默认 + 写操作显式确认；④ 从"生成"扩展到解释、修复、优化；⑤ 多模型/可替换引擎。我们已满足 ③ 的一半（从不自动执行），①②④⑤ 均有明确缺口。
 
 ---
 
@@ -96,6 +107,10 @@ DBeaver PRO 也有类似上下文开关（FK、唯一键/索引、JOIN 规则、
 | 3 | **首次发送元数据确认 + 请求审计** | DBeaver mandatory consent / debug log | 安全合规缺口 |
 | 4 | **SQL 生成后的 Explain / Fix** | DBeaver PRO、DBX repair | `errloc.go` 现成 |
 | 5 | `@ai` 编辑器命令 | DBeaver CE 有 | 低工作量 |
+| 6 | **跨模型响应对比 + 会话分叉** | Navicat（同一问题并排对比、从某轮 fork）| provider 层已抽象，UI 工作量为主 |
+| 7 | **上下文带 CREATE 语句 / SQL 优化建议** | TablePlus（CREATE 上下文）、Cursor（索引与优化建议）| `ddlgen.go`、`plan_diff.go` 现成 |
+
+> 注：②中的"上下文带 CREATE 语句"与第 7 项相关——TablePlus 的做法是把表的 CREATE 语句（而非仅列清单）加入上下文，这对生成准确 DDL/方言 SQL 的价值高于列名列表。
 
 ---
 
@@ -109,3 +124,10 @@ DBeaver PRO 也有类似上下文开关（FK、唯一键/索引、JOIN 规则、
 - [DBeaver PRO 25.1 AI 公告](https://dbeaver.com/?p=524714/)
 - [DBeaver AI for SQL Coding（`@ai` 与一次性请求边界）](https://dbeaver.com/?p=580993)
 - [DBeaver Ultimate Release Notes 26.1 / 26.2](https://dbeaver.com/dbeaver-ultimate-release-notes/)
+- [JetBrains AI Assistant Chat（`@dbObject:`、上下文类别、附加确认）](https://www.jetbrains.com/help/ai-assistant/chat-mode.html)
+- [JetBrains DataGrip AI Assistant（中文，2025.2/2026.1 能力）](https://www.jetbrains.com/zh-cn/help/datagrip/ai-assistant-in-jetbrains-ides.html)
+- [Navicat AI Assistant（跨模型对比、会话分叉、Fill with AI、AI 表设计）](https://navicat.com/products/ai-assistant?product=navicat-premium)
+- [Navicat Query Editing（Ask AI、diff 审查、Visual Explain）](https://navicat.com/products/query-editing?product=navicat-for-redis)
+- [TablePlus LLM Plugin（CREATE 上下文、Approve SQL、MCP token 权限、Activity）](https://www.tableplus.com/docs/llm-plugin)
+- [TablePlus 官网（AI + MCP 安全模式）](https://tableplus.com/zh)
+- [Cursor for Data Science（MCP/扩展、SQL 优化与索引建议）](https://cursor.com/for/data-science)
