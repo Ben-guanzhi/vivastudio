@@ -213,6 +213,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **JOIN 条件自动建议**：VQB 的 JOIN 条件旁「自动建议」——从已加载的外键与用户声明的**虚拟外键**推导两表间的条件。**双向识别**：外键声明在主表（users → orders）或关联表（orders → users）都能用，方向相反时自动换位，条件始终主表在前；**复合键**生成 AND 连接的成对条件；两表间无外键时明确说「没有（展开两表可加载）」而不编造。填入后标注来源（键名 + 两表），用户可判断可信度（`joinhint.go`、`joinhint_test.go`）。
 
+- **SignatureHelp 函数签名提示**（LSP 第三块）：光标在函数括号内时，编辑器下方显示 `COUNT(expr)` 这样的签名行，并**用【】高亮当前参数**——输入 `SUBSTRING(email, 2` 时光标在 `start` 上，提示一目了然。实现要点：**嵌套调用显示最内层**（`LOWER` 闭合后回到 `COUNT`，与所有编辑器一致）；**字符串里的逗号不是参数分隔符**（`COALESCE(note, 'a,b', 'c')` 的第二段才是 fallback）；未知函数与已闭合的调用不显示（编一个签名就是撒谎）。签名表只收通用 SQL 函数（COUNT/SUM/UPPER/SUBSTRING/COALESCE…，参数用文字描述而非类型——各引擎类型不一致，但"COUNT 取什么"是一致的）。编辑器下方一行随光标实时刷新（`sqlsig.go`、`sqlsig_test.go`）。
+
 - **补全的语法位置感知**（LSP 第二块）：`sqlscan.go` 轻量扫描器跟踪字符串字面量（含 `''` 转义）、行/块注释、括号深度与所在子句。**字符串与注释内不弹**——那里的字符是数据或散文，弹出表名会插进字面量里（真缺陷：`WHERE name = 'J` 原本会给出候选）。聚合函数参数（`COUNT(`、`SUM(` 等）与 `INSERT INTO t (` 列表只给**该表的列**，其他表的列不漏入；`ORDER BY`/`GROUP BY` 独立上下文。关键词只在词边界识别（`FROMX` 不是 `FROM`，字符串里的 `from` 不设子句）。8 个扫描测试 + 4 个补全测试钉住全部行为（`sqlscan.go`、`sqlscan_test.go`）。
 
 - **补全的悬浮参数提示**：补全列表每项右侧显示**该列的声明类型与注释**（"id" 和 "created_at" 光看名字分不出谁是时间戳），来源是目录里已展开的列——**没展开就没有类型，提示就留空，绝不猜**；限定名候选（`u.id`）解析到同一列。单元格值面板同样显示列类型与注释（"2026-01-02" 只看文本分不清是日期、字符串还是时间戳）。**结果网格的列头悬浮提示也已做**：`viva-local` 新增 `TableSpec.HeaderTooltips []string`（每列一条提示，空 = 无），表头命中改用 `HitWithOptions` 携带 Hint；`frame.paintTooltip` 的守卫同步放宽——`components.HoverTooltip` 的文档本就说「Hint 声明在 hit 上」，但 frame 守卫只认 frame 元素，canvas 绘制的表头被拦下（守卫与组件层文档不一致）。结果网格与数据浏览网格都已接上：hover 列头即见类型与注释；目录里没有的列提示为空、绝不编造（渲染测试验证 Hint 真的到达 hit：`headertooltip_render_test.go`）。（`completehint.go`、`completehint_test.go`、`cellhint_test.go`、`headertooltip_test.go`）

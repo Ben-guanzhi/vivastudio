@@ -3916,6 +3916,23 @@ func (m *model) editorText() string {
 	return m.query.Text()
 }
 
+// textBeforeCaret is the part of the editor's text before the caret: what a
+// caret-position feature (the signature help) reads.
+func (m *model) textBeforeCaret() string {
+	if m.queryEditor == nil {
+		return m.query.Text()
+	}
+	runes := []rune(m.queryEditor.String())
+	caret := m.queryEditor.Caret()
+	if caret < 0 {
+		caret = 0
+	}
+	if caret > len(runes) {
+		caret = len(runes)
+	}
+	return string(runes[:caret])
+}
+
 // completeChoose applies the chosen candidate and closes the popup. The
 // splice is pure (applyChoice); SetText hands the whole string back to the
 // bound Field, whose editor keeps it undo-able as one replacement. A dot

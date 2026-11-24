@@ -479,6 +479,15 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			ui.Text(c, fmt.Sprintf("%d/%d", m.consoleIdx+1, len(m.consoles))).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 		})
 		editor := ui.TextArea(c, &m.query, "SQL", tr("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全")).Grow(1).FillWidth().Mono()
+		// Signature help (LSP's signatureHelp): while the caret is inside a
+		// function call, the line below shows the signature with the ACTIVE
+		// argument marked — no pop-up, no flicker, just a line that follows
+		// the caret.
+		if h, ok := signatureAt(m.textBeforeCaret()); ok {
+			if line := signatureText(h); line != "" {
+				ui.Text(c, line).FontSize(11).Mono().Color(c.Theme().Accent)
+			}
+		}
 		// The running-query panel: what is running, for how long, and the
 		// stop button. It sits above the editor, so it shows whatever tab
 		// the user is on.
