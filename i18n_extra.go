@@ -677,4 +677,7 @@ func init() {
 	add("没有可用的 JOIN 建议", "No JOIN suggestion available")
 	add("目录里没有这两张表之间的外键（展开两表可加载）；请手写 JOIN 条件", "The catalog has no foreign key between these two tables (expand them to load one); write the condition by hand")
 	add("虚拟外键", "Virtual FK")
+	add("未闭合的字符串：后面的内容都在字面量里（补一个 ' 结束它）", "Unclosed string: everything after this is inside the literal (add a ' to end it)")
+	add("未闭合的块注释：/* 之后没有对应的 */", "Unclosed block comment: no */ after the /*")
+	add("有 %d 个未闭合的括号", "%d unclosed parenthesis(es)")
 }

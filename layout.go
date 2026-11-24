@@ -479,14 +479,20 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			ui.Text(c, fmt.Sprintf("%d/%d", m.consoleIdx+1, len(m.consoles))).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 		})
 		editor := ui.TextArea(c, &m.query, "SQL", tr("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全")).Grow(1).FillWidth().Mono()
-		// Signature help (LSP's signatureHelp): while the caret is inside a
-		// function call, the line below shows the signature with the ACTIVE
-		// argument marked — no pop-up, no flicker, just a line that follows
-		// the caret.
-		if h, ok := signatureAt(m.textBeforeCaret()); ok {
+		// LSP-style live hints under the editor. Signature help and syntax
+		// diagnostics read the SAME text-before-caret, so they can never
+		// disagree about what the scanner saw.
+		beforeCaret := m.textBeforeCaret()
+		if h, ok := signatureAt(beforeCaret); ok {
 			if line := signatureText(h); line != "" {
 				ui.Text(c, line).FontSize(11).Mono().Color(c.Theme().Accent)
 			}
+		}
+		// The client-side diagnostics: an unclosed string, block comment or
+		// parenthesis. The server's parse error for these lands far from the
+		// cause, so say it here where the user is typing.
+		if line := syntaxDiagnosticLine(beforeCaret); line != "" {
+			ui.Text(c, line).FontSize(11).Color(c.Theme().Danger)
 		}
 		// The running-query panel: what is running, for how long, and the
 		// stop button. It sits above the editor, so it shows whatever tab
