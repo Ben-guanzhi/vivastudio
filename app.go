@@ -630,6 +630,12 @@ type model struct {
 	cellViewerBlob   []byte
 	cellViewerIsBlob bool
 	cellViewerHex    bool
+	// cellViewerImage is a third view for a BLOB that is a PNG/JPEG: the
+	// framework already has a bitmap control, so the decoded picture needs no
+	// renderer changes.
+	cellViewerImage    bool
+	cellViewerBitmap   gfx.Bitmap
+	cellViewerHasImage bool
 
 	// foldersOpen tracks which navigator connection folders are expanded.
 	foldersOpen map[string]bool
@@ -3321,6 +3327,16 @@ func (m *model) openCellViewer() {
 	m.cellViewerText = m.browseData.Rows[sel][m.editCol]
 	m.cellViewerBlob, m.cellViewerIsBlob = blobAt(m.browseData, sel, m.editCol)
 	m.cellViewerHex = m.cellViewerIsBlob
+	// A stored PNG/JPEG gets an image view for free: the framework's bitmap
+	// control renders it, and a non-image BLOB simply leaves this unset.
+	m.cellViewerBitmap, m.cellViewerHasImage = gfx.Bitmap{}, false
+	m.cellViewerImage = false
+	if m.cellViewerIsBlob {
+		if bmp, ok := blobBitmap(m.cellViewerBlob); ok {
+			m.cellViewerBitmap, m.cellViewerHasImage = bmp, true
+			m.cellViewerImage = true
+		}
+	}
 	m.cellViewerOpen = true
 	m.requestRepaint()
 }

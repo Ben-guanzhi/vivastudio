@@ -61,11 +61,18 @@ func (m *model) cellViewerDialog(c ui.C) {
 				ui.Text(c, m.cellViewerCol).FontSize(12).Bold().Grow(1)
 				if m.cellViewerIsBlob {
 					ui.Text(c, fmt.Sprintf(tr("%d 字节"), len(m.cellViewerBlob))).FontSize(10).Muted().Mono()
+					if m.cellViewerHasImage {
+						if ui.Button(c, tr("图片")).Ghost().Small().Clicked() {
+							m.cellViewerImage = true
+						}
+					}
 					if ui.Button(c, tr("十六进制")).Ghost().Small().Clicked() {
 						m.cellViewerHex = true
+						m.cellViewerImage = false
 					}
 					if ui.Button(c, tr("文本")).Ghost().Small().Clicked() {
 						m.cellViewerHex = false
+						m.cellViewerImage = false
 					}
 					if ui.Button(c, tr("保存为文件")).Outline().Small().Clicked() {
 						c.After(func() { m.saveCellBlob() })
@@ -81,11 +88,15 @@ func (m *model) cellViewerDialog(c ui.C) {
 				}
 			})
 			ui.Scroll(c).Height(320).FillWidth().Children(func() {
-				body := m.cellViewerText
-				if m.cellViewerIsBlob && m.cellViewerHex {
-					body, _ = blobHexOrText(m.browseData, m.browseGrid.Selected(), m.editCol, m.cellViewerText)
+				if m.cellViewerImage && m.cellViewerHasImage {
+					ui.Image(c, m.cellViewerBitmap).Width(400).Height(300)
+				} else {
+					body := m.cellViewerText
+					if m.cellViewerIsBlob && m.cellViewerHex {
+						body, _ = blobHexOrText(m.browseData, m.browseGrid.Selected(), m.editCol, m.cellViewerText)
+					}
+					ui.Paragraph(c, body, 500).FontSize(11).Mono()
 				}
-				ui.Paragraph(c, body, 500).FontSize(11).Mono()
 			})
 		})
 	}, func() {
