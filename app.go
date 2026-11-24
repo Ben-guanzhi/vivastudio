@@ -1899,7 +1899,7 @@ func newModel() *model {
 	// an in-flight request when a new one starts.
 	m.aiGen = ui.NewEffectKeyed(func(ctx context.Context, k aiGenKey) (out aiGenerateResult, err error) {
 		defer guardEffect("aigenerate", &err)
-		out, err = aiGenerateWith(ctx, k.provider, k.base, k.model, k.apiKey, k.prompt, 120*time.Second)
+		out, err = aiGenerateWithRetry(ctx, k, 120*time.Second)
 		return out, err
 	})
 	// The dialog's 测试连接: open, then immediately close — the probe only

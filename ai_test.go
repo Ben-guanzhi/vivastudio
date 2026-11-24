@@ -30,6 +30,27 @@ func TestAISchemaContextCappedAndShaped(t *testing.T) {
 	}
 }
 
+func TestAISchemaContextBudgetHonest(t *testing.T) {
+	// A huge table's column list cannot fit the prompt budget: the text must
+	// say so rather than silently sending a truncated schema the model thinks
+	// is complete.
+	many := make([]dbcore.ColumnInfo, 2000)
+	for i := range many {
+		many[i] = dbcore.ColumnInfo{Name: "a_very_long_column_name_" + string(rune('a'+i%26))}
+	}
+	catalog := []schemaNode{{Name: "app", Tables: []tableNode{
+		{Name: "huge", Columns: many},
+		{Name: "small", Columns: []dbcore.ColumnInfo{{Name: "id"}}},
+	}}}
+	ctx := aiSchemaContext(catalog, 100)
+	if len(ctx) > aiSchemaBudget+200 {
+		t.Fatalf("the schema context is %d bytes, budget %d", len(ctx), aiSchemaBudget)
+	}
+	if !strings.Contains(ctx, "omitted") {
+		t.Fatalf("the omitted table was not announced: %q", ctx[len(ctx)-200:])
+	}
+}
+
 func TestAIPromptHasRulesAndSchema(t *testing.T) {
 	p := aiPrompt("列出所有用户", "users(app): id, name")
 	for _, want := range []string{"SQL assistant", "users(app)", "列出所有用户", "SQL:"} {

@@ -223,7 +223,18 @@ func readAllLimited(r io.Reader) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, 2<<20))
 }
 
-// aiGenerateWith calls one provider and returns the SQL it produced.
+// aiAPIError is a provider error that carries its HTTP status. The typed
+// status is what makes automatic retry possible: a 429 (rate limit) or a 5xx
+// is worth retrying, a 400 (bad request or key) is not — and a formatted
+// string cannot tell them apart.
+type aiAPIError struct {
+	Status int
+	Msg    string
+}
+
+func (e *aiAPIError) Error() string { return e.Msg }
+
+// aiGenerateWith calls one provider once and returns the SQL it produced.
 //
 // The provider's answer goes through the same extraction as the local one:
 // models add prose and fences regardless of the instruction, so the SQL is
@@ -253,8 +264,12 @@ func aiGenerateWith(ctx context.Context, k aiProviderKind, base, model, apiKey, 
 	}
 	if resp.StatusCode != http.StatusOK {
 		// The body carries the provider's own explanation; showing it beats a
-		// bare status code.
-		return aiGenerateResult{}, fmt.Errorf("AI 服务返回 %d：%s", resp.StatusCode, firstLine(string(raw)))
+		// bare status code. The status travels on the typed error so the
+		// caller can retry only what is safe to retry.
+		return aiGenerateResult{}, &aiAPIError{
+			Status: resp.StatusCode,
+			Msg:    fmt.Sprintf("AI 服务返回 %d：%s", resp.StatusCode, firstLine(string(raw))),
+		}
 	}
 	text, err := aiParseResponse(k, raw)
 	if err != nil {

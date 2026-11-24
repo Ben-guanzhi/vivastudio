@@ -75,31 +75,66 @@ func (m *model) aiModelName() string {
 	return aiDefaultModel
 }
 
+// aiSchemaBudget is the character budget of the schema block in a prompt.
+// Roughly 8k tokens at typical SQL name density: enough for a real schema,
+// small enough not to crowd the question out of a 32k context. Pi's
+// compaction is a full agent-loop system; for one SQL generation a budget and
+// an honest "N tables omitted" line are the proportionate answer.
+const aiSchemaBudget = 8000
+
 // aiSchemaContext renders the loaded catalog as compact schema text for the
 // prompt: tables with their columns, capped so a 500-table catalog does not
 // become a 100k-token prompt. The navigator's expanded tables come first —
 // they are the ones the user has been looking at.
+//
+// When the budget is hit, the text says how many tables were left out rather
+// than silently truncating: a model told "use only the listed tables" must
+// know the list is partial.
 func aiSchemaContext(catalog []schemaNode, maxTables int) string {
 	var b strings.Builder
 	count := 0
+	omitted := 0
+	// Count everything the budget cannot include, up front. The two limits
+	// (table count and character budget) are independent; whichever binds
+	// first decides what the model sees.
+	total := 0
+	for _, s := range catalog {
+		total += len(s.Tables)
+	}
 	for _, s := range catalog {
 		for _, t := range s.Tables {
 			if count >= maxTables {
-				return b.String()
+				omitted = total - count
+				break
 			}
-			cols := make([]string, 0, len(t.Columns))
-			for _, c := range t.Columns {
-				cols = append(cols, c.Name)
+			line := aiSchemaLine(s.Name, t)
+			if len(line) > aiSchemaBudget-b.Len() {
+				omitted = total - count
+				break
 			}
-			if len(cols) == 0 {
-				fmt.Fprintf(&b, "%s(%s): (columns not loaded)\n", t.Name, s.Name)
-			} else {
-				fmt.Fprintf(&b, "%s(%s): %s\n", t.Name, s.Name, strings.Join(cols, ", "))
-			}
+			b.WriteString(line)
 			count++
 		}
+		if omitted > 0 {
+			break
+		}
+	}
+	if omitted > 0 {
+		fmt.Fprintf(&b, "(%d more tables omitted — prompt budget reached)\n", omitted)
 	}
 	return b.String()
+}
+
+// aiSchemaLine renders one table's schema line.
+func aiSchemaLine(schema string, t tableNode) string {
+	cols := make([]string, 0, len(t.Columns))
+	for _, c := range t.Columns {
+		cols = append(cols, c.Name)
+	}
+	if len(cols) == 0 {
+		return fmt.Sprintf("%s(%s): (columns not loaded)\n", t.Name, schema)
+	}
+	return fmt.Sprintf("%s(%s): %s\n", t.Name, schema, strings.Join(cols, ", "))
 }
 
 // aiPrompt is the whole prompt: the instruction, the schema the question is
