@@ -158,25 +158,64 @@ func aiSchemaContextForRefs(catalog []schemaNode, maxTables int, refs []aiRef) (
 	return aiSchemaContext(filtered, maxTables), names
 }
 
-// aiSchemaLine renders one table's schema line.
+// aiSchemaLine renders one table's schema line. The foreign keys go along
+// when the navigator has loaded them: DBeaver PRO's setting "Send foreign
+// keys information" exists because relationships are what make a multi-table
+// JOIN accurate. A table not expanded has no keys to send — silence, not a
+// guess.
 func aiSchemaLine(schema string, t tableNode) string {
 	cols := make([]string, 0, len(t.Columns))
 	for _, c := range t.Columns {
 		cols = append(cols, c.Name)
 	}
+	var b strings.Builder
 	if len(cols) == 0 {
-		return fmt.Sprintf("%s(%s): (columns not loaded)\n", t.Name, schema)
+		fmt.Fprintf(&b, "%s(%s): (columns not loaded)\n", t.Name, schema)
+	} else {
+		fmt.Fprintf(&b, "%s(%s): %s\n", t.Name, schema, strings.Join(cols, ", "))
 	}
-	return fmt.Sprintf("%s(%s): %s\n", t.Name, schema, strings.Join(cols, ", "))
+	for _, fk := range t.Foreigns {
+		if len(fk.Columns) == 0 || fk.RefTable == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "  FK %s(%s) -> %s(%s)\n",
+			t.Name, strings.Join(fk.Columns, ","), fk.RefTable, strings.Join(fk.RefColumns, ","))
+	}
+	return b.String()
+}
+
+// aiPromptOptions are the user-level rules that shape a generation.
+type aiPromptOptions struct {
+	// Instructions are global rules injected into every request ("naming
+	// rules, time zone, soft-delete conventions, production constraints" in
+	// DBX's words). They are the USER's, not the model's, so they belong at
+	// the top of the prompt.
+	Instructions string
+	// ReadOnly tells the model the connection forbids writes: DBeaver 26.1
+	// passes this through the system prompt so generated SQL respects the
+	// database's actual permissions.
+	ReadOnly bool
 }
 
 // aiPrompt is the whole prompt: the instruction, the schema the question is
 // about, and the question. The schema comes from the catalog the user
 // already loaded — the model sees the same names the tree shows.
 func aiPrompt(question, schemaContext string) string {
+	return aiPromptWith(question, schemaContext, aiPromptOptions{})
+}
+
+// aiPromptWith builds the prompt from the question, the (possibly narrowed)
+// schema and the user's global instructions.
+func aiPromptWith(question, schemaContext string, opts aiPromptOptions) string {
 	var b strings.Builder
 	b.WriteString("You are a SQL assistant. Write ONE SQL statement that answers the question.\n")
 	b.WriteString("Rules: use only the tables and columns listed; quote identifiers with double quotes; end with a semicolon; answer with the SQL only, no explanations.\n")
+	if opts.ReadOnly {
+		b.WriteString("The connection is READ-ONLY: produce a SELECT or another read statement only; never INSERT, UPDATE, DELETE or DDL.\n")
+	}
+	if rules := strings.TrimSpace(opts.Instructions); rules != "" {
+		b.WriteString("\nUser instructions (follow these):\n" + rules + "\n")
+	}
 	if strings.TrimSpace(schemaContext) != "" {
 		b.WriteString("\nSchema:\n" + schemaContext + "\n")
 	}

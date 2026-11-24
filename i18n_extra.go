@@ -709,4 +709,7 @@ func init() {
 	add("上次引用：", "Last references: ")
 	add("未找到引用的表", "Referenced tables not found")
 	add("例如：@users 最近 10 条订单及其用户名", "e.g. @users last 10 orders with user names")
+	add("全局指令（每次请求都会带上）", "Global instructions (sent with every request)")
+	add("例如：使用 snake_case；时间用 UTC；软删除用 deleted_at", "e.g. use snake_case; times in UTC; soft delete via deleted_at")
+	add("当前连接只读：生成时会自动要求模型只写读语句。", "This connection is read-only: the model is asked to produce read statements only.")
 }

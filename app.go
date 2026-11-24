@@ -892,6 +892,10 @@ type model struct {
 	// aiLastRefs are the tables explicitly @-mentioned in the last prompt.
 	aiTarget   aiTarget
 	aiLastRefs []string
+	// aiInstructions are the user's global rules injected into every AI
+	// generation (DBX's "global instructions"). Session-scoped, like the
+	// conversation: not a setting to persist.
+	aiInstructions string
 
 	xferOpen     bool
 	xferDstConn  string

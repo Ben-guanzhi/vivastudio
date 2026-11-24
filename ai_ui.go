@@ -68,6 +68,14 @@ func (m *model) aiDialog(c ui.C) {
 					ui.Text(c, tr("已保存 API Key（显示为空即已设置）")).FontSize(10).Muted()
 				}
 			}
+			// Global instructions ride EVERY request: naming rules, time
+			// zone, soft-delete conventions, production constraints. DBX
+			// and DBeaver PRO both expose this; session-scoped here.
+			ui.Text(c, tr("全局指令（每次请求都会带上）")).FontSize(10).Bold().Muted()
+			ui.TextArea(c, &m.aiInstructions, tr("例如：使用 snake_case；时间用 UTC；软删除用 deleted_at"), "").Height(56).Grow(1).FillWidth()
+			if conn := m.activeConn(); conn != nil && conn.readOnly {
+				ui.Text(c, tr("当前连接只读：生成时会自动要求模型只写读语句。")).FontSize(10).Muted()
+			}
 			models, modelErr := aiListModels(m.aiURL())
 			if modelErr != nil || len(models) == 0 {
 				ui.Text(c, tr("AI 服务不可达或没有已下载的模型（本地 ollama：ollama pull <模型>）。")).FontSize(10).Muted()
@@ -233,9 +241,19 @@ func (m *model) aiRun() {
 	m.aiTarget = m.currentAITarget()
 	// The prompt differs per protocol: the local runtime takes one prompt
 	// string, while the cloud providers take the instruction separately.
-	prompt := aiPrompt(question, schemaCtx)
+	opts := aiPromptOptions{Instructions: m.aiInstructions}
+	if conn := m.activeConn(); conn != nil {
+		opts.ReadOnly = conn.readOnly
+	}
+	prompt := aiPromptWith(question, schemaCtx, opts)
 	if m.aiProviderKind() != aiProviderOllama {
 		prompt = question + "\n\n" + schemaCtx
+		if opts.Instructions != "" {
+			prompt = opts.Instructions + "\n\n" + prompt
+		}
+		if opts.ReadOnly {
+			prompt = "READ-ONLY connection: answer with a read statement only.\n\n" + prompt
+		}
 	}
 	m.aiGenSeq++
 	m.aiGenKey = aiGenKey{
