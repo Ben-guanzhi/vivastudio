@@ -143,6 +143,10 @@ type settings struct {
 	// 偏好设置 dialog's 引擎与插件 section). Precedence: an environment
 	// declaration wins, then this, then the bundled auto-registration.
 	PluginPaths map[string]string `json:"pluginPaths,omitempty"`
+	// PluginCatalogURL points at the JSON catalog the plugin manager reads.
+	// Empty disables the catalog: no network request is made unless the user
+	// names a source, which keeps a desktop client from phoning home.
+	PluginCatalogURL string `json:"pluginCatalogUrl,omitempty"`
 	// Recursive-style per-action key overrides. An action absent from this
 	// map uses its built-in chord (shortcutDefaults); a default is removed
 	// rather than stored, so resetting is one map clear.

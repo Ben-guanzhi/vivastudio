@@ -1,0 +1,200 @@
+package main
+
+// plugincatalog_test.go — the plugin catalog and its download. The security
+// contract is the one that matters: a file whose SHA-256 does not match the
+// catalog must never take the final name, because the registry trusts that
+// name.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParsePluginCatalog(t *testing.T) {
+	good := `{"plugins":[
+		{"engine":"MYSQL","version":"1.2.0","os":"windows","arch":"amd64",
+		 "url":"https://example.test/p.exe","sha256":"` + strings.Repeat("a", 64) + `"}
+	]}`
+	entries, err := parsePluginCatalog([]byte(good))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d", len(entries))
+	}
+	e := entries[0]
+	if e.Engine != "mysql" || e.OS != "windows" {
+		t.Fatalf("entry not normalized: %+v", e)
+	}
+	// With no explicit args the engine name is the argument the generic
+	// SQL plugin expects.
+	if len(e.Args) != 1 || e.Args[0] != "mysql" {
+		t.Fatalf("args = %v", e.Args)
+	}
+}
+
+func TestParsePluginCatalogRefusesUnverifiable(t *testing.T) {
+	cases := map[string]string{
+		"no engine":  `{"plugins":[{"version":"1","url":"u","sha256":"` + strings.Repeat("a", 64) + `"}]}`,
+		"no url":     `{"plugins":[{"engine":"mysql","sha256":"` + strings.Repeat("a", 64) + `"}]}`,
+		"short hash": `{"plugins":[{"engine":"mysql","url":"u","sha256":"abc"}]}`,
+		"non-hex":    `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + strings.Repeat("z", 64) + `"}]}`,
+	}
+	for name, doc := range cases {
+		if _, err := parsePluginCatalog([]byte(doc)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+func TestSelectCatalogEntry(t *testing.T) {
+	entries := []catalogEntry{
+		{Engine: "mysql", OS: "linux", Arch: "amd64", URL: "l", SHA256: strings.Repeat("a", 64)},
+		{Engine: "mysql", OS: "windows", Arch: "amd64", URL: "w", SHA256: strings.Repeat("b", 64)},
+	}
+	got, ok := selectCatalogEntry(entries, "mysql", "windows", "amd64")
+	if !ok || got.URL != "w" {
+		t.Fatalf("windows pick = %+v, ok=%v", got, ok)
+	}
+	got, ok = selectCatalogEntry(entries, "MYSQL", "linux", "amd64")
+	if !ok || got.URL != "l" {
+		t.Fatalf("linux pick = %+v, ok=%v", got, ok)
+	}
+	// A platform with no build must not silently take another one.
+	if _, ok := selectCatalogEntry(entries, "mysql", "darwin", "arm64"); ok {
+		t.Fatal("a missing platform matched")
+	}
+	if _, ok := selectCatalogEntry(entries, "postgres", "windows", "amd64"); ok {
+		t.Fatal("a missing engine matched")
+	}
+}
+
+func TestIsNewerVersion(t *testing.T) {
+	cases := []struct {
+		current, candidate string
+		want               bool
+	}{
+		{"", "1.0.0", true}, // nothing installed
+		{"1.0.0", "1.0.1", true},
+		{"1.0.1", "1.0.0", false},
+		{"1.2", "1.10", true}, // numeric, not lexical
+		{"1.2.0", "1.2", false},
+		{"1.2.0", "1.2.0", false},     // equal is not newer
+		{"1.2.0", "1.2.0-rc1", false}, // a pre-release does not read as newer
+	}
+	for _, tc := range cases {
+		if got := isNewerVersion(tc.current, tc.candidate); got != tc.want {
+			t.Errorf("isNewerVersion(%q,%q) = %v, want %v", tc.current, tc.candidate, got, tc.want)
+		}
+	}
+}
+
+func TestPluginFileName(t *testing.T) {
+	got := pluginFileName(catalogEntry{Engine: "mysql", Version: "1.2.0", OS: "windows", Arch: "amd64"})
+	if got != "viva-sqlplugin-mysql-1.2.0-windows-amd64.exe" {
+		t.Fatalf("name = %q", got)
+	}
+	// A non-Windows build carries no extension.
+	got = pluginFileName(catalogEntry{Engine: "mysql", Version: "1.2.0", OS: "linux", Arch: "arm64"})
+	if got != "viva-sqlplugin-mysql-1.2.0-linux-arm64" {
+		t.Fatalf("name = %q", got)
+	}
+}
+
+// TestDownloadPluginVerifiesBeforeInstall is the security test: the served
+// bytes do not match the catalog hash, so the download must fail AND leave
+// no file under the final name.
+func TestDownloadPluginVerifiesBeforeInstall(t *testing.T) {
+	dir := t.TempDir()
+	body := []byte("not the plugin you expected")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	entry := catalogEntry{
+		Engine: "mysql", Version: "1.0.0", OS: "windows", Arch: "amd64",
+		URL: srv.URL, SHA256: strings.Repeat("0", 64), // wrong on purpose
+	}
+	_, err := downloadPlugin(context.Background(), srv.Client(), entry, dir)
+	if err == nil {
+		t.Fatal("a hash mismatch was accepted")
+	}
+	final := filepath.Join(dir, pluginFileName(entry))
+	if _, statErr := os.Stat(final); !os.IsNotExist(statErr) {
+		t.Fatalf("a corrupt download took the final name %s", final)
+	}
+	// And no temporary file is left behind either.
+	left, _ := filepath.Glob(filepath.Join(dir, ".download-*"))
+	if len(left) != 0 {
+		t.Fatalf("temporary files left behind: %v", left)
+	}
+}
+
+// TestDownloadPluginInstallsVerifiedFile covers the happy path.
+func TestDownloadPluginInstallsVerifiedFile(t *testing.T) {
+	dir := t.TempDir()
+	body := []byte("a plugin binary")
+	sum := sha256.Sum256(body)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	entry := catalogEntry{
+		Engine: "mysql", Version: "1.0.0", OS: "windows", Arch: "amd64",
+		URL: srv.URL, SHA256: hex.EncodeToString(sum[:]),
+	}
+	path, err := downloadPlugin(context.Background(), srv.Client(), entry, dir)
+	if err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read installed: %v", err)
+	}
+	if string(got) != string(body) {
+		t.Fatal("the installed bytes differ from the served bytes")
+	}
+}
+
+// TestDownloadPluginRefusesHTTPError pins the status check: a 404 is a
+// failure, not an empty plugin.
+func TestDownloadPluginRefusesHTTPError(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	_, err := downloadPlugin(context.Background(), srv.Client(), catalogEntry{
+		Engine: "mysql", Version: "1", URL: srv.URL, SHA256: strings.Repeat("0", 64),
+	}, dir)
+	if err == nil {
+		t.Fatal("a 404 was accepted")
+	}
+}
+
+// TestFetchPluginCatalog parses a catalog served over HTTP.
+func TestFetchPluginCatalog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[
+			{"engine":"postgres","version":"2.0","os":"linux","arch":"amd64",
+			 "url":"https://example.test/p","sha256":"` + strings.Repeat("a", 64) + `"}
+		]}`))
+	}))
+	defer srv.Close()
+	entries, err := fetchPluginCatalog(context.Background(), srv.Client(), srv.URL)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Engine != "postgres" {
+		t.Fatalf("entries = %+v", entries)
+	}
+}

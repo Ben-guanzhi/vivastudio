@@ -978,6 +978,17 @@ type model struct {
 	dbListKey     dbKey
 	dbListState   *ui.EffectState[[]databaseInfo, dbKey]
 
+	// The plugin manager: read a catalog, download a build, register it.
+	plugOpen       bool
+	plugLoading    bool
+	plugErr        string
+	plugEntries    []catalogEntry
+	plugInstalling string
+	plugCatKey     plugCatKey
+	plugCat        *ui.EffectState[[]catalogEntry, plugCatKey]
+	plugDlKey      plugDlKey
+	plugDl         *ui.EffectState[string, plugDlKey]
+
 	// KV (Redis) browser: pattern-driven SCAN pages, one selected key's value,
 	// and the key admin ops (delete/rename/TTL).
 	kvPattern       string
@@ -1747,6 +1758,19 @@ func newModel() *model {
 		}
 		return parseDatabaseRows(view.Rows), nil
 	})
+	// The plugin manager: read the catalog, then download one verified build.
+	m.plugCat = ui.NewEffectKeyed(func(ctx context.Context, k plugCatKey) (out []catalogEntry, err error) {
+		defer guardEffect("plugincatalog", &err)
+		return fetchPluginCatalog(ctx, nil, k.url)
+	})
+	m.plugDl = ui.NewEffectKeyed(func(ctx context.Context, k plugDlKey) (path string, err error) {
+		defer guardEffect("plugindownload", &err)
+		dir, err := pluginInstallDir()
+		if err != nil {
+			return "", err
+		}
+		return downloadPlugin(ctx, nil, k.entry(), dir)
+	})
 	// The row-level data comparison: read both sides (paged, capped), derive
 	// the key columns from the left table's primary key, and diff.
 	m.cmp = ui.NewEffectKeyed(func(ctx context.Context, k cmpKey) (o rowDiffReport, err error) {
@@ -2182,6 +2206,27 @@ func (m *model) adopt() {
 			m.dbListErr = firstLine(err.Error())
 		} else {
 			m.dbListItems, m.dbListErr = items, ""
+		}
+		m.requestRepaint()
+	}
+	// The plugin catalog lands: offer its entries.
+	if entries, err, ok := m.plugCat.Take(); ok {
+		m.plugLoading = false
+		if err != nil {
+			m.plugErr = firstLine(err.Error())
+		} else {
+			m.plugEntries, m.plugErr = entries, ""
+		}
+		m.requestRepaint()
+	}
+	// A downloaded plugin lands: register it, or say why it was refused.
+	if path, err, ok := m.plugDl.Take(); ok {
+		engine := m.plugDlKey.engine
+		m.plugInstalling = ""
+		if err != nil {
+			m.plugErr = firstLine(err.Error())
+		} else {
+			m.registerDownloadedPlugin(engine, path)
 		}
 		m.requestRepaint()
 	}

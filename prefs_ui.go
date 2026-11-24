@@ -230,6 +230,11 @@ func (m *model) prefsDialog(c ui.C) {
 			// Engines & plugins: one status line per engine plus a custom-path
 			// editor (the driver-manager MVP; env declarations still win).
 			ui.Text(c, tr("引擎与插件")).FontSize(12).Bold().Muted()
+			// The plugin manager reads a catalog and installs verified
+			// builds; the path editor below stays for a local build.
+			if ui.Button(c, tr("插件管理…")).Outline().Small().Clicked() {
+				c.After(func() { m.openPluginManager() })
+			}
 			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(c, tr("引擎")).FontSize(11).Muted().Width(150)
 				ui.Select(c, &m.prefEngine, engineChoices(), engineLabel).Grow(1)

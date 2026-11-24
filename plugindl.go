@@ -1,0 +1,106 @@
+package main
+
+// plugindl.go — fetching a plugin build from the catalog.
+//
+// The order matters and is the point of this file: download to a temporary
+// name, verify its SHA-256, and only then rename it into place. A truncated
+// or tampered download therefore never wears the final name, so the plugin
+// registry can never pick it up.
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// pluginDownloadTimeout bounds one download. A plugin is a few tens of
+// megabytes; a source that cannot deliver it in this window is stalled, not
+// slow.
+const pluginDownloadTimeout = 5 * time.Minute
+
+// downloadPlugin fetches one catalog entry into dir and returns the final
+// path. The file is verified against the catalog's SHA-256 before it is
+// renamed, and a failed verify removes the temporary file.
+func downloadPlugin(ctx context.Context, client *http.Client, e catalogEntry, dir string) (string, error) {
+	if client == nil {
+		client = &http.Client{Timeout: pluginDownloadTimeout}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("创建插件目录：%w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.URL, nil)
+	if err != nil {
+		return "", fmt.Errorf("构造请求：%w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("下载 %s：%w", e.URL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("下载 %s：服务器返回 %s", e.URL, resp.Status)
+	}
+
+	final := filepath.Join(dir, pluginFileName(e))
+	tmp, err := os.CreateTemp(dir, ".download-*")
+	if err != nil {
+		return "", fmt.Errorf("创建临时文件：%w", err)
+	}
+	tmpName := tmp.Name()
+	// Any failure past this point must leave no partial file behind.
+	cleanup := func() { _ = os.Remove(tmpName) }
+
+	if _, err := io.Copy(tmp, resp.Body); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return "", fmt.Errorf("写入下载内容：%w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return "", fmt.Errorf("关闭临时文件：%w", err)
+	}
+	// Verify BEFORE the rename: the final name is what the registry trusts.
+	if err := verifyFileHash(tmpName, e.SHA256); err != nil {
+		cleanup()
+		return "", err
+	}
+	// Windows refuses a rename over an existing file; replacing the target
+	// is the intent (an upgrade).
+	if err := os.Rename(tmpName, final); err != nil {
+		_ = os.Remove(final)
+		if err := os.Rename(tmpName, final); err != nil {
+			cleanup()
+			return "", fmt.Errorf("安装插件到 %s：%w", final, err)
+		}
+	}
+	return final, nil
+}
+
+// fetchPluginCatalog downloads and parses the catalog document.
+func fetchPluginCatalog(ctx context.Context, client *http.Client, url string) ([]catalogEntry, error) {
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("构造请求：%w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("读取插件目录 %s：%w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("读取插件目录 %s：服务器返回 %s", url, resp.Status)
+	}
+	// Cap the document: a catalog is a list, not a payload.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("读取插件目录：%w", err)
+	}
+	return parsePluginCatalog(data)
+}
