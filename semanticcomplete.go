@@ -29,6 +29,13 @@ const (
 	ctxWhere                               // after WHERE / ON / AND / OR: columns
 	ctxAfterDot                            // after alias.: that alias's columns
 	ctxAfterSet                            // after SET: columns
+	// The contexts the scanner adds: a position the keyword search cannot
+	// classify on its own.
+	ctxString        // inside a string literal: nothing to complete
+	ctxComment       // inside a comment: nothing to complete
+	ctxAggregate     // inside COUNT(...) and friends: columns
+	ctxInsertColumns // inside INSERT INTO t (...): that table's columns
+	ctxOrderBy       // after ORDER BY / GROUP BY: columns
 )
 
 // String makes test failures readable.
@@ -44,6 +51,16 @@ func (c completionContext) String() string {
 		return "after-dot"
 	case ctxAfterSet:
 		return "after-set"
+	case ctxString:
+		return "string"
+	case ctxComment:
+		return "comment"
+	case ctxAggregate:
+		return "aggregate"
+	case ctxInsertColumns:
+		return "insert-columns"
+	case ctxOrderBy:
+		return "order-by"
 	}
 	return "general"
 }
@@ -68,6 +85,29 @@ func completeAt(before, after string, catalogTables []string, catalogColumns []c
 	prefix := trailingWord(before)
 	ctx, owner := contextAt(before, aliases)
 
+	// The scan refines the context with what a keyword search cannot see:
+	// the caret may be inside a string or a comment (where nothing can be
+	// completed), inside an INSERT's column list or an aggregate's arguments
+	// (where the enclosing table's columns are what is wanted).
+	scan := scanSQLAt(before)
+	switch {
+	case scan.InString:
+		return completionAt{Context: ctxString, Prefix: prefix}
+	case scan.InComment:
+		return completionAt{Context: ctxComment, Prefix: prefix}
+	case scan.LastFunction != "":
+		ctx = ctxAggregate
+	case scan.LastKeyword == "INSERT" || scan.LastKeyword == "INTO":
+		if scan.ParenDepth >= 1 {
+			ctx = ctxInsertColumns
+			// The INSERT's own table: "INSERT INTO users (" names it between
+			// INTO and the opening parenthesis.
+			owner = insertTargetTable(before)
+		}
+	case scan.LastKeyword == "ORDER" || scan.LastKeyword == "GROUP":
+		ctx = ctxOrderBy
+	}
+
 	var names, keywords []string
 	switch ctx {
 	case ctxFrom:
@@ -75,7 +115,7 @@ func completeAt(before, after string, catalogTables []string, catalogColumns []c
 		names = append(names, aliasNames(aliases)...)
 	case ctxAfterDot:
 		names = append(names, columnCandidates(owner, aliases, catalogColumns)...)
-	case ctxSelectList, ctxWhere, ctxAfterSet:
+	case ctxSelectList, ctxWhere, ctxAfterSet, ctxOrderBy:
 		if owner != "" {
 			names = append(names, columnCandidates(owner, aliases, catalogColumns)...)
 		}
@@ -86,6 +126,23 @@ func completeAt(before, after string, catalogTables []string, catalogColumns []c
 			keywords = append(keywords, "AND", "OR", "IS", "NULL", "IN", "LIKE")
 		}
 		keywords = append(keywords, sqlKeywords...)
+	case ctxAggregate:
+		// An aggregate's argument is a COLUMN. Keywords do not belong inside
+		// COUNT(...), and offering them there would be noise.
+		if owner != "" {
+			names = append(names, columnCandidates(owner, aliases, catalogColumns)...)
+		}
+		for _, c := range catalogColumns {
+			names = append(names, c.Name)
+		}
+	case ctxInsertColumns:
+		// The INSERT's own table: its columns are what the parenthesized
+		// list takes, and nothing else belongs there.
+		names = append(names, columnsOfTableFor(owner, catalogColumns, catalogTables)...)
+	case ctxString, ctxComment:
+		// The characters are data or prose: offering a table name here would
+		// insert it INSIDE the literal.
+		return completionAt{Context: ctx, Prefix: prefix, Candidates: nil}
 	case ctxGeneral:
 		names = append(names, catalogTables...)
 		for _, c := range catalogColumns {
@@ -181,6 +238,27 @@ func aliasNames(aliases map[string]string) []string {
 	out := make([]string, 0, len(aliases))
 	for a := range aliases {
 		out = append(out, a)
+	}
+	return out
+}
+
+// columnsOfTableFor returns one table's column names. The INSERT's
+// parenthesized list takes that table's columns, and nothing else belongs
+// there; a table the catalog does not know yields nothing (SELECT-less
+// columns would be a guess).
+func columnsOfTableFor(table string, catalog []columnInfoLite, tables []string) []string {
+	table = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(table)), "public.")
+	for _, t := range tables {
+		if strings.EqualFold(t, table) || strings.HasSuffix(strings.ToLower(t), "."+table) {
+			table = t
+			break
+		}
+	}
+	var out []string
+	for _, c := range catalog {
+		if strings.EqualFold(c.Table, table) {
+			out = append(out, c.Name)
+		}
 	}
 	return out
 }
