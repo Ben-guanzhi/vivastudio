@@ -3,7 +3,7 @@ module github.com/Ben-guanzhi/vivastudio
 go 1.27.3
 
 require (
-	github.com/Ben-guanzhi/dbcore v0.16.0
+	github.com/Ben-guanzhi/dbcore v0.20.0
 	github.com/vivaui/viva v0.6.5
 	golang.org/x/crypto v0.59.0
 )
@@ -24,10 +24,3 @@ require (
 )
 
 replace github.com/vivaui/viva => ./viva-local
-
-// The MongoDB driver and the Oracle-family metadata capabilities
-// (packages/jobs/synonyms) are not in a published dbcore release yet, so the
-// host builds against the sibling checkout that carries them. Remove this
-// replace once dbcore ships a release with both; the require line above must
-// then name that release.
-replace github.com/Ben-guanzhi/dbcore => ../dbcore

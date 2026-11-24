@@ -3,15 +3,9 @@ module github.com/Ben-guanzhi/vivastudio/cmd/viva-sqlplugin
 go 1.27.3
 
 require (
-	github.com/Ben-guanzhi/dbcore v0.16.0
+	github.com/Ben-guanzhi/dbcore v0.20.0
 	github.com/sijms/go-ora/v2 v2.9.0
 )
-
-// The MongoDB driver (dbcore/mongo) is not in a published dbcore release yet,
-// so the plugin builds against the sibling checkout that carries it. Remove
-// this replace once dbcore ships a release with the driver: the require line
-// above must then name that release.
-replace github.com/Ben-guanzhi/dbcore => ../../../dbcore
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
