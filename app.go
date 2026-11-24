@@ -839,6 +839,9 @@ type model struct {
 	vqbOpenDlg bool
 	vqb        vqbState
 	vqbPreview string
+	// vqbCanvasMode shows the canvas instead of the form. Both edit the same
+	// state, so the SQL they produce is always the same.
+	vqbCanvasMode bool
 	// ai is the local AI assistant's dialog state (question in, SQL out).
 	aiOpenDlg  bool
 	aiQuestion string

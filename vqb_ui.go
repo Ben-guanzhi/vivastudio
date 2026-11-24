@@ -15,53 +15,83 @@ func (m *model) vqbOpen() {
 	m.requestRepaint()
 }
 
+// vqbFormPane renders the keyboard path: the same state as fields. It
+// exists beside the canvas so the builder is usable without a pointer.
+func (m *model) vqbFormPane(c ui.C) {
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, tr("主表")).FontSize(11).Bold().Width(70)
+			ui.Select(c, &m.vqb.MainTable, m.vqbTables(), func(s string) string { return s }).Grow(1)
+			m.vqb.Tick = map[string]bool{}
+			m.vqb.TickSource = m.vqb.MainTable
+		})
+		// The tick list: one checkable row per column of the main table.
+		cols := m.vqbColumns(m.vqb.MainTable)
+		if len(cols) == 0 {
+			ui.Text(c, tr("目录里没有这张表的列——在导航树里展开它之后即可勾选列（当前生成 SELECT *）。")).FontSize(10).Muted()
+		} else {
+			ui.Text(c, tr("列")).FontSize(11).Bold().Muted()
+			ui.Row(c).FillWidth().Gap(6).Children(func() {
+				for _, col := range cols {
+					col := col
+					// The checkbox binds a local: a map index cannot be
+					// addressed, so the click writes the flipped value
+					// back into the tick set.
+					checked := m.vqb.Tick[col]
+					if ui.Checkbox(c, &checked, col).Clicked() {
+						m.vqb.Tick[col] = checked
+					}
+				}
+			})
+		}
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, tr("JOIN 表")).FontSize(11).Bold().Width(70)
+			ui.Select(c, &m.vqb.JoinTable, append([]string{""}, m.vqbTables()...), func(s string) string { return s }).Grow(1)
+		})
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, tr("JOIN 条件")).FontSize(11).Bold().Width(70)
+			ui.TextField(c, &m.vqb.JoinOn, tr("a.id = b.uid"), "").Grow(1)
+		})
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, tr("WHERE")).FontSize(11).Bold().Width(70)
+			ui.TextField(c, &m.vqb.Where, tr("name <> ''"), "").Grow(1)
+		})
+		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(c, tr("ORDER BY")).FontSize(11).Bold().Width(70)
+			ui.TextField(c, &m.vqb.Order, tr("id DESC"), "").Grow(1)
+		})
+	})
+}
+
 // vqbDialog renders the builder. The main table's Select drives the tick
 // list: changing it rebuilds the ticks, because a tick of the old table is
 // meaningless over the new one.
 func (m *model) vqbDialog(c ui.C) {
 	ui.Modal(c, &m.vqbOpenDlg, tr("可视化查询"), func() {
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
+			// The two views of one state: the canvas (boxes and columns you
+			// click) and the form (the same state as fields). Switching does
+			// not change the query — both edit m.vqb.
 			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(c, tr("主表")).FontSize(11).Bold().Width(70)
-				ui.Select(c, &m.vqb.MainTable, m.vqbTables(), func(s string) string { return s }).Grow(1)
-				m.vqb.Tick = map[string]bool{}
-				m.vqb.TickSource = m.vqb.MainTable
+				if ui.Button(c, tr("画布")).Ghost().Small().Clicked() {
+					m.vqbCanvasMode = true
+					m.requestRepaint()
+				}
+				if ui.Button(c, tr("表单")).Ghost().Small().Clicked() {
+					m.vqbCanvasMode = false
+					m.requestRepaint()
+				}
+				ui.Spacer(c)
+				ui.Text(c, m.vqbCanvasSummary()).FontSize(10).Muted()
 			})
-			// The tick list: one checkable row per column of the main table.
-			cols := m.vqbColumns(m.vqb.MainTable)
-			if len(cols) == 0 {
-				ui.Text(c, tr("目录里没有这张表的列——在导航树里展开它之后即可勾选列（当前生成 SELECT *）。")).FontSize(10).Muted()
-			} else {
-				ui.Text(c, tr("列")).FontSize(11).Bold().Muted()
-				ui.Row(c).FillWidth().Gap(6).Children(func() {
-					for _, col := range cols {
-						col := col
-						// The checkbox binds a local: a map index cannot be
-						// addressed, so the click writes the flipped value
-						// back into the tick set.
-						checked := m.vqb.Tick[col]
-						if ui.Checkbox(c, &checked, col).Clicked() {
-							m.vqb.Tick[col] = checked
-						}
-					}
+			if m.vqbCanvasMode {
+				ui.Text(c, m.vqbCanvasHint()).FontSize(10).Muted()
+				ui.Scroll(c).Height(300).FillWidth().Children(func() {
+					m.vqbCanvasPane(c)
 				})
+			} else {
+				m.vqbFormPane(c)
 			}
-			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(c, tr("JOIN 表")).FontSize(11).Bold().Width(70)
-				ui.Select(c, &m.vqb.JoinTable, append([]string{""}, m.vqbTables()...), func(s string) string { return s }).Grow(1)
-			})
-			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(c, tr("JOIN 条件")).FontSize(11).Bold().Width(70)
-				ui.TextField(c, &m.vqb.JoinOn, tr("a.id = b.uid"), "").Grow(1)
-			})
-			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(c, tr("WHERE")).FontSize(11).Bold().Width(70)
-				ui.TextField(c, &m.vqb.Where, tr("name <> ''"), "").Grow(1)
-			})
-			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(c, tr("ORDER BY")).FontSize(11).Bold().Width(70)
-				ui.TextField(c, &m.vqb.Order, tr("id DESC"), "").Grow(1)
-			})
 			if m.vqbPreview != "" {
 				ui.Text(c, m.vqbPreview).FontSize(10).Mono()
 			}
