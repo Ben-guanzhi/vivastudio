@@ -143,6 +143,9 @@ type dbConn struct {
 	pluginID   string
 	// tunnel is the SSH local forward this connection rides (nil = direct).
 	tunnel *sshTunnel
+	// proxy is the SOCKS5/HTTP proxy local forward this connection rides
+	// (nil = direct). It is closed with the connection like the SSH tunnel.
+	proxy *proxyTunnel
 	// isolation is the connection's transaction isolation level, in the
 	// kernel's spelling ("" = the engine's default). It decides how strict
 	// the manual transaction's BEGIN is.
@@ -174,9 +177,9 @@ type dbConn struct {
 // openConnection dials in the caller's goroutine (an Effect), never on the
 // window thread. SQLite and Redis open in-process (their drivers are linked
 // into the binary); every other engine starts or joins the engine's plugin
-// process and opens a connection on it. When the profile asks for SSH, the
-// tunnel comes up first and the engine dials its local end.
-func openConnection(ctx context.Context, p connProfile, password, sshPassword string) (*dbConn, error) {
+// process and opens a connection on it. When the profile asks for SSH or a
+// proxy, the transport comes up first and the engine dials its local end.
+func openConnection(ctx context.Context, p connProfile, password, sshPassword, proxyPassword string) (*dbConn, error) {
 	var c *dbConn
 	var err error
 	if p.Kind == builtInKind || p.Kind == builtInKVKind {
@@ -186,7 +189,7 @@ func openConnection(ctx context.Context, p connProfile, password, sshPassword st
 		if !ok {
 			return nil, fmt.Errorf("%s 没有插件：设置 %s=/path/to/plugin[;arg] 后重启", engineLabel(p.Kind), engineEnvKey(p.Kind))
 		}
-		c, err = openPlugin(ctx, p, password, sshPassword, spec)
+		c, err = openPlugin(ctx, p, password, sshPassword, proxyPassword, spec)
 	}
 	if err != nil {
 		return nil, err
@@ -230,8 +233,15 @@ func openBuiltin(ctx context.Context, p connProfile, password string) (*dbConn, 
 // of the same engine does not spawn a second child. When the profile asks for
 // SSH, the tunnel comes up first: the plugin then dials the tunnel's local
 // end, and the tunnel closes with the connection.
-func openPlugin(ctx context.Context, p connProfile, password, sshPassword string, spec pluginSpec) (*dbConn, error) {
+func openPlugin(ctx context.Context, p connProfile, password, sshPassword, proxyPassword string, spec pluginSpec) (*dbConn, error) {
 	var tunnel *sshTunnel
+	var proxy *proxyTunnel
+	// The SSH tunnel comes up first when asked, redirecting the profile's
+	// host/port at the tunnel's local end. Then, if a proxy is asked for, it
+	// is the OUTER hop: the local proxy CONNECTs through the proxy to the
+	// address the SSH tunnel (or the raw database) is listening on. The chain
+	// is plugin → proxy local → proxy → ssh local → ssh → database, so the
+	// plugin always dials the proxy's local end.
 	if p.SSHEnabled {
 		t, err := startSSHTunnel(ctx, sshConfigOf(p, sshPassword))
 		if err != nil {
@@ -243,10 +253,33 @@ func openPlugin(ctx context.Context, p connProfile, password, sshPassword string
 		// Profile for display; the redirect lives only in this copy).
 		p.Host, p.Port = tunnel.localAddr, mustPortOf(tunnel.localAddr)
 	}
+	if p.ProxyType != "" {
+		cfg := proxyTunnelConfig{
+			Type:       p.ProxyType,
+			Host:       p.ProxyHost,
+			Port:       p.ProxyPort,
+			User:       p.ProxyUser,
+			Pass:       proxyPassword,
+			RemoteHost: p.Host,
+			RemotePort: p.Port,
+		}
+		pr, err := startProxyTunnel(ctx, cfg)
+		if err != nil {
+			if tunnel != nil {
+				tunnel.Close()
+			}
+			return nil, err
+		}
+		proxy = pr
+		p.Host, p.Port = proxy.localAddr, mustPortOf(proxy.localAddr)
+	}
 	host, err := pluginHosts.acquireHost(ctx, spec.Path, spec.Args)
 	if err != nil {
 		if tunnel != nil {
 			tunnel.Close()
+		}
+		if proxy != nil {
+			proxy.Close()
 		}
 		return nil, fmt.Errorf("启动插件 %s：%w", spec.Path, err)
 	}
@@ -255,6 +288,9 @@ func openPlugin(ctx context.Context, p connProfile, password, sshPassword string
 		pluginHosts.releaseHost(spec.Path, spec.Args)
 		if tunnel != nil {
 			tunnel.Close()
+		}
+		if proxy != nil {
+			proxy.Close()
 		}
 		return nil, err
 	}
@@ -269,6 +305,7 @@ func openPlugin(ctx context.Context, p connProfile, password, sshPassword string
 		pluginHost: host,
 		pluginID:   connID,
 		tunnel:     tunnel,
+		proxy:      proxy,
 	}
 	if isConn {
 		c.pluginConn = pc
@@ -318,6 +355,9 @@ func (c *dbConn) Close() {
 	}
 	if c.tunnel != nil {
 		c.tunnel.Close()
+	}
+	if c.proxy != nil {
+		c.proxy.Close()
 	}
 	if c.Driver != nil {
 		_ = c.Driver.Close()

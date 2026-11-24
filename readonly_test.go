@@ -102,7 +102,7 @@ func TestReadOnlyKVPaths(t *testing.T) {
 func TestOpenConnectionCarriesReadOnly(t *testing.T) {
 	// The flag must be set on the connection, not only on the profile.
 	profile := connProfile{Name: "ro", Kind: builtInKind, File: ":memory:", ReadOnly: true}
-	conn, err := openConnection(context.Background(), profile, "", "")
+	conn, err := openConnection(context.Background(), profile, "", "", "")
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

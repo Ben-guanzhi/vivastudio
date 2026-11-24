@@ -202,7 +202,7 @@ func TestProfileRoundTripPersistsAndLoads(t *testing.T) {
 	name := "rt-" + strings.ReplaceAll(t.Name(), "/", "-")
 	p := connProfile{Name: name, Kind: builtInKind, File: ""}
 	profiles := []connProfile{p}
-	if warned := saveProfiles(profiles, map[string]string{name: "pw"}, nil); len(warned) != 0 {
+	if warned := saveProfiles(profiles, map[string]string{name: "pw"}, nil, nil); len(warned) != 0 {
 		t.Fatalf("the secret store refused the password: %v", warned)
 	}
 	t.Cleanup(func() { deleteStoredSecret(name) })

@@ -42,9 +42,9 @@ func TestSaveProfilesReplacesExisting(t *testing.T) {
 	t.Cleanup(func() { profileDirOverride = old })
 
 	// First save.
-	saveProfiles([]connProfile{{Name: "a", Kind: builtInKind}}, nil, nil)
+	saveProfiles([]connProfile{{Name: "a", Kind: builtInKind}}, nil, nil, nil)
 	// Second save must replace, not silently fail.
-	warned := saveProfiles([]connProfile{{Name: "b", Kind: "mysql", Host: "h"}}, nil, nil)
+	warned := saveProfiles([]connProfile{{Name: "b", Kind: "mysql", Host: "h"}}, nil, nil, nil)
 	if len(warned) != 0 {
 		t.Fatalf("unexpected warnings: %v", warned)
 	}

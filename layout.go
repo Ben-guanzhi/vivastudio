@@ -887,7 +887,7 @@ func (m *model) dropProfileIn(name, folder string) {
 	for i := range m.profiles {
 		if m.profiles[i].Name == name {
 			m.profiles[i].Folder = folder
-			saveProfiles(m.profiles, nil, nil)
+			saveProfiles(m.profiles, nil, nil, nil)
 			if m.foldersOpen == nil {
 				m.foldersOpen = map[string]bool{}
 			}

@@ -16,7 +16,7 @@ func openLiveConn(t *testing.T) *dbConn {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "mr.db")
 	profile := connProfile{Name: "mr-sqlite", Kind: builtInKind, File: file}
-	conn, err := openConnection(context.Background(), profile, "", "")
+	conn, err := openConnection(context.Background(), profile, "", "", "")
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

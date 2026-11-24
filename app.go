@@ -90,10 +90,11 @@ const browsePageSize = 200
 // identity, and openConnection reads the full profile from a *copy kept
 // separately* when the run starts. For that reason the run reads pCopy.
 type connectKey struct {
-	profile     connProfile
-	password    string
-	sshPassword string
-	gen         int
+	profile       connProfile
+	password      string
+	sshPassword   string
+	proxyPassword string
+	gen           int
 }
 
 // loadKey names one catalog read for one connection.
@@ -432,7 +433,14 @@ type model struct {
 	sshPassword string
 	// sshPortText is the dialog's SSH port as typed ("" = default 22).
 	sshPortText string
-	dialogErr   string
+	// proxyPortText is the dialog's proxy port as typed ("" = 0, meaning
+	// no port is set). The proxy has no conventional default port, so it
+	// is required when the proxy is enabled.
+	proxyPortText string
+	// proxyPassword is the dialog's proxy password (string-bound; unlike the
+	// SSH password it is not persisted, since proxies rarely need one).
+	proxyPassword string
+	dialogErr     string
 
 	inv app.Invalidator
 	gen int // bumped per request: re-runs an effect whose key fields repeat
@@ -1203,7 +1211,7 @@ func newModel() *model {
 	// into an error keeps the window alive and leaves a log trace.
 	m.connect = ui.NewEffectKeyed(func(ctx context.Context, k connectKey) (c *dbConn, err error) {
 		defer guardEffect("connect", &err)
-		return openConnection(ctx, k.profile, k.password, k.sshPassword)
+		return openConnection(ctx, k.profile, k.password, k.sshPassword, k.proxyPassword)
 	})
 	m.load = ui.NewEffectKeyed(func(ctx context.Context, k loadKey) (s []schemaNode, err error) {
 		defer guardEffect("catalog", &err)
@@ -1746,7 +1754,7 @@ func newModel() *model {
 	// answers "these parameters work". It runs the same openConnection the
 	// real connect runs, so a pass here means 保存并连接 will too.
 	m.testConnState = ui.NewEffectKeyed(func(ctx context.Context, k connectKey) (*dbConn, error) {
-		conn, err := openConnection(ctx, k.profile, k.password, k.sshPassword)
+		conn, err := openConnection(ctx, k.profile, k.password, k.sshPassword, k.proxyPassword)
 		if err != nil {
 			return nil, err
 		}
@@ -2533,6 +2541,8 @@ func (m *model) openDialog() {
 	m.password = ""
 	m.sshPassword = ""
 	m.sshPortText = ""
+	m.proxyPortText = ""
+	m.proxyPassword = ""
 	m.dialogErr = ""
 	m.editOpen = true
 }
@@ -2554,8 +2564,15 @@ func (m *model) startEdit(i int) {
 	if p.SSHPort > 0 {
 		m.sshPortText = strconv.Itoa(p.SSHPort)
 	}
+	m.proxyPortText = ""
+	if p.ProxyPort > 0 {
+		m.proxyPortText = strconv.Itoa(p.ProxyPort)
+	}
 	if m.editing.SSHAuth == "" {
 		m.editing.SSHAuth = "password"
+	}
+	if m.editing.ProxyType == "" {
+		m.editing.ProxyType = proxyTypeSocks5
 	}
 	m.dialogErr = ""
 	m.editOpen = true
@@ -2621,6 +2638,32 @@ func (m *model) saveAndConnect() {
 		} else {
 			p.SSHHost, p.SSHPort, p.SSHUser, p.SSHAuth, p.SSHKeyPath = "", 0, "", "", ""
 		}
+		// Proxy fields: validated when enabled. The proxy has no default
+		// port, so a missing port is a real error, not a fallback.
+		if p.ProxyEnabled {
+			p.ProxyType = strings.TrimSpace(p.ProxyType)
+			if p.ProxyType != proxyTypeSocks5 && p.ProxyType != proxyTypeHTTP {
+				m.dialogErr = "代理类型只能是 socks5 或 http"
+				return
+			}
+			p.ProxyHost = strings.TrimSpace(p.ProxyHost)
+			if p.ProxyHost == "" {
+				m.dialogErr = "代理主机必填"
+				return
+			}
+			if strings.TrimSpace(m.proxyPortText) == "" {
+				m.dialogErr = "代理端口必填（无默认值）"
+				return
+			}
+			v, err := strconv.Atoi(strings.TrimSpace(m.proxyPortText))
+			if err != nil || v < 1 || v > 65535 {
+				m.dialogErr = "代理端口必须是 1..65535 的数字"
+				return
+			}
+			p.ProxyPort = v
+		} else {
+			p.ProxyType, p.ProxyHost, p.ProxyPort, p.ProxyUser = "", "", 0, ""
+		}
 	}
 	if m.editIndex >= 0 && m.editIndex < len(m.profiles) {
 		old := m.profiles[m.editIndex].Name
@@ -2637,7 +2680,7 @@ func (m *model) saveAndConnect() {
 		}
 		m.profiles = append(m.profiles, p)
 	}
-	warned := saveProfiles(m.profiles, map[string]string{p.Name: m.password}, map[string]string{p.Name: m.sshPassword})
+	warned := saveProfiles(m.profiles, map[string]string{p.Name: m.password}, map[string]string{p.Name: m.sshPassword}, map[string]string{p.Name: m.proxyPassword})
 	// A failure to write connections.json is fatal for this action: the user
 	// would otherwise "connect" with no saved profile and lose the config on
 	// the next launch. Surface it and keep the dialog open for a retry.
@@ -2653,7 +2696,7 @@ func (m *model) saveAndConnect() {
 	m.dialogErr = ""
 	m.editOpen = false
 	m.gen++
-	m.connectKey = connectKey{profile: p, password: m.password, sshPassword: m.sshPassword, gen: m.gen}
+	m.connectKey = connectKey{profile: p, password: m.password, sshPassword: m.sshPassword, proxyPassword: m.proxyPassword, gen: m.gen}
 	m.requestRepaint()
 }
 
@@ -2662,7 +2705,7 @@ func (m *model) deleteProfile() {
 		name := m.profiles[m.editIndex].Name
 		deleteStoredSecret(name)
 		m.profiles = append(m.profiles[:m.editIndex], m.profiles[m.editIndex+1:]...)
-		saveProfiles(m.profiles, nil, nil)
+		saveProfiles(m.profiles, nil, nil, nil)
 	}
 	m.editOpen = false
 }
@@ -2676,7 +2719,7 @@ func (m *model) deleteProfileAt(i int) {
 	name := m.profiles[i].Name
 	deleteStoredSecret(name)
 	m.profiles = append(m.profiles[:i], m.profiles[i+1:]...)
-	saveProfiles(m.profiles, nil, nil)
+	saveProfiles(m.profiles, nil, nil, nil)
 	m.requestRepaint()
 }
 
@@ -2738,7 +2781,7 @@ func (m *model) testConnection() {
 	}
 	m.gen++
 	m.testGen = m.gen
-	m.testConnKey = connectKey{profile: p, password: m.password, sshPassword: m.sshPassword, gen: m.gen}
+	m.testConnKey = connectKey{profile: p, password: m.password, sshPassword: m.sshPassword, proxyPassword: m.proxyPassword, gen: m.gen}
 	m.testing = true
 	m.dialogErr = ""
 	m.requestRepaint()
@@ -2779,7 +2822,7 @@ func (m *model) connectSaved(name string) {
 	for _, p := range m.profiles {
 		if p.Name == name {
 			m.gen++
-			m.connectKey = connectKey{profile: p, password: loadStoredSecret(name), sshPassword: loadStoredSSHSecret(name), gen: m.gen}
+			m.connectKey = connectKey{profile: p, password: loadStoredSecret(name), sshPassword: loadStoredSSHSecret(name), proxyPassword: loadStoredProxySecret(name), gen: m.gen}
 			m.requestRepaint()
 			return
 		}
@@ -2791,7 +2834,7 @@ func (m *model) deferConnect(name string) {
 		if p.Name == name {
 			log.Printf("[defer] arming %q gen=%d", name, m.gen+1)
 			m.gen++
-			m.connectKey = connectKey{profile: p, password: loadStoredSecret(name), sshPassword: loadStoredSSHSecret(name), gen: m.gen}
+			m.connectKey = connectKey{profile: p, password: loadStoredSecret(name), sshPassword: loadStoredSSHSecret(name), proxyPassword: loadStoredProxySecret(name), gen: m.gen}
 			return
 		}
 	}

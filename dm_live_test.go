@@ -23,7 +23,7 @@ func openDMLive(t *testing.T) *dbConn {
 		Name: "dm-live", Kind: "dm", Host: "localhost", Port: 5236,
 		User: "SYSDBA", Database: "SYSDBA",
 	}
-	conn, err := openConnection(context.Background(), profile, "SYSDBA001", "")
+	conn, err := openConnection(context.Background(), profile, "SYSDBA001", "", "")
 	if err != nil {
 		t.Fatalf("open DM8: %v", err)
 	}

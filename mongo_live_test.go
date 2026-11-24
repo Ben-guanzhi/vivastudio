@@ -45,7 +45,7 @@ func TestMongoLiveThroughThePlugin(t *testing.T) {
 		Name: "mongo-live", Kind: "mongo", Host: host, Port: port,
 		User: "", Database: "novelgen",
 	}
-	conn, err := openConnection(context.Background(), profile, "", "")
+	conn, err := openConnection(context.Background(), profile, "", "", "")
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

@@ -40,7 +40,7 @@
 |---|---|---|---|---|---|
 | 1 | 引擎覆盖 | 约 100+ 数据库（JDBC，多数可自动下载驱动） | 9 个：SQLite + Redis 内置，PG/MySQL/MariaDB/MSSQL/Oracle/DM8/**MongoDB** 插件 | 🟡 | [engines.go](../engines.go)、[cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[db.go](../db.go) `openBuiltin`；MongoDB 需内核 `dbcore/mongo`（已提交，尚未发版） |
 | 2 | 驱动管理 | 驱动管理器、自动下载/更新、驱动属性 | **每引擎插件路径管理器**（设置持久化 + 环境变量 + 内置自动注册），手动路径 | 🟡 | [engines.go](../engines.go) `loadWith`、[prefs_ui.go](../prefs_ui.go) 引擎与插件段；缺自动下载 |
-| 3 | 连接管理 | 多连接、文件夹、颜色、复制、只读、代理、数据库浏览 | 多连接、文件夹、颜色、复制、测试、SSH、SSL 模式、重连、**只读连接**（在连接层拒绝全部写：SQL 编辑器/设计器/导入/传输/维护 + Redis 管理命令与命令控制台） | 🟡 | [store.go](../store.go)、[layout.go](../layout.go)、[page.go](../page.go)、[readonly_test.go](../readonly_test.go)、[sslcert_test.go](../sslcert_test.go)；**SSL 客户端证书/私钥/CA**（verify-* 模式下输入 PEM 路径，经插件 Options 桥到内核；内置与插件两路径）；缺代理/库列表 |
+| 3 | 连接管理 | 多连接、文件夹、颜色、复制、只读、代理、数据库浏览 | 多连接、文件夹、颜色、复制、测试、SSH、SSL 模式、重连、**只读连接**（在连接层拒绝全部写：SQL 编辑器/设计器/导入/传输/维护 + Redis 管理命令与命令控制台） | 🟡 | [store.go](../store.go)、[layout.go](../layout.go)、[page.go](../page.go)、[readonly_test.go](../readonly_test.go)、[sslcert_test.go](../sslcert_test.go)；**SSL 客户端证书/私钥/CA**（verify-* 模式下输入 PEM 路径，经插件 Options 桥到内核；内置与插件两路径）；**SOCKS5 / HTTP 连接代理**（宿主本地转发，插件指向本地端，与 SSH 隧道同构；可串在 SSH 外层；代理密码走密钥库）；缺库列表 |
 | 4 | 认证 | 密码、SSH（含 Agent）、SSL 客户端证书、Kerberos/LDAP/SSO | 密码、SSH（密码/私钥文件）、SSL 模式 | 🟡 | [ssh.go](../ssh.go)、[sslcert_test.go](../sslcert_test.go)；缺 Agent（证书已补：客户端证书/私钥/CA）、企业认证 |
 | 5 | SQL 编辑器 | 着色、补全、格式化、折叠、括号匹配、多光标、参数、模板、错误标记、多结果 | 多控制台、补全（关键字/表/列/别名）、格式化、**原地着色**（编辑时实时高亮）、行号高亮视图、**多结果集 tab**、**参数化 `:name`**、**查找/替换**、**SQL 模板**、**错误定位**、**撤销/重做**、**代码模式**（自动缩进、括号配对、Tab 缩进、Ctrl+/ 注释切换、Alt+↑/↓ 行移动） | 🟡 | [complete.go](../complete.go)、[sqleditor.go](../sqleditor.go)、[highlight.go](../highlight.go)、[params.go](../params.go)、[editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go)、[errloc.go](../errloc.go)、[editor_undo.go](../editor_undo.go)、[sqlcode.go](../sqlcode.go)、[sqlruns.go](../sqlruns.go)；**原地着色经框架扩展实现**（`viva-local/`，见下）；**只读高亮视图已接折叠**（`sqlfold.go`，`CASE`/`BEGIN…END` 块，点击展开/折叠，框架 `CodeEditor` 本就支持折叠）；**语句大纲**（`sqoutline.go`：脚本按语句成 chip，点击跳转选中，与运行器/错误定位同一套切分）；可编辑框的多光标已落地（Ctrl+D 选下一个同词） |
 | 6 | 执行 | 脚本/当前语句/停止/事务/隔离级别 | 脚本/当前语句/停止/提交模式、**隔离级别**（连接级，按引擎方言）、**运行中查询面板**（语句/连接/已用时/停止） | 🟡 | [db.go](../db.go) `runScriptViews`、[isolation.go](../isolation.go)、[runpanel_ui.go](../runpanel_ui.go)；无「运行中查询」的历史列表 |
@@ -163,7 +163,7 @@
 |---|---|---|---|
 | 驱动管理器 | 注册/下载/更新驱动，版本管理 | 新增引擎不重新编译主程序 | 🟡 路径管理器 + manifest 自动发现 ✅；自动下载 ⬜ |
 | 引擎扩展 | MariaDB、DB2、Firebird、H2、DuckDB、ClickHouse、Snowflake、Redshift…（按 dbcore 已有/可加驱动逐个接入） | 每引擎连接+查询通过 | 🟡 **8 个**：SQLite、Redis 内置；PG/MySQL/**MariaDB**/MSSQL/Oracle/DM8 插件。其余需先写 dbcore 驱动 |
-| 连接增强 | 数据库列表浏览、SSL 客户端证书、SSH Agent、代理、只读连接、JDBC/驱动属性编辑器 | 各配置可用 | 🟡 SSH 隧道 + SSL 模式 ✅；证书/Agent/代理/只读 ⬜ |
+| 连接增强 | 数据库列表浏览、SSL 客户端证书、SSH Agent、代理、只读连接、JDBC/驱动属性编辑器 | 各配置可用 | 🟡 SSH 隧道 + SSL 模式 + 客户端证书 + 只读连接 + SOCKS5/HTTP 代理 ✅；SSH Agent、库列表浏览 ⬜ |
 | 连接测试与诊断 | 详细错误分类、网络诊断 | 错误可定位 | 🟡 连接测试 ✅；错误分类 ⬜ |
 
 ### Phase 6 —— 生态与高阶（持续，按产品战略取舍）

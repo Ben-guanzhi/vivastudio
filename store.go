@@ -73,6 +73,19 @@ type connProfile struct {
 	// SSHAuth is "password" or "key"; "key" reads SSHKeyPath (OpenSSH PEM).
 	SSHAuth    string `json:"sshAuth,omitempty"`
 	SSHKeyPath string `json:"sshKeyPath,omitempty"`
+	// Proxy routes the database connection through a SOCKS5 or HTTP proxy:
+	// the host opens a local TCP forward that CONNECTs through the proxy to
+	// the database endpoint, and the plugin/driver points at the local end.
+	// ProxyType is "socks5" or "http"; empty disables the proxy.
+	ProxyType    string `json:"proxyType,omitempty"`
+	ProxyEnabled bool   `json:"proxyEnabled,omitempty"`
+	ProxyHost    string `json:"proxyHost,omitempty"`
+	ProxyPort    int    `json:"proxyPort,omitempty"`
+	// ProxyUser authenticates the proxy (basic auth for HTTP,
+	// username/password for SOCKS5). Empty = no auth. The proxy password
+	// never lands on the profile — it rides the secret store under
+	// "<name>:proxy", like the database and SSH credentials.
+	ProxyUser string `json:"proxyUser,omitempty"`
 	// ReadOnly marks a connection the user declared read-only. Writes are
 	// refused at the connection's execution entry points, so every path —
 	// the editor, designers, import, transfer, maintenance — obeys it.
@@ -300,11 +313,12 @@ func (p connProfile) paramsMap() map[string]string {
 	return out
 }
 
-// saveProfiles writes the profiles atomically (tmp + rename) and mirrors each
-// password into the OS secret store. Secret failures are non-fatal: the
-// password then lives for the session only. sshPasswords mirrors the SSH
-// bastion credentials under "<name>:ssh".
-func saveProfiles(profiles []connProfile, passwords map[string]string, sshPasswords map[string]string) []string {
+// saveProfiles writes the connection list to connections.json, then pushes
+// the given passwords into the OS secret store. Secret failures are
+// non-fatal: the password then lives for the session only. sshPasswords
+// mirrors the SSH bastion credentials under "<name>:ssh"; proxyPasswords
+// mirrors the proxy's credentials under "<name>:proxy".
+func saveProfiles(profiles []connProfile, passwords map[string]string, sshPasswords map[string]string, proxyPasswords map[string]string) []string {
 	var warned []string
 	// Following dbstudio: a config that failed to parse must never be
 	// silently replaced by a fresh list (that would erase every connection).
@@ -351,6 +365,14 @@ func saveProfiles(profiles []connProfile, passwords map[string]string, sshPasswo
 			warned = append(warned, name+" (SSH)")
 		}
 	}
+	for name, pw := range proxyPasswords {
+		if pw == "" {
+			continue
+		}
+		if err := app.StoreSecret(secretService, name+":proxy", []byte(pw)); err != nil {
+			warned = append(warned, name+" (代理)")
+		}
+	}
 	return warned
 }
 
@@ -388,10 +410,11 @@ func atomicWrite(path string, data []byte) error {
 	return nil
 }
 
-// deleteStoredSecret removes a profile's password best-effort.
+// deleteStoredSecret removes a profile's passwords best-effort.
 func deleteStoredSecret(name string) {
 	_ = app.DeleteSecret(secretService, name)
 	_ = app.DeleteSecret(secretService, name+":ssh")
+	_ = app.DeleteSecret(secretService, name+":proxy")
 }
 
 // loadStoredSecret reads a profile's password on the window thread (the app
@@ -408,6 +431,16 @@ func loadStoredSecret(name string) string {
 // credential, stored under "<name>:ssh" so the two never collide).
 func loadStoredSSHSecret(name string) string {
 	b, err := app.LoadSecret(secretService, name+":ssh")
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// loadStoredProxySecret reads a profile's proxy password, stored under
+// "<name>:proxy" so it never collides with the database or SSH secrets.
+func loadStoredProxySecret(name string) string {
+	b, err := app.LoadSecret(secretService, name+":proxy")
 	if err != nil {
 		return ""
 	}

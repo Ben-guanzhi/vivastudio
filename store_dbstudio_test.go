@@ -37,7 +37,7 @@ func TestCorruptConfigIsArchivedNotOverwritten(t *testing.T) {
 	}
 
 	// save must refuse and archive, NOT replace the original.
-	warned := saveProfiles([]connProfile{{Name: "new", Kind: builtInKind}}, nil, nil)
+	warned := saveProfiles([]connProfile{{Name: "new", Kind: builtInKind}}, nil, nil, nil)
 	if len(warned) == 0 || !strings.Contains(warned[0], "解析失败") {
 		t.Fatalf("save did not refuse: %v", warned)
 	}

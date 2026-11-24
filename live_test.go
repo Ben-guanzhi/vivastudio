@@ -18,7 +18,7 @@ func TestLiveSQLiteEndToEnd(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "live.db")
 	profile := connProfile{Name: "live-sqlite", Kind: builtInKind, File: file}
 
-	conn, err := openConnection(context.Background(), profile, "", "")
+	conn, err := openConnection(context.Background(), profile, "", "", "")
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

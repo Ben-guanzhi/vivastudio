@@ -1450,6 +1450,37 @@ func (m *model) connectionModal(c ui.C) {
 						})
 					}
 				}
+				// The connection proxy section: route the database connection
+				// through a SOCKS5 or HTTP proxy. Same shape as SSH — one
+				// toggle, then the proxy's fields; the database's host/port
+				// stay as the endpoint AS SEEN FROM the proxy.
+				if m.editing.Kind != builtInKind {
+					ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+						if ui.Checkbox(c, &m.editing.ProxyEnabled, tr("连接代理")).Clicked() {
+							c.After(func() {})
+						}
+						ui.Spacer(c)
+						ui.Text(c, tr("经 SOCKS5 / HTTP 代理转发数据库连接")).FontSize(10).Muted()
+					})
+					if m.editing.ProxyEnabled {
+						ui.Row(c).FillWidth().Gap(10).Children(func() {
+							ui.Text(c, tr("代理类型")).FontSize(11).Muted().Width(80)
+							ui.Select(c, &m.editing.ProxyType, proxyTypeChoices(), proxyTypeLabel).Grow(1)
+						})
+						ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
+							ui.Text(c, tr("代理主机")).FontSize(11).Muted().Width(80)
+							ui.TextField(c, &m.editing.ProxyHost, tr("代理地址"), "proxy.example.com").Grow(1)
+							ui.Text(c, tr("代理端口")).FontSize(11).Muted().Width(80)
+							ui.TextField(c, &m.proxyPortText, tr("端口"), "1080")
+						})
+						ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
+							ui.Text(c, tr("代理用户名")).FontSize(11).Muted().Width(80)
+							ui.TextField(c, &m.editing.ProxyUser, tr("用户名"), "").Grow(1)
+							ui.Text(c, tr("代理密码")).FontSize(11).Muted().Width(80)
+							ui.TextField(c, &m.proxyPassword, tr("密码"), "").Secure().Grow(1)
+						})
+					}
+				}
 				// The navigator folder (DBeaver's connection folders): one
 				// folder groups the profile under a collapsible branch.
 				ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {

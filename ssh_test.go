@@ -23,7 +23,7 @@ func TestSSHProfileRoundTrip(t *testing.T) {
 		SSHEnabled: true, SSHHost: "bastion", SSHPort: 2222, SSHUser: "ops",
 		SSHAuth: "key", SSHKeyPath: `C:\keys\id_ed25519`,
 	}
-	if warned := saveProfiles([]connProfile{p}, nil, nil); len(warned) != 0 {
+	if warned := saveProfiles([]connProfile{p}, nil, nil, nil); len(warned) != 0 {
 		t.Fatalf("save: %v", warned)
 	}
 	got := loadProfiles()

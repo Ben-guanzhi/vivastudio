@@ -36,7 +36,7 @@ func openLiveFile(t *testing.T) (*dbConn, string, error) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	file := filepath.Join(dir, "tx.db")
-	conn, err := openConnection(context.Background(), connProfile{Name: "tx-live", Kind: builtInKind, File: file}, "", "")
+	conn, err := openConnection(context.Background(), connProfile{Name: "tx-live", Kind: builtInKind, File: file}, "", "", "")
 	return conn, file, err
 }
 
@@ -84,7 +84,7 @@ func TestManualTxCommitPersists(t *testing.T) {
 	if countRows(t, conn, "t") != 1 {
 		t.Fatal("the write is not visible inside its own transaction")
 	}
-	other, err := openConnection(context.Background(), connProfile{Name: "tx-reader", Kind: builtInKind, File: file}, "", "")
+	other, err := openConnection(context.Background(), connProfile{Name: "tx-reader", Kind: builtInKind, File: file}, "", "", "")
 	if err != nil {
 		t.Fatalf("open reader: %v", err)
 	}

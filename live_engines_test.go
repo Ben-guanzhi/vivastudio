@@ -93,7 +93,7 @@ func liveOpen(t *testing.T, env, kind string) *dbConn {
 	if kind == builtInKind {
 		// The built-in engine needs no server: a fresh in-memory-shaped file.
 		file := filepath.Join(t.TempDir(), "live.db")
-		conn, err := openConnection(context.Background(), connProfile{Name: "live-sqlite", Kind: kind, File: file}, "", "")
+		conn, err := openConnection(context.Background(), connProfile{Name: "live-sqlite", Kind: kind, File: file}, "", "", "")
 		if err != nil {
 			t.Fatalf("sqlite connect: %v", err)
 		}
@@ -105,7 +105,7 @@ func liveOpen(t *testing.T, env, kind string) *dbConn {
 		t.Skipf("%s not set", env)
 	}
 	p, password := liveProfile("live-"+kind, kind, dsn)
-	conn, err := openConnection(context.Background(), p, password, "")
+	conn, err := openConnection(context.Background(), p, password, "", "")
 	if err != nil {
 		t.Fatalf("%s connect: %v", kind, err)
 	}
