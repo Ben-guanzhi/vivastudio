@@ -842,6 +842,9 @@ type model struct {
 	// vqbCanvasMode shows the canvas instead of the form. Both edit the same
 	// state, so the SQL they produce is always the same.
 	vqbCanvasMode bool
+	// aiKeyInput is the API key the user is typing (never persisted in the
+	// settings file — it goes to the OS secret store).
+	aiKeyInput string
 	// ai is the local AI assistant's dialog state (question in, SQL out).
 	aiOpenDlg  bool
 	aiQuestion string

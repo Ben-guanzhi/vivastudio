@@ -6,6 +6,7 @@ package main
 // a black box.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -27,10 +28,47 @@ func (m *model) aiOpen() {
 func (m *model) aiDialog(c ui.C) {
 	ui.Modal(c, &m.aiOpenDlg, tr("AI 助手"), func() {
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
+			// The provider decides the protocol, the endpoint and whether a
+			// key is needed at all. The default is the local runtime.
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(c, tr("提供方")).FontSize(11).Bold().Width(60)
+				names := aiProviderChoices()
+				labels := make([]string, len(names))
+				for i, k := range names {
+					labels[i] = aiProviderLabel(k)
+				}
+				ui.Select(c, &m.settings.AIProvider, providerNames(names), func(s string) string {
+					for i, k := range names {
+						if string(k) == s {
+							return labels[i]
+						}
+					}
+					return s
+				}).Grow(1)
+			})
 			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(c, tr("服务")).FontSize(11).Bold().Width(60)
-				ui.TextField(c, &m.settings.AIURL, "", aiDefaultURL).Grow(1)
+				ui.TextField(c, &m.settings.AIURL, "", aiDefaultBaseURL(m.aiProviderKind())).Grow(1)
 			})
+			// The API key: only a cloud provider needs one, and it goes to
+			// the OS secret store — never into settings.json.
+			if aiProviderNeedsKey(m.aiProviderKind()) {
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("API Key")).FontSize(11).Bold().Width(60)
+					ui.TextField(c, &m.aiKeyInput, tr("存于系统凭据库，不写入配置文件"), "").Secure().Grow(1)
+					if ui.Button(c, tr("保存")).Ghost().XSmall().Clicked() {
+						if err := saveAIKey(m.aiKeyInput); err != nil {
+							m.aiErr = tr("保存 API Key 失败：") + err.Error()
+						} else {
+							m.aiKeyInput = ""
+							m.aiErr = ""
+						}
+					}
+				})
+				if loadAIKey() != "" {
+					ui.Text(c, tr("已保存 API Key（显示为空即已设置）")).FontSize(10).Muted()
+				}
+			}
 			models, modelErr := aiListModels(m.aiURL())
 			if modelErr != nil || len(models) == 0 {
 				ui.Text(c, tr("AI 服务不可达或没有已下载的模型（本地 ollama：ollama pull <模型>）。")).FontSize(10).Muted()
@@ -98,8 +136,14 @@ func (m *model) aiRun() {
 	m.aiBusy = true
 	m.aiErr = ""
 	m.requestRepaint()
-	result, err := aiGenerate(m.aiURL(), m.aiModelName(),
-		aiPrompt(question, schemaCtx), 120*time.Second)
+	// The prompt differs per protocol: the local runtime takes one prompt
+	// string, while the cloud providers take the instruction separately.
+	prompt := aiPrompt(question, schemaCtx)
+	if m.aiProviderKind() != aiProviderOllama {
+		prompt = question + "\n\n" + schemaCtx
+	}
+	result, err := aiGenerateWith(context.Background(), m.aiProviderKind(),
+		m.aiBaseURL(), m.aiModelName(), loadAIKey(), prompt, 120*time.Second)
 	m.aiBusy = false
 	if err != nil {
 		m.aiErr = err.Error()
@@ -114,7 +158,8 @@ func (m *model) aiRun() {
 	}
 	m.aiSQL = result.SQL
 	m.aiErr = ""
-	m.settings.AIURL = m.aiURL()
+	m.settings.AIProvider = string(m.aiProviderKind())
+	m.settings.AIURL = m.aiBaseURL()
 	saveSettings(m.settings)
 	m.requestRepaint()
 }

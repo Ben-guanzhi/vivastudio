@@ -154,10 +154,13 @@ type settings struct {
 	// UserTemplates are the user's own SQL snippets, persisted across runs
 	// and merged with the built-ins at startup.
 	UserTemplates []sqlTemplate `json:"userTemplates,omitempty"`
-	// AIURL / AIModel point the AI assistant at the user's own ollama
-	// runtime (default http://localhost:11434). No key, no cloud.
-	AIURL   string `json:"aiUrl,omitempty"`
-	AIModel string `json:"aiModel,omitempty"`
+	// AIProvider / AIURL / AIModel point the AI assistant at a service. The
+	// default provider is the LOCAL ollama runtime (no key, no account); a
+	// cloud provider needs an API key, which NEVER lands here — it rides the
+	// OS secret store under "ai".
+	AIProvider string `json:"aiProvider,omitempty"`
+	AIURL      string `json:"aiUrl,omitempty"`
+	AIModel    string `json:"aiModel,omitempty"`
 	// Favorites are the navigator's bookmarked tables (DBeaver's Favorites):
 	// a connection + schema + table triple, so the same table name on two
 	// connections stays distinct.
@@ -454,6 +457,29 @@ func loadStoredProxySecret(name string) string {
 		return ""
 	}
 	return string(b)
+}
+
+// aiSecretName is where the AI provider's API key lives in the secret store.
+// It is app-wide, not per profile: one cloud account serves every connection.
+const aiSecretName = "ai-api-key"
+
+// loadAIKey reads the AI provider's API key.
+func loadAIKey() string {
+	b, err := app.LoadSecret(secretService, aiSecretName)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// saveAIKey stores (or clears) the AI provider's API key. An empty key
+// removes it, so a user can revoke the credential from the settings dialog.
+func saveAIKey(key string) error {
+	if strings.TrimSpace(key) == "" {
+		_ = app.DeleteSecret(secretService, aiSecretName)
+		return nil
+	}
+	return app.StoreSecret(secretService, aiSecretName, []byte(key))
 }
 
 // staleTemp cleans the tmp file a crashed save could leave behind. Called

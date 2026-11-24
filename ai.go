@@ -44,6 +44,29 @@ func (m *model) aiURL() string {
 	return aiDefaultURL
 }
 
+// aiProviderKind returns the configured provider. The default is the LOCAL
+// ollama runtime: a database tool should not require an account, and a user
+// who wants a cloud model says so explicitly.
+func (m *model) aiProviderKind() aiProviderKind {
+	switch aiProviderKind(strings.ToLower(strings.TrimSpace(m.settings.AIProvider))) {
+	case aiProviderOpenAI:
+		return aiProviderOpenAI
+	case aiProviderAnthropic:
+		return aiProviderAnthropic
+	}
+	return aiProviderOllama
+}
+
+// aiBaseURL returns the provider's endpoint: the configured URL, or the
+// provider's default. A cloud provider's default is its public endpoint; the
+// local one's is the ollama runtime.
+func (m *model) aiBaseURL() string {
+	if u := strings.TrimSpace(m.settings.AIURL); u != "" {
+		return u
+	}
+	return aiDefaultBaseURL(m.aiProviderKind())
+}
+
 // aiModelName returns the configured model or the small default.
 func (m *model) aiModelName() string {
 	if s := strings.TrimSpace(m.settings.AIModel); s != "" {

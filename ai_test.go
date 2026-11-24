@@ -4,6 +4,7 @@ package main
 // loaded catalog, and it strips the prose a model wraps around its SQL.
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -79,10 +80,20 @@ func TestAIURLAndModelDefaults(t *testing.T) {
 	}
 }
 
+// aiTestURL is the ollama endpoint the live tests use. It defaults to the
+// local runtime and can be pointed elsewhere (the dev environment runs
+// ollama inside WSL, where the forwarded port is not always reachable).
+func aiTestURL() string {
+	if u := strings.TrimSpace(os.Getenv("VIVASTUDIO_TEST_OLLAMA_URL")); u != "" {
+		return u
+	}
+	return aiDefaultURL
+}
+
 func TestAIListModelsLocalServer(t *testing.T) {
 	// The live ollama in the dev environment: skipped when absent so the
 	// suite stays green elsewhere.
-	names, err := aiListModels(aiDefaultURL)
+	names, err := aiListModels(aiTestURL())
 	if err != nil {
 		t.Skipf("no local ollama: %v", err)
 	}
@@ -101,12 +112,12 @@ func TestAIListModelsLocalServer(t *testing.T) {
 }
 
 func TestAIGenerateAgainstLocalOllama(t *testing.T) {
-	names, err := aiListModels(aiDefaultURL)
+	names, err := aiListModels(aiTestURL())
 	if err != nil || len(names) == 0 {
 		t.Skipf("no local ollama model: %v", err)
 	}
 	prompt := "Write a SQL statement: SELECT 1; Answer with the SQL only."
-	result, err := aiGenerate(aiDefaultURL, names[0], prompt, 90*time.Second)
+	result, err := aiGenerate(aiTestURL(), names[0], prompt, 90*time.Second)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
