@@ -37,6 +37,7 @@ import (
 	_ "github.com/Ben-guanzhi/dbcore/mysql"
 	_ "github.com/Ben-guanzhi/dbcore/oracle"
 	_ "github.com/Ben-guanzhi/dbcore/postgres"
+	_ "github.com/Ben-guanzhi/dbcore/trino"
 
 	// go-ora is the wire driver dbcore/oracle's DSNs are written for; the
 	// kernel package does not register it (its factory only renders the DSN),
@@ -51,7 +52,7 @@ func main() {
 	}
 	kind, ok := dbcoreKind(engine)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/mariadb/postgresql/mssql/oracle/dm/mongo/clickhouse)\n", engine)
+		fmt.Fprintf(os.Stderr, "viva-sqlplugin: unknown engine %q (want mysql/mariadb/postgresql/mssql/oracle/dm/mongo/clickhouse/trino)\n", engine)
 		os.Exit(2)
 	}
 
@@ -97,6 +98,8 @@ func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 		return dbcore.KindOracle, true
 	case "dm":
 		return dbcore.KindDM, true
+	case "trino":
+		return dbcore.KindTrino, true
 	case "clickhouse":
 		return dbcore.KindClickHouse, true
 	case "mongo", "mongodb":
