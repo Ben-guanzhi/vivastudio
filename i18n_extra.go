@@ -697,4 +697,9 @@ func init() {
 	add("清空会话", "Clear conversation")
 	add("没有可追问的结果", "No result to follow up on")
 	add("基于以下 SQL 继续：\n", "Continue from this SQL:\n")
+	add("输入 %d", "In %d")
+	add("输出 %d", "Out %d")
+	add("缓存读 %d", "Cache read %d")
+	add("缓存写 %d", "Cache write %d")
+	add("累计 ", "Session total ")
 }

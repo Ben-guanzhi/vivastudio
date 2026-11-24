@@ -886,6 +886,8 @@ type model struct {
 	// aiHist holds the session's question/answer turns so the assistant is a
 	// conversation rather than a scratchpad: follow-ups, retry and replay.
 	aiHist *aiHistory
+	// aiTotalUsage accumulates the tokens the providers billed this session.
+	aiTotalUsage aiUsage
 
 	xferOpen     bool
 	xferDstConn  string
@@ -2553,7 +2555,9 @@ func (m *model) adopt() {
 			Question: m.aiGenKey.question,
 			Provider: string(m.aiGenKey.provider),
 			Model:    m.aiGenKey.model,
+			Usage:    out.Usage,
 		}
+		m.aiTotalUsage.Add(out.Usage)
 		if err != nil {
 			turn.Err = firstLine(err.Error())
 			m.aiErr = turn.Err

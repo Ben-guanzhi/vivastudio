@@ -91,7 +91,12 @@ func (m *model) aiDialog(c ui.C) {
 			// box or have its SQL put in the result pane, so a follow-up can
 			// refine an earlier answer instead of retyping it.
 			if turns := m.aiHist.all(); len(turns) > 0 {
-				ui.Text(c, tr("本次会话")).FontSize(10).Bold().Muted()
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(c, tr("本次会话")).FontSize(10).Bold().Muted()
+					if total := m.aiTotalUsage.Text(); total != "" {
+						ui.Text(c, tr("累计 ")+total).FontSize(10).Muted()
+					}
+				})
 				ui.Scroll(c).Height(90).FillWidth().Children(func() {
 					for i := range turns {
 						turn := turns[i]
@@ -113,6 +118,11 @@ func (m *model) aiDialog(c ui.C) {
 			} else if m.aiSQL != "" {
 				ui.Text(c, tr("生成结果（请核对后再执行）：")).FontSize(10).Muted()
 				ui.Text(c, m.aiSQL).FontSize(12).Mono()
+				// Token accounting, when the provider reported it: what the
+				// last answer cost in tokens, cache hits included.
+				if usage := m.aiLastUsage(); usage.Has() {
+					ui.Text(c, usage.Text()).FontSize(10).Muted()
+				}
 				// The raw answer: models add prose around the statement; a
 				// one-click copy lets the user take it as-is if the
 				// extraction was too aggressive.

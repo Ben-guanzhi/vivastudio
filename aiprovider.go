@@ -162,8 +162,47 @@ func aiApplyAuth(req *http.Request, k aiProviderKind, key string) {
 	}
 }
 
-// aiParseResponse extracts the model's text from a provider's answer.
-func aiParseResponse(k aiProviderKind, body []byte) (string, error) {
+// aiUsageWire is the union of the usage fields the three protocols report.
+// Unmarshalling one struct for all of them is simpler than three bespoke
+// shapes, and the provider kind decides which fields to READ — a field that
+// does not exist simply stays zero.
+type aiUsageWire struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+	CacheReadTokens  int `json:"cache_read_input_tokens"`
+	CacheWriteTokens int `json:"cache_creation_input_tokens"`
+	Details          struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+// aiUsageFromWire maps the protocol's fields onto ours. OpenAI reports
+// cached input INSIDE prompt_tokens, so it counts as a subset, not an extra:
+// showing it separately must not inflate the input total.
+func aiUsageFromWire(k aiProviderKind, w aiUsageWire) aiUsage {
+	switch k {
+	case aiProviderOpenAI:
+		return aiUsage{
+			Input:     w.PromptTokens,
+			Output:    w.CompletionTokens,
+			CacheRead: w.Details.CachedTokens,
+		}
+	case aiProviderAnthropic:
+		return aiUsage{
+			Input:      w.InputTokens,
+			Output:     w.OutputTokens,
+			CacheRead:  w.CacheReadTokens,
+			CacheWrite: w.CacheWriteTokens,
+		}
+	}
+	// The local runtime reports no usage; zero stays invisible in the UI.
+	return aiUsage{}
+}
+
+// aiParseResponse extracts the model's text and its reported token usage.
+func aiParseResponse(k aiProviderKind, body []byte) (string, aiUsage, error) {
 	switch k {
 	case aiProviderOpenAI:
 		var out struct {
@@ -172,47 +211,49 @@ func aiParseResponse(k aiProviderKind, body []byte) (string, error) {
 					Content string `json:"content"`
 				} `json:"message"`
 			} `json:"choices"`
+			Usage aiUsageWire `json:"usage"`
 			Error struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal(body, &out); err != nil {
-			return "", err
+			return "", aiUsage{}, err
 		}
 		if out.Error.Message != "" {
-			return "", fmt.Errorf("%s", out.Error.Message)
+			return "", aiUsage{}, fmt.Errorf("%s", out.Error.Message)
 		}
 		if len(out.Choices) == 0 {
-			return "", fmt.Errorf("AI 服务没有返回候选结果")
+			return "", aiUsage{}, fmt.Errorf("AI 服务没有返回候选结果")
 		}
-		return out.Choices[0].Message.Content, nil
+		return out.Choices[0].Message.Content, aiUsageFromWire(k, out.Usage), nil
 	case aiProviderAnthropic:
 		var out struct {
 			Content []struct {
 				Text string `json:"text"`
 			} `json:"content"`
+			Usage aiUsageWire `json:"usage"`
 			Error struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal(body, &out); err != nil {
-			return "", err
+			return "", aiUsage{}, err
 		}
 		if out.Error.Message != "" {
-			return "", fmt.Errorf("%s", out.Error.Message)
+			return "", aiUsage{}, fmt.Errorf("%s", out.Error.Message)
 		}
 		if len(out.Content) == 0 {
-			return "", fmt.Errorf("AI 服务没有返回内容")
+			return "", aiUsage{}, fmt.Errorf("AI 服务没有返回内容")
 		}
-		return out.Content[0].Text, nil
+		return out.Content[0].Text, aiUsageFromWire(k, out.Usage), nil
 	default:
 		var out struct {
 			Response string `json:"response"`
 		}
 		if err := json.Unmarshal(body, &out); err != nil {
-			return "", err
+			return "", aiUsage{}, err
 		}
-		return out.Response, nil
+		return out.Response, aiUsage{}, nil
 	}
 }
 
@@ -271,9 +312,9 @@ func aiGenerateWith(ctx context.Context, k aiProviderKind, base, model, apiKey, 
 			Msg:    fmt.Sprintf("AI 服务返回 %d：%s", resp.StatusCode, firstLine(string(raw))),
 		}
 	}
-	text, err := aiParseResponse(k, raw)
+	text, usage, err := aiParseResponse(k, raw)
 	if err != nil {
 		return aiGenerateResult{}, err
 	}
-	return aiGenerateResult{SQL: aiExtractSQL(text), Response: text}, nil
+	return aiGenerateResult{SQL: aiExtractSQL(text), Response: text, Usage: usage}, nil
 }

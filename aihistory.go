@@ -25,6 +25,9 @@ type aiTurn struct {
 	// conversation can span a switch from local to cloud.
 	Provider string
 	Model    string
+	// Usage is what the provider billed for this turn. Zero is fine: ollama
+	// reports none, and the UI must not print a made-up "0 tokens".
+	Usage aiUsage
 }
 
 // aiHistory is the capped conversation.
@@ -91,6 +94,15 @@ func aiTurnLabel(t aiTurn) string {
 		return question + "  ·  " + tr("已生成")
 	}
 	return question + "  ·  " + tr("无结果")
+}
+
+// lastUsage returns the token usage of the most recent turn, if any.
+func (m *model) aiLastUsage() aiUsage {
+	turns := m.aiHist.all()
+	if len(turns) == 0 {
+		return aiUsage{}
+	}
+	return turns[len(turns)-1].Usage
 }
 
 // aiRetryPrompt builds the prompt for retrying a turn: the same question,

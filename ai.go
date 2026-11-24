@@ -153,9 +153,57 @@ func aiPrompt(question, schemaContext string) string {
 
 // aiGenerateResult is what one generation yields: the SQL the model wrote
 // and the raw response for diagnosis.
+// aiUsage is the token accounting a provider reported for one generation.
+// Pi's pi-ai makes token and cost tracking a first-class part of its unified
+// API; a SQL console cannot show a cost without a currency rate table, but it
+// can show the token counts the provider actually billed, including how much
+// of the prompt came from its cache.
+type aiUsage struct {
+	Input  int // input tokens
+	Output int // output tokens
+	// CacheRead is input served from the provider's prompt cache (cheaper).
+	CacheRead int
+	// CacheWrite is input written to the cache (often slightly dearer).
+	CacheWrite int
+}
+
+// Has reports whether the provider returned any usage at all. A zero value
+// must stay invisible in the UI: ollama reports none, and "0 tokens" would be
+// a lie, not information.
+func (u aiUsage) Has() bool {
+	return u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0
+}
+
+// Text renders the usage as one compact status line.
+func (u aiUsage) Text() string {
+	if !u.Has() {
+		return ""
+	}
+	parts := []string{
+		fmt.Sprintf(tr("输入 %d"), u.Input),
+		fmt.Sprintf(tr("输出 %d"), u.Output),
+	}
+	if u.CacheRead > 0 {
+		parts = append(parts, fmt.Sprintf(tr("缓存读 %d"), u.CacheRead))
+	}
+	if u.CacheWrite > 0 {
+		parts = append(parts, fmt.Sprintf(tr("缓存写 %d"), u.CacheWrite))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// Add accumulates another usage into this one, for the session total.
+func (u *aiUsage) Add(other aiUsage) {
+	u.Input += other.Input
+	u.Output += other.Output
+	u.CacheRead += other.CacheRead
+	u.CacheWrite += other.CacheWrite
+}
+
 type aiGenerateResult struct {
 	SQL      string
 	Response string
+	Usage    aiUsage
 }
 
 // aiGenerate calls the ollama server once, non-streaming, with a timeout

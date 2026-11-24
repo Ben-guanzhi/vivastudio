@@ -117,24 +117,24 @@ func TestAIApplyAuth(t *testing.T) {
 
 func TestAIParseResponse(t *testing.T) {
 	// OpenAI: choices[0].message.content.
-	got, err := aiParseResponse(aiProviderOpenAI,
+	got, _, err := aiParseResponse(aiProviderOpenAI,
 		[]byte(`{"choices":[{"message":{"content":"SELECT 1"}}]}`))
 	if err != nil || got != "SELECT 1" {
 		t.Fatalf("openai = %q, %v", got, err)
 	}
 	// Anthropic: content[0].text.
-	got, err = aiParseResponse(aiProviderAnthropic,
+	got, _, err = aiParseResponse(aiProviderAnthropic,
 		[]byte(`{"content":[{"type":"text","text":"SELECT 2"}]}`))
 	if err != nil || got != "SELECT 2" {
 		t.Fatalf("anthropic = %q, %v", got, err)
 	}
 	// The local runtime: response.
-	got, err = aiParseResponse(aiProviderOllama, []byte(`{"response":"SELECT 3"}`))
+	got, _, err = aiParseResponse(aiProviderOllama, []byte(`{"response":"SELECT 3"}`))
 	if err != nil || got != "SELECT 3" {
 		t.Fatalf("ollama = %q, %v", got, err)
 	}
 	// A provider's own error must surface, not be swallowed.
-	if _, err := aiParseResponse(aiProviderOpenAI,
+	if _, _, err := aiParseResponse(aiProviderOpenAI,
 		[]byte(`{"error":{"message":"invalid api key"}}`)); err == nil ||
 		!strings.Contains(err.Error(), "invalid api key") {
 		t.Fatalf("error = %v", err)
