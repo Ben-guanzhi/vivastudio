@@ -165,6 +165,10 @@ type settings struct {
 	// sharing. Booleans only — never keys or table names. Revocable by
 	// clearing a provider's entry (DBeaver's mandatory first-use consent).
 	AIConsent map[string]bool `json:"aiConsent,omitempty"`
+	// AICompareModels are the extra models the user compares against the
+	// configured one. Model names only: they ride the CURRENT provider's
+	// endpoint and key, so a comparison costs no extra configuration.
+	AICompareModels []string `json:"aiCompareModels,omitempty"`
 	// Favorites are the navigator's bookmarked tables (DBeaver's Favorites):
 	// a connection + schema + table triple, so the same table name on two
 	// connections stays distinct.

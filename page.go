@@ -152,6 +152,7 @@ func (m *model) page(c ui.C) {
 	m.aiDialog(c)
 	m.aiConsentDialog(c)
 	m.aiAuditDialog(c)
+	m.aiCompareDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
 	m.designerDialog(c)

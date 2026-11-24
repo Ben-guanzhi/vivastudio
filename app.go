@@ -886,6 +886,9 @@ type model struct {
 	// aiHist holds the session's question/answer turns so the assistant is a
 	// conversation rather than a scratchpad: follow-ups, retry and replay.
 	aiHist *aiHistory
+	// aiHistStack holds the conversations a fork was taken from, so branching
+	// is reversible (Navicat's forking keeps the original thread).
+	aiHistStack []*aiHistory
 	// aiTotalUsage accumulates the tokens the providers billed this session.
 	aiTotalUsage aiUsage
 	// aiTarget binds the conversation to the namespace where it started, and
@@ -911,6 +914,20 @@ type model struct {
 	// aiCommandPending is the @ai directive awaiting its answer: the landing
 	// handler rewrites that line instead of showing a dialog.
 	aiCommandPending *aiCommand
+	// aiCompare is the current side-by-side comparison, and aiCompareOpen
+	// shows its panel.
+	aiCompare     *aiCompare
+	aiCompareOpen bool
+	aiCompareSeq  int
+	// aiCompareQueue is the models still to ask, and aiCompareGen/Question
+	// pin the comparison so a mid-flight edit cannot change it.
+	aiCompareQueue    []aiModelTarget
+	aiCompareGen      int
+	aiCompareQuestion string
+	aiCompareSchema   string
+	// aiCompareActive marks a comparison in flight: the generation landing
+	// belongs to it rather than to the single-answer panel.
+	aiCompareActive bool
 
 	xferOpen     bool
 	xferDstConn  string
@@ -2575,6 +2592,13 @@ func (m *model) adopt() {
 	// SQL in prose is normal, and the raw text stays available for review.
 	if out, err, ok := m.aiGen.Take(); ok {
 		m.aiBusy = false
+		// A comparison owns the answer: it records the result per model and
+		// starts the next one, instead of filling the single-answer fields.
+		if m.aiCompareRunning() {
+			m.aiCompareLanding(out, err)
+			m.requestRepaint()
+			return
+		}
 		turn := aiTurn{
 			Question: m.aiGenKey.question,
 			Provider: string(m.aiGenKey.provider),

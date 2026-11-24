@@ -133,10 +133,19 @@ func (m *model) aiDialog(c ui.C) {
 				})
 				ui.Scroll(c).Height(90).FillWidth().Children(func() {
 					for i := range turns {
+						index := i
 						turn := turns[i]
-						if ui.Button(c, aiTurnLabel(turn)).Ghost().XSmall().Clicked() {
-							m.aiRecallTurn(turn)
-						}
+						ui.Row(c).Gap(4).Items(ui.Center).Children(func() {
+							if ui.Button(c, aiTurnLabel(turn)).Ghost().XSmall().Clicked() {
+								m.aiRecallTurn(turn)
+							}
+							// Forking at a turn keeps this thread and starts a
+							// branch before it: a different line of
+							// questioning without losing what worked.
+							if ui.Button(c, "⑂").Ghost().XSmall().Tooltip(tr("从这一轮分叉")).Clicked() {
+								c.After(func() { m.aiForkFromTurn(index) })
+							}
+						})
 					}
 				})
 			}
@@ -194,12 +203,22 @@ func (m *model) aiDialog(c ui.C) {
 						m.aiHist.clear()
 						m.requestRepaint()
 					}
+					if len(m.aiHistStack) > 0 {
+						if ui.Button(c, tr("回到原会话")).Ghost().Small().Clicked() {
+							m.aiBackToPreviousBranch()
+						}
+					}
 				}
 				if ui.Button(c, tr("生成 SQL")).Outline().Small().Disabled(m.aiBusy).Clicked() {
 					m.aiRun()
 				}
 				if ui.Button(c, tr("请求记录")).Ghost().Small().Clicked() {
 					m.aiAuditOpen = true
+				}
+				// Comparing runs the same question against several models and
+				// shows the answers side by side (Navicat's cross-model view).
+				if ui.Button(c, tr("跨模型对比")).Ghost().Small().Disabled(m.aiBusy).Clicked() {
+					m.aiCompareFromForm()
 				}
 				if aiProviderNeedsKey(m.aiProviderKind()) && m.settings.AIConsent[string(m.aiProviderKind())] {
 					if ui.Button(c, tr("撤销发送授权")).Ghost().Small().Clicked() {

@@ -60,6 +60,33 @@ func (h *aiHistory) all() []aiTurn {
 // clear forgets the conversation.
 func (h *aiHistory) clear() { h.turns = nil }
 
+// forkAt returns a NEW history holding the turns before index, so the user
+// can take a different line of questioning from that point without losing the
+// original thread. Navicat's "chat forking": the current conversation is left
+// untouched, and the caller swaps in the returned branch.
+//
+// The turn AT index is excluded: forking from a question means "ask something
+// else instead of this", so the question being replaced is not carried.
+func (h *aiHistory) forkAt(index int) *aiHistory {
+	if index < 0 {
+		index = 0
+	}
+	if index > len(h.turns) {
+		index = len(h.turns)
+	}
+	out := newAIHistory(h.limit)
+	out.turns = append([]aiTurn(nil), h.turns[:index]...)
+	return out
+}
+
+// clone copies the history so a fork can be taken without mutating the
+// original — the "keep the thread" half of the feature.
+func (h *aiHistory) clone() *aiHistory {
+	out := newAIHistory(h.limit)
+	out.turns = append([]aiTurn(nil), h.turns...)
+	return out
+}
+
 // lastQuestion returns the most recent question, for "retry" and for a
 // follow-up that wants to extend it. Empty when there is no turn.
 func (h *aiHistory) lastQuestion() string {
