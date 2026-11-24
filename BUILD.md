@@ -207,6 +207,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **插件目录与自动下载**（矩阵 #2 的「缺自动下载」）：偏好设置「引擎与插件」→「插件管理…」。插件目录是一个 JSON，按 engine/version/os/arch 声明下载地址与**必填的 SHA-256**；本平台没有构建就不提供（绝不拿别的平台的二进制凑数）。**安全契约**：下载先写临时文件、校验 SHA-256 通过才改名到最终名——截断或被篡改的文件永远不会以可注册的名字落盘；校验失败连临时文件一并删除。装好后立即写入 `PluginPaths`、`plugins.loadWith` 热加载，引擎当即可用。目录 URL 留空则完全不发网络请求（桌面客户端不该自己往外打电话）。测试：9 个，含哈希不匹配必须拒绝且无残留、404 拒绝、语义化版本比较（`plugincatalog.go`、`plugindl.go`、`plugincatalog_test.go`）。
 
+- **LSP 式语义补全**：补全从"只能在文本末尾"升级为"**任意光标位置**"。旧实现受限于声明式 `ui.Field` 不暴露光标，而底层 `text.Editor` 本来就有 `Caret()`/`MoveTo()`/`SetSelection()`（客户端自己绑定），所以**不需要改框架**。现在按**子句**给候选：`FROM`/`JOIN` 后给表与别名、`WHERE`/`ON`/`AND` 后给列、`SELECT` 列表给列、`别名.` 给该别名列（保留限定名）、`SET` 后给列；**目录里的真实名字排在通用关键字之前**（在 WHERE 里 `id` 比 `IN` 更该被看到）。**保留光标后的文本**：在 `SELECT na| FROM t WHERE id=1` 里补成 `name` 不会吃掉后面的语句——这才是 LSP 式的中途补全该有的样子（`semanticcomplete.go`、`semanticcomplete_test.go`、`semanticcomplete_host_test.go`）。
+
 - **驱动属性编辑器**（对应 DBeaver 的 JDBC 属性）：连接对话框 SSL 行旁「驱动属性…」——把 profile 的 `Params`（`k=v` 逗号分隔）变成可编辑行，增删改后写回并热加载注册表。**常用参数带说明**：只列各驱动 DSN 构建器真正读取的选项（PG `connect_timeout`/`application_name`/`search_path`、MySQL `charset`/`readTimeout`…、ClickHouse `compress`、Trino `schema`），未登记的参数照样接受（驱动长得比表快）。**格式安全**：解析报错而非静默丢参数（静默丢弃 = 连接莫名失效）；值里的 `=` 保留（首个 `=` 才分隔），含逗号的值被拒（无法 round-trip 存储）。参数值一律走内核 bind 参数，不拼接进 SQL（`driverparams.go`、`driverparams_test.go`）。
 
 - **连接错误分类诊断**：连接失败时不再是裸的驱动文本——按主机不可解析/端口不通/超时/TLS 握手/认证失败/库不存在/代理失败/隧道失败/取消逐类判断（读整个 error chain，包装过的错误同样识别），每类给一句**可操作的下一步**（「检查端口、服务是否启动、防火墙」而非「connection refused」）。叠加内核 `dberror.Classify` 的语句级分类；toast 先显示动作，原始错误保留在错误栏不丢失（`connectdiag.go`、`connectdiag_test.go`）。

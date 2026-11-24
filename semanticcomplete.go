@@ -1,0 +1,223 @@
+package main
+
+// semanticcomplete.go — LSP-style completion: what can go HERE, at an
+// arbitrary caret position, not just at the end of the text.
+//
+// The older completion only handled the trailing word because the declarative
+// ui.Field did not surface a caret. The underlying text.Editor does expose
+// Caret()/MoveTo()/SetSelection(), which the client already binds as
+// m.queryEditor — so a caret-aware completion needs no framework change.
+//
+// A caret split into (before, after) is enough to answer the semantic
+// question: the last meaningful keyword in `before` decides the context, and
+// the trailing identifier in `before` is the prefix to complete. The text
+// AFTER the caret is preserved when the choice is inserted, which is what
+// makes mid-statement completion safe.
+
+import (
+	"sort"
+	"strings"
+)
+
+// completionContext is the kind of position the caret is at.
+type completionContext int
+
+const (
+	ctxGeneral    completionContext = iota // anywhere: keywords, tables, columns
+	ctxFrom                                // after FROM / JOIN: tables and aliases
+	ctxSelectList                          // between SELECT and FROM: columns
+	ctxWhere                               // after WHERE / ON / AND / OR: columns
+	ctxAfterDot                            // after alias.: that alias's columns
+	ctxAfterSet                            // after SET: columns
+)
+
+// String makes test failures readable.
+func (c completionContext) String() string {
+	switch c {
+	case ctxFrom:
+		return "from"
+	case ctxSelectList:
+		return "select-list"
+	case ctxWhere:
+		return "where"
+	case ctxAfterDot:
+		return "after-dot"
+	case ctxAfterSet:
+		return "after-set"
+	}
+	return "general"
+}
+
+// completionAt is the result for a caret position.
+type completionAt struct {
+	Context completionContext
+	Prefix  string
+	// Candidates in display order (keywords, tables, columns as the context
+	// calls for). The caller inserts the chosen one over Prefix.
+	Candidates []string
+}
+
+// completeAt computes completion for the caret split. `before` is the text
+// before the caret, `after` the text after it (needed to know the caret is
+// mid-word, e.g. "SE|LECT" -> the word is "SE" with "LECT" following).
+//
+// catalogTables / catalogColumns are the live catalog names; aliases maps an
+// alias to its table, from the same statement, so "u." completes users'
+// columns.
+func completeAt(before, after string, catalogTables []string, catalogColumns []columnInfoLite, aliases map[string]string, cap int) completionAt {
+	prefix := trailingWord(before)
+	ctx, owner := contextAt(before, aliases)
+
+	var names, keywords []string
+	switch ctx {
+	case ctxFrom:
+		names = append(names, catalogTables...)
+		names = append(names, aliasNames(aliases)...)
+	case ctxAfterDot:
+		names = append(names, columnCandidates(owner, aliases, catalogColumns)...)
+	case ctxSelectList, ctxWhere, ctxAfterSet:
+		if owner != "" {
+			names = append(names, columnCandidates(owner, aliases, catalogColumns)...)
+		}
+		for _, c := range catalogColumns {
+			names = append(names, c.Name)
+		}
+		if ctx == ctxWhere {
+			keywords = append(keywords, "AND", "OR", "IS", "NULL", "IN", "LIKE")
+		}
+		keywords = append(keywords, sqlKeywords...)
+	case ctxGeneral:
+		names = append(names, catalogTables...)
+		for _, c := range catalogColumns {
+			names = append(names, c.Name)
+		}
+		keywords = append(keywords, sqlKeywords...)
+	}
+
+	// candidatesFor emits keywords first then catalog names. To keep real
+	// names ahead of generic keywords (a column beats SELECT at a caret in a
+	// WHERE clause), call it twice: fill from names, then top up with keywords.
+	prefixLower := strings.ToLower(prefix)
+	var out []string
+	for _, n := range dedupe(names) {
+		if len(out) >= cap {
+			break
+		}
+		if prefixLower == "" || strings.HasPrefix(strings.ToLower(n), prefixLower) {
+			out = append(out, n)
+		}
+	}
+	for _, k := range dedupe(keywords) {
+		if len(out) >= cap {
+			break
+		}
+		if prefixLower == "" || strings.HasPrefix(strings.ToLower(k), prefixLower) {
+			out = append(out, k)
+		}
+	}
+	return completionAt{Context: ctx, Prefix: prefix, Candidates: out}
+}
+
+// contextAt reads the statement around the caret and decides what the user is
+// typing. It works from the LAST decisive keyword before the caret, so a
+// mid-statement caret still gets the right answer.
+func contextAt(before string, aliases map[string]string) (completionContext, string) {
+	words := splitLooseWords(before)
+	lower := strings.ToLower(before)
+
+	// The word immediately before the caret decides "alias." completion.
+	trimmed := strings.TrimRight(before, " \t\r\n")
+	if dot := strings.LastIndex(trimmed, "."); dot >= 0 {
+		owner := trailingWord(trimmed[:dot])
+		if _, ok := aliases[strings.ToLower(owner)]; ok {
+			return ctxAfterDot, owner
+		}
+	}
+
+	lastKeyword := ""
+	for _, w := range words {
+		u := strings.ToUpper(w)
+		for _, k := range []string{"FROM", "JOIN", "WHERE", "SET", "SELECT", "AND", "OR", "ON", "HAVING", "BY"} {
+			if u == k {
+				lastKeyword = k
+			}
+		}
+	}
+	// A SET belongs to UPDATE; a WHERE/ON/HAVING wants columns; FROM/JOIN
+	// wants tables; a SELECT list wants columns.
+	switch lastKeyword {
+	case "FROM", "JOIN":
+		return ctxFrom, ""
+	case "WHERE", "ON", "AND", "OR", "HAVING", "BY":
+		return ctxWhere, tableAfterKeyword(words, aliases)
+	case "SET":
+		return ctxAfterSet, tableAfterKeyword(words, aliases)
+	case "SELECT":
+		return ctxSelectList, tableAfterKeyword(words, aliases)
+	}
+	// Fallbacks for the very common shapes even when the keyword is partial.
+	if strings.HasSuffix(strings.TrimSpace(lower), " from") ||
+		strings.HasSuffix(strings.TrimSpace(lower), " join") {
+		return ctxFrom, ""
+	}
+	return ctxGeneral, ""
+}
+
+// tableAfterKeyword finds the table/alias most recently named, so a column
+// completion can narrow to it. The last alias mentioned before the caret is
+// the best guess; the caller can always widen from the full catalog.
+func tableAfterKeyword(words []string, aliases map[string]string) string {
+	for i := len(words) - 1; i >= 0; i-- {
+		if a, ok := aliases[strings.ToLower(strings.Trim(words[i], `",`))]; ok {
+			return a
+		}
+	}
+	return ""
+}
+
+// aliasNames returns the aliases defined in the statement (for FROM
+// completion, after a table name a user often wants its alias).
+func aliasNames(aliases map[string]string) []string {
+	out := make([]string, 0, len(aliases))
+	for a := range aliases {
+		out = append(out, a)
+	}
+	return out
+}
+
+// dedupe removes duplicate candidate names, keeping first occurrence.
+func dedupe(names []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		k := strings.ToLower(strings.TrimSpace(n))
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, n)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// applyCompletion replaces the word before the caret with the chosen
+// candidate and returns the new full text and caret. The text AFTER the caret
+// is preserved, which is the difference from the trailing-word completion.
+//
+// A trailing space follows the inserted word when nothing follows it, so the
+// next word cannot fuse with it ("products" + "WHERE" must not become
+// "productsWHERE").
+func applyCompletion(before, after, prefix, choice string) (string, int) {
+	cut := len([]rune(before))
+	if prefix != "" && strings.HasSuffix(strings.ToLower(before), strings.ToLower(prefix)) {
+		cut = len([]rune(before)) - len([]rune(prefix))
+	}
+	head := []rune(before)[:cut]
+	result := string(head) + choice
+	if after == "" {
+		result += " "
+	}
+	caret := len([]rune(result))
+	return result + after, caret
+}

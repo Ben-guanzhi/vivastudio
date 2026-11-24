@@ -579,6 +579,12 @@ type model struct {
 	completeList ui.ListState
 	completeOpts []string
 	completeWord string // the prefix the popup replaces
+	// completeBefore / completeAfter split the editor text at the caret when
+	// the popup opened. A semantic completion replaces the word before the
+	// caret and leaves the text after it alone, which is what makes
+	// mid-statement completion safe.
+	completeBefore string
+	completeAfter  string
 
 	// named parameters (:name): the prompt dialog's rows, the session's
 	// remembered values, and the statement waiting for its values.
@@ -3805,24 +3811,37 @@ func (m *model) catalogColumns() []columnInfoLite {
 	return out
 }
 
-// openComplete arms the popup for the text's trailing fragment. Two shapes:
-// "alias." (the dot just typed — no trailing word) offers that alias's
-// columns, prefixed with the alias; a bare fragment offers keywords, tables
-// and unqualified columns.
+// openComplete arms the popup for the CARET position, with the semantic
+// context deciding the candidates.
+//
+// The caret comes from the bound text.Editor (m.queryEditor.Caret()), which
+// the declarative Field does not surface but the client binds itself — so
+// completion works anywhere in the statement, not only at its end. The text
+// after the caret is kept and restored on insertion.
+//
+// Two shapes are offered: "alias." (the dot just typed — no trailing word)
+// offers that alias's columns, prefixed with the alias; a bare fragment
+// offers keywords, tables and unqualified columns.
 func (m *model) openComplete() {
+	// The field's text is what the user sees; the editor's caret says where
+	// in it they are. The two are the framework's binding of one value: the
+	// field holds the text, the editor holds the caret.
 	text := m.query.Text()
-	prefix := trailingWord(text)
-	aliases := aliasContext(text)
+	before, after := m.splitAtCaret(text)
+	prefix := trailingWord(before)
+	aliases := aliasContext(before)
+
+	m.completeBefore, m.completeAfter = before, after
 
 	// The dot trigger: the text ends with "alias." (identifier + dot). The
 	// trailing word is empty in that case, but the char before is a dot.
-	if prefix == "" && strings.HasSuffix(strings.TrimRight(text, " \t"), ".") {
-		dotted := strings.TrimRight(text, " \t")
+	if prefix == "" && strings.HasSuffix(strings.TrimRight(before, " \t"), ".") {
+		dotted := strings.TrimRight(before, " \t")
 		alias := trailingWord(dotted[:len(dotted)-1])
 		if alias != "" {
 			if opts := columnCandidates(alias, aliases, m.catalogColumns()); len(opts) > 0 {
 				m.completeOpts = opts
-				m.completeWord = "" // insert at the end, after the dot
+				m.completeWord = "" // insert at the caret, after the dot
 				m.completeOpen = true
 				m.completeList.Select(0)
 				m.requestRepaint()
@@ -3831,15 +3850,47 @@ func (m *model) openComplete() {
 		}
 	}
 
-	catalog := m.catalogNames()
-	m.completeOpts = candidatesFor(prefix, sqlKeywords, catalog, 30)
-	m.completeWord = prefix
+	// The semantic completion: what can go HERE depends on the clause the
+	// caret is in (a table after FROM, a column after WHERE, that alias's
+	// columns after "alias."), and the catalog's real names come before the
+	// generic keywords.
+	sem := completeAt(before, after, m.catalogNames(), m.catalogColumns(), aliases, 30)
+	m.completeOpts = sem.Candidates
+	m.completeWord = sem.Prefix
 	if len(m.completeOpts) == 0 {
 		return
 	}
 	m.completeOpen = true
 	m.completeList.Select(0)
 	m.requestRepaint()
+}
+
+// splitAtCaret splits the text at the editor's caret. Without a caret (a
+// model built in a test, or before the editor is bound) the whole text is
+// "before" — the trailing-word behaviour, which is still correct at the
+// end of a statement.
+func (m *model) splitAtCaret(text string) (before, after string) {
+	if m.queryEditor == nil {
+		return text, ""
+	}
+	caret := m.queryEditor.Caret()
+	runes := []rune(text)
+	if caret < 0 {
+		caret = 0
+	}
+	if caret > len(runes) {
+		caret = len(runes)
+	}
+	return string(runes[:caret]), string(runes[caret:])
+}
+
+// editorText is the editor's current text, falling back to the field when no
+// editor is bound.
+func (m *model) editorText() string {
+	if m.queryEditor != nil {
+		return m.queryEditor.String()
+	}
+	return m.query.Text()
 }
 
 // completeChoose applies the chosen candidate and closes the popup. The
@@ -3849,17 +3900,24 @@ func (m *model) openComplete() {
 // own alias ("u.id"), so nothing fuses into "u.u.id" or "uu.id".
 func (m *model) completeChoose(choice string) {
 	m.completeOpen = false
-	text := m.query.Text()
 	prefix := m.completeWord
-	if prefix == "" && strings.HasSuffix(strings.TrimRight(text, " \t"), ".") {
-		// Dot trigger: strip the typed "alias." (the trailing word plus its
-		// dot), then splice — the choice includes the alias itself.
-		text = strings.TrimRight(text, " \t")
-		alias := trailingWord(text[:len(text)-1])
-		text = text[:len(text)-1-len(alias)]
+	before, after := m.completeBefore, m.completeAfter
+
+	// The dot trigger: the text ends with "alias." (the dot just typed). The
+	// choice carries its own alias ("u.id"), so the typed "u." is retracted
+	// first — otherwise it would fuse into "u.u.id".
+	if prefix == "" && strings.HasSuffix(strings.TrimRight(before, " \t"), ".") {
+		dotted := strings.TrimRight(before, " \t")
+		alias := trailingWord(dotted[:len(dotted)-1])
+		before = before[:len(before)-1-len(alias)]
 	}
-	newText, _ := applyChoice(text, prefix, choice)
+
+	newText, caret := applyCompletion(before, after, prefix, choice)
 	m.setEditorText(newText)
+	// Put the caret after the inserted text, so the user can keep typing.
+	if m.queryEditor != nil {
+		m.queryEditor.MoveTo(caret, false)
+	}
 	m.requestRepaint()
 }
 
