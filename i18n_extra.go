@@ -684,5 +684,8 @@ func init() {
 	add("别名", "Alias")
 	add("函数", "Function")
 	add("关键字", "Keyword")
-	add("列", "Column")
+	add("已取消生成", "Generation cancelled")
+	add("模型原文：", "Model's raw answer:")
+	add("复制原文", "Copy raw answer")
+	add("已复制原文", "Raw answer copied")
 }

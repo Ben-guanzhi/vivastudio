@@ -21,6 +21,7 @@ replace github.com/vivaui/viva => ./viva-local
 | `ui/table.go` | 新增**可选**接口 `TableRowTinter`（`RowTint(row) (Color, bool)`），`paintTableRows` 在源实现它时给该行画背景色，未实现时画法与原来完全一致 |
 | `ui/table.go` | 新增 `TableSpec.HeaderTooltips []string`（每列一条提示），表头命中改用 `HitWithOptions` 携带 Hint——数据网格的列头悬浮显示该列的类型与注释 |
 | `ui/tooltip.go` | `frame.paintTooltip` 的守卫放宽：hover 目标是带 Hint 的 canvas hit 时也放行（此前只认 frame 元素，canvas 绘制的表头被拦下；`components.HoverTooltip` 文档本就约定 Hint 声明在 hit 上） |
+| `ui/effects.go` | `EffectState.Cancel()` 导出：客户端的取消按钮可以停掉在途请求（框架内部用未导出的 `cancel()` 处理页面关闭与 key 变化，逻辑不变） |
 
 `TableRowTinter` 是**叠加式**的：现有 `TableSource` 不用改一行代码，只有需要逐行背景色的源（VivaStudio 的数据网格用它标记行）才实现它。
 

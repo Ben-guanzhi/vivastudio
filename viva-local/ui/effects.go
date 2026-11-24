@@ -245,6 +245,12 @@ func (s *EffectState[T, K]) finish(id uint64, result T, err error) {
 	}
 }
 
+// Cancel stops an in-flight run and forgets its key and result. The client
+// calls it from a user action (a Cancel button) — the framework's own
+// cancellation on a key change or a window close uses the unexported cancel.
+// A later declaration starts the effect again.
+func (s *EffectState[T, K]) Cancel() { s.cancel() }
+
 // cancel stops the run and forgets its key and result: the effect disappeared,
 // or its window closed. A later declaration starts it again.
 func (s *EffectState[T, K]) cancel() {

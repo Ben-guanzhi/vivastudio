@@ -209,6 +209,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **导出任务队列**：导出从"在窗口线程同步写文件"改为**入队后台执行**——十万行序列化足以冻结界面，而冻结的窗口无法取消。队列一次跑一个任务（第二个导出会抢同样的磁盘与内存），面板显示排队/导出中/完成/失败/已取消，可单个或全部取消；**取消或失败不留半成品**（先写 `.partial` 再改名，失败删临时文件）。任务在入队时**捕获当时的结果视图**，之后网格里再跑别的查询不会改变这个文件的内容。顺带修了一个真实缺陷：无选中行时「复制」原本**什么都不写**，剪贴板保留旧内容，用户会以为复制成功——现在复制整个网格（含表头）。测试还抓到一个 panic：`stop()` 与 worker 双重关闭同一 channel（`exportqueue.go`、`exportqueue_test.go`、`exporttasks_ui.go`）。
 
+- **AI 生成异步化 + 可取消**：AI 助手原本在**窗口线程同步等待**最多 120 秒——云端模型慢时整个界面冻结，而冻结的窗口连取消都做不到。改为走框架的 `EffectState`：请求在后台 goroutine 执行，`aiGenKey` 携带全部请求信息（**含从凭据库读出的 API Key，绝不进配置文件**），`gen` 计数让相同问题也成为新请求。生成期间界面可响应，新增**取消按钮**——为此给 `viva-local/ui/effects.go` 导出 `Cancel()`（框架内部原用未导出的 `cancel()` 处理页面关闭与 key 变化，逻辑不变）。结果落地时显示**模型原文**（模型常在 SQL 外裹散文，提取太激进时一键复制原文）；`.partial` 式安全写入思路与导出队列一致。4 个测试钉住 key 携带请求、相同问题不同 key、空问题不触发、API Key 不进设置（`ai_async_test.go`）。
+
 - **云端 AI 提供方**：AI 助手从"只有本地 ollama"扩到**三种提供方**——本地 ollama（默认，无账号无外网）、**OpenAI 兼容**（OpenAI / DeepSeek / Moonshot / OpenRouter / SiliconFlow / vLLM 等一切 `/chat/completions` 协议的服务）、**Anthropic Claude**。三者的请求体形状确实不同（OpenAI 发 messages 列表、取 `choices[0].message.content`；Anthropic 把指令放在独立的 `system` 字段、取 `content[0].text`；ollama 单 prompt），所以按协议分别构造而非猜。**API Key 存 OS 凭据库**（`ai-api-key`），**绝不进 settings.json**，设置里可随时清除。默认仍是本地——数据库工具不该要求账号，想用云端模型的用户自己选。真机验证三个形状（含本地 ollama 的 **OpenAI 兼容端点** `/v1/chat/completions` 实测返回 `choices[0].message.content`），6 个 provider 单测钉住 URL/请求体/认证头/响应解析/错误透出（`aiprovider.go`、`aiprovider_test.go`）。
 
 - **JOIN 条件自动建议**：VQB 的 JOIN 条件旁「自动建议」——从已加载的外键与用户声明的**虚拟外键**推导两表间的条件。**双向识别**：外键声明在主表（users → orders）或关联表（orders → users）都能用，方向相反时自动换位，条件始终主表在前；**复合键**生成 AND 连接的成对条件；两表间无外键时明确说「没有（展开两表可加载）」而不编造。填入后标注来源（键名 + 两表），用户可判断可信度（`joinhint.go`、`joinhint_test.go`）。

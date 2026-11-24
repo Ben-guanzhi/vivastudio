@@ -57,6 +57,9 @@ func (m *model) page(c ui.C) {
 	if m.multiKey.gen > 0 && m.multiKey.conn != nil {
 		ui.Effect(c, m.multi, m.multiKey)
 	}
+	if m.aiGenKey.gen > 0 {
+		ui.Effect(c, m.aiGen, m.aiGenKey)
+	}
 	if m.xferKey.gen > 0 && m.xferKey.src != nil && m.xferKey.dst != nil {
 		ui.Effect(c, m.xfer, m.xferKey)
 	}

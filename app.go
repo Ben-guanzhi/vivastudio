@@ -378,6 +378,18 @@ type multiExportKey struct {
 	gen    int
 }
 
+// aiGenKey is one generation request. gen makes repeated identical questions
+// distinct requests — the effect machinery keys on the whole struct, so a new
+// press of "generate" must start a new run.
+type aiGenKey struct {
+	provider aiProviderKind
+	base     string
+	model    string
+	apiKey   string
+	prompt   string
+	gen      int
+}
+
 // multiExportOutcome reports how many files were written, how many rows were
 // left out of them, and any partial error.
 type multiExportOutcome struct {
@@ -864,6 +876,12 @@ type model struct {
 	aiSQL      string
 	aiErr      string
 	aiBusy     bool
+	// aiGen runs the model off the window thread: a cloud model can take
+	// tens of seconds, and a frozen window cannot cancel the request.
+	aiGen    *ui.EffectState[aiGenerateResult, aiGenKey]
+	aiGenKey aiGenKey
+	aiGenSeq int
+	aiRaw    string // the model's unextracted answer, for review and copy
 
 	xferOpen     bool
 	xferDstConn  string
@@ -1870,6 +1888,15 @@ func newModel() *model {
 		}
 		return o, nil
 	})
+	// AI generation runs off the window thread. The key carries everything
+	// needed for the request — including the API key from the secret store,
+	// which never touches a settings file — and the effect's context cancels
+	// an in-flight request when a new one starts.
+	m.aiGen = ui.NewEffectKeyed(func(ctx context.Context, k aiGenKey) (out aiGenerateResult, err error) {
+		defer guardEffect("aigenerate", &err)
+		out, err = aiGenerateWith(ctx, k.provider, k.base, k.model, k.apiKey, k.prompt, 120*time.Second)
+		return out, err
+	})
 	// The dialog's 测试连接: open, then immediately close — the probe only
 	// answers "these parameters work". It runs the same openConnection the
 	// real connect runs, so a pass here means 保存并连接 will too.
@@ -2509,6 +2536,29 @@ func (m *model) adopt() {
 			} else {
 				m.multiDropped = nil
 				m.toast.Show(tr("多表导出完成"), m.multiDone, ui.ToastSuccess)
+			}
+		}
+		m.requestRepaint()
+	}
+	// The AI generation lands. Only the answer is shown: a model that wraps
+	// SQL in prose is normal, and the raw text stays available for review.
+	if out, err, ok := m.aiGen.Take(); ok {
+		m.aiBusy = false
+		if err != nil {
+			m.aiErr = firstLine(err.Error())
+			m.aiSQL = ""
+			m.aiRaw = ""
+		} else {
+			m.aiRaw = out.Response
+			if out.SQL == "" {
+				m.aiErr = tr("模型没有给出 SQL；看原文自行取用或换个问法。")
+				m.aiSQL = ""
+			} else {
+				m.aiSQL = out.SQL
+				m.aiErr = ""
+				m.settings.AIProvider = string(m.aiProviderKind())
+				m.settings.AIURL = m.aiBaseURL()
+				saveSettings(m.settings)
 			}
 		}
 		m.requestRepaint()

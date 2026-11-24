@@ -6,11 +6,10 @@ package main
 // a black box.
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -94,9 +93,22 @@ func (m *model) aiDialog(c ui.C) {
 			if m.aiBusy {
 				ui.Spinner(c)
 				ui.Text(c, tr("正在生成…")).FontSize(10).Muted()
+				if ui.Button(c, tr("取消")).Ghost().XSmall().Clicked() {
+					m.aiCancel()
+				}
 			} else if m.aiSQL != "" {
 				ui.Text(c, tr("生成结果（请核对后再执行）：")).FontSize(10).Muted()
 				ui.Text(c, m.aiSQL).FontSize(12).Mono()
+				// The raw answer: models add prose around the statement; a
+				// one-click copy lets the user take it as-is if the
+				// extraction was too aggressive.
+				if m.aiRaw != "" && m.aiRaw != m.aiSQL {
+					ui.Text(c, tr("模型原文：")).FontSize(10).Muted()
+					ui.Paragraph(c, m.aiRaw, 4).FontSize(10).Mono()
+					if ui.Button(c, tr("复制原文")).Ghost().XSmall().Clicked() {
+						m.copyAIRaw()
+					}
+				}
 			}
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				ui.Spacer(c)
@@ -123,9 +135,10 @@ func (m *model) aiDialog(c ui.C) {
 	})
 }
 
-// aiRun generates synchronously on the window thread: the model runs on the
-// user's own ollama, and the request carries a timeout, so waiting here is
-// bounded and keeps the dialog's state simple.
+// aiRun arms the generation effect: the model runs off the window thread, so
+// a cloud answer that takes tens of seconds leaves the UI responsive and the
+// Cancel button usable. The key carries everything the request needs; a new
+// generation bumps gen so an identical question still starts a fresh run.
 func (m *model) aiRun() {
 	question := strings.TrimSpace(m.aiQuestion)
 	if question == "" {
@@ -133,35 +146,52 @@ func (m *model) aiRun() {
 		return
 	}
 	schemaCtx, _ := m.aiCatalogPreview()
-	m.aiBusy = true
-	m.aiErr = ""
-	m.requestRepaint()
 	// The prompt differs per protocol: the local runtime takes one prompt
 	// string, while the cloud providers take the instruction separately.
 	prompt := aiPrompt(question, schemaCtx)
 	if m.aiProviderKind() != aiProviderOllama {
 		prompt = question + "\n\n" + schemaCtx
 	}
-	result, err := aiGenerateWith(context.Background(), m.aiProviderKind(),
-		m.aiBaseURL(), m.aiModelName(), loadAIKey(), prompt, 120*time.Second)
-	m.aiBusy = false
-	if err != nil {
-		m.aiErr = err.Error()
-		m.requestRepaint()
-		return
+	m.aiGenSeq++
+	m.aiGenKey = aiGenKey{
+		provider: m.aiProviderKind(),
+		base:     m.aiBaseURL(),
+		model:    m.aiModelName(),
+		apiKey:   loadAIKey(),
+		prompt:   prompt,
+		gen:      m.aiGenSeq,
 	}
-	if result.SQL == "" {
-		m.aiErr = tr("模型没有给出 SQL；看原文自行取用或换个问法。")
-		m.aiSQL = ""
-		m.requestRepaint()
-		return
-	}
-	m.aiSQL = result.SQL
+	m.aiBusy = true
 	m.aiErr = ""
-	m.settings.AIProvider = string(m.aiProviderKind())
-	m.settings.AIURL = m.aiBaseURL()
-	saveSettings(m.settings)
+	m.aiSQL = ""
+	m.aiRaw = ""
 	m.requestRepaint()
+}
+
+// aiCancel stops an in-flight generation. The framework's EffectState has a
+// cancel that is driven by the page, but a user button needs to reach it too,
+// hence the exported Cancel on the local framework.
+func (m *model) aiCancel() {
+	if !m.aiBusy {
+		return
+	}
+	m.aiGen.Cancel()
+	m.aiGenKey.gen = 0
+	m.aiBusy = false
+	m.aiErr = tr("已取消生成")
+	m.requestRepaint()
+}
+
+// copyAIRaw puts the model's unextracted answer on the clipboard.
+func (m *model) copyAIRaw() {
+	if m.aiRaw == "" {
+		return
+	}
+	if err := app.SetClipboardText(m.aiRaw); err != nil {
+		m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
+	} else {
+		m.toast.Show(tr("已复制原文"), "", ui.ToastSuccess)
+	}
 }
 
 // aiInsertIntoEditor puts the generated SQL where the caret is.
