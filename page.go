@@ -1439,10 +1439,17 @@ func (m *model) connectionModal(c ui.C) {
 							ui.Text(c, tr("认证")).FontSize(11).Muted()
 							ui.Select(c, &m.editing.SSHAuth, sshAuthChoices(), sshAuthLabel).Grow(1)
 							ui.Column(c).Grow(2).Gap(4).Children(func() {
-								if m.editing.SSHAuth == "key" {
+								switch m.editing.SSHAuth {
+								case "key":
 									ui.Text(c, tr("私钥文件")).FontSize(11).Muted()
 									ui.TextField(c, &m.editing.SSHKeyPath, tr("OpenSSH 私钥"), `C:\Users\me\.ssh\id_ed25519`)
-								} else {
+								case "agent":
+									// The socket is optional: empty means the
+									// platform default, which is what most
+									// users want.
+									ui.Text(c, tr("Agent 套接字（留空 = 系统默认）")).FontSize(11).Muted()
+									ui.TextField(c, &m.editing.SSHAgentSocket, tr("SSH_AUTH_SOCK 或 tcp://host:port"), "")
+								default:
 									ui.Text(c, tr("SSH 密码")).FontSize(11).Muted()
 									ui.TextField(c, &m.sshPassword, tr("SSH 密码"), "").Secure()
 								}

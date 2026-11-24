@@ -2636,7 +2636,7 @@ func (m *model) saveAndConnect() {
 				p.SSHPort = v
 			}
 		} else {
-			p.SSHHost, p.SSHPort, p.SSHUser, p.SSHAuth, p.SSHKeyPath = "", 0, "", "", ""
+			p.SSHHost, p.SSHPort, p.SSHUser, p.SSHAuth, p.SSHKeyPath, p.SSHAgentSocket = "", 0, "", "", "", ""
 		}
 		// Proxy fields: validated when enabled. The proxy has no default
 		// port, so a missing port is a real error, not a fallback.

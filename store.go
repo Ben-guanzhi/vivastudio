@@ -70,9 +70,14 @@ type connProfile struct {
 	SSHHost    string `json:"sshHost,omitempty"`
 	SSHPort    int    `json:"sshPort,omitempty"` // 0 = 22
 	SSHUser    string `json:"sshUser,omitempty"`
-	// SSHAuth is "password" or "key"; "key" reads SSHKeyPath (OpenSSH PEM).
+	// SSHAuth is "password", "key" or "agent"; "key" reads SSHKeyPath
+	// (OpenSSH PEM), "agent" asks the platform SSH agent for a signature.
 	SSHAuth    string `json:"sshAuth,omitempty"`
 	SSHKeyPath string `json:"sshKeyPath,omitempty"`
+	// SSHAgentSocket optionally names the agent socket. Empty uses the
+	// platform default ($SSH_AUTH_SOCK, or the OpenSSH named pipe on
+	// Windows); "tcp://host:port" addresses a forwarded agent.
+	SSHAgentSocket string `json:"sshAgentSocket,omitempty"`
 	// Proxy routes the database connection through a SOCKS5 or HTTP proxy:
 	// the host opens a local TCP forward that CONNECTs through the proxy to
 	// the database endpoint, and the plugin/driver points at the local end.

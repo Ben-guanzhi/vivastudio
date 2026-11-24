@@ -195,6 +195,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **本地 AI 助手**：工具栏「AI」对话框——输入自然语言问题，附**已加载目录的 schema 上下文**（表名+列名，60 表上限，未展开列如实标注），发给用户自己的 ollama（默认 `http://127.0.0.1:11434`，模型列表从 `/api/tags` 拉取可下拉选，默认 qwen2.5:0.5b — 真机下载验证）。模型回答经清洗（剥 markdown fence 与解释文字：找 SQL 关键字词边界起始 + 首个分号；**纯解释性回答不进编辑器**），只送到编辑器/新控制台供核对，**不自动执行**。服务/模型可配；无 key、无云端、连接凭据不出本机（`ai.go`、`ai_ui.go`）。
 
+- **SSH Agent 认证**：SSH 隧道的认证方式除密码/私钥文件外新增「SSH Agent」——从平台 agent 取出身份交握手签名，私钥不落磁盘。套接字留空用系统默认（Unix 的 `$SSH_AUTH_SOCK`、Windows 的 OpenSSH 命名管道 `\\.\pipe\openssh-ssh-agent`），也可填 `tcp://host:port` 指向转发的 agent。agent 连接随隧道一同关闭（签名要回访 agent，连接必须比握手活得久）。真机验证：进程内真实 agent 端到端——列出身份、用其签名、签名被对应公钥验证通过；空 agent 给出「先 ssh-add」的明确提示（`ssh.go`、`sshagent_test.go`）。
+
 - **SOCKS5 / HTTP 连接代理**：连接对话框「连接代理」勾选后填代理类型（SOCKS5/HTTP）与主机端口；凭据走密钥库（`<name>:proxy`，与数据库/SSH 密码同模式，不落 connections.json 明文）。实现方式与 SSH 隧道同构：宿主在本地开一个 TCP 转发，CONNECT 经代理到数据库端点，插件/驱动只连本地端 —— 因此**所有引擎都支持**，插件协议与驱动零改动。两者同时启用时代理在最外层（插件 → 本地代理 → 代理 → SSH 本地端 → 跳板机 → 数据库）。协议手写在 `net.Conn` 之上（无 `x/net` 依赖），握手与超时显式可测（`proxy.go`、`proxy_test.go`：SOCKS5、SOCKS5+RFC1929 认证、HTTP CONNECT，均对进程内真实代理端到端验证）。
 
 - **独立建表向导**：数据页「＋ 新建表」——输入表名、定义列（列名/类型/可空/主键/默认值）。实时 DDL 预览随输入更新，确认两次才执行（防误建）；复合主键渲染成表级 PRIMARY KEY 子句（每列都写 PRIMARY KEY 会被服务器拒绝）；空表名/空列/重复列名/空类型都明确报错。执行走与表设计器相同的通道，成功后刷新目录（createtable.go、create_table_ui.go）。
