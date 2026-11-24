@@ -152,6 +152,19 @@ func (m *model) aiDialog(c ui.C) {
 			} else if m.aiSQL != "" {
 				ui.Text(c, tr("生成结果（请核对后再执行）：")).FontSize(10).Muted()
 				ui.Text(c, m.aiSQL).FontSize(12).Mono()
+				// A fix answer offers the corrected statement directly: the
+				// user asked for a repair, so the next gesture should be
+				// "replace what failed", not copy-paste.
+				if m.aiFixKind == aiFixStatement && m.aiFixSQL != "" {
+					ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+						ui.Text(c, tr("修复后的语句：")).FontSize(10).Muted()
+						if ui.Button(c, tr("替换编辑器内容")).Outline().XSmall().Clicked() {
+							m.setEditorText(m.aiFixSQL)
+							m.aiOpenDlg = false
+							m.requestRepaint()
+						}
+					})
+				}
 				// Token accounting, when the provider reported it: what the
 				// last answer cost in tokens, cache hits included.
 				if usage := m.aiLastUsage(); usage.Has() {

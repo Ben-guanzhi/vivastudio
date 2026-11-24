@@ -903,6 +903,11 @@ type model struct {
 	// aiConsentText is what the first-use dialog will show.
 	aiConsentText string
 	aiAuditOpen   bool
+	// aiFixKind / aiFixSQL / aiFixNote carry an explain-or-fix request and its
+	// answer: the fixed statement is what the user can apply.
+	aiFixKind aiFixKind
+	aiFixSQL  string
+	aiFixNote string
 
 	xferOpen     bool
 	xferDstConn  string
@@ -2596,6 +2601,12 @@ func (m *model) adopt() {
 			}
 		}
 		m.aiHist.add(turn)
+		// An explain-or-fix answer carries something extra: the corrected
+		// statement (fix) or the prose (explain), kept separately so the
+		// dialog can offer "apply" for one and plain reading for the other.
+		if m.aiFixKind == aiFixStatement || m.aiFixKind == aiExplainStatement || m.aiFixKind == aiExplainError {
+			m.storeAIFixAnswer(m.aiFixKind, aiGenerateResult{SQL: turn.SQL, Response: turn.Raw})
+		}
 		m.requestRepaint()
 	}
 	// The dialog's test probe lands: the result is the dialog's message.

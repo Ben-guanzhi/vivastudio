@@ -192,6 +192,17 @@ func (m *model) queryResults(c ui.C) {
 						c.After(func() { m.jumpToError() })
 					}
 				}
+				// Explain / Fix with AI: the client already knows the
+				// statement, the dialect and the server's own message, so the
+				// model gets the real error instead of a description of it.
+				if m.activeConn() != nil {
+					if ui.Button(c, tr("解释错误")).Ghost().XSmall().Tooltip(tr("让 AI 解释为什么失败")).Clicked() {
+						c.After(func() { m.aiFixRun(aiExplainError) })
+					}
+					if ui.Button(c, tr("修复")).Ghost().XSmall().Tooltip(tr("让 AI 给出修正后的语句")).Clicked() {
+						c.After(func() { m.aiFixRun(aiFixStatement) })
+					}
+				}
 			})
 		}
 		// The message panel: every statement of the script reports here, one

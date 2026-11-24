@@ -678,6 +678,9 @@ func TestSortThenCopyMatchesDisplayOrder(t *testing.T) {
 	sorted := sortRows(rows, []string{"id", "w"}, &st)
 	m := newTestModel(t)
 	m.result = &resultView{Columns: []string{"id", "w"}, Rows: sorted}
+	// No row selected: copyResult then takes the whole-grid branch, which
+	// writes the header and every visible row in display order — exactly the
+	// integration this test is about.
 	m.queryGrid.Select(-1)
 	m.cellCol = -1
 	m.copyResult()
