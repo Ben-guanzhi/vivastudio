@@ -449,6 +449,11 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			if ui.Button(c, tr("AI")).Ghost().XSmall().Tooltip(tr("AI 助手：自然语言生成 SQL（本地 ollama，不出本机）")).Clicked() {
 				m.aiOpen()
 			}
+			// The @ai command: the same generator, used in place. DBeaver CE
+			// ships this, and the point is not leaving the editor.
+			if ui.Button(c, "@ai").Ghost().XSmall().Tooltip(tr("在编辑器里以 @ai 开头写请求，按此生成（Ctrl+Shift+A）")).Clicked() {
+				c.After(func() { m.aiRunCommand() })
+			}
 			outlineLabel := tr("大纲")
 			if m.outlineOpen {
 				outlineLabel = tr("收起大纲")
@@ -478,7 +483,7 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			ui.Text(c, fmt.Sprintf(tr("%d 行"), strings.Count(strings.TrimRight(m.query.Text(), "\n"), "\n")+1)).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 			ui.Text(c, fmt.Sprintf("%d/%d", m.consoleIdx+1, len(m.consoles))).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 		})
-		editor := ui.TextArea(c, &m.query, "SQL", tr("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全")).Grow(1).FillWidth().Mono()
+		editor := ui.TextArea(c, &m.query, "SQL", tr("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全   ·   行首 @ai 让 AI 生成")).Grow(1).FillWidth().Mono()
 		// LSP-style live hints under the editor. Signature help and syntax
 		// diagnostics read the SAME text-before-caret, so they can never
 		// disagree about what the scanner saw.
@@ -510,6 +515,10 @@ func (m *model) editorPane(c ui.C) ui.Box {
 		// Console shortcuts are declared where the editor is: they act on it.
 		if m.hitShortcut(c, "new_console") {
 			m.newConsole()
+		}
+		// "@ai" in the editor: generate a statement without leaving it.
+		if m.hitShortcut(c, "ai_command") {
+			m.aiRunCommand()
 		}
 		if m.hitShortcut(c, "find") {
 			m.openFind()

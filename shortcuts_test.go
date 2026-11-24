@@ -35,7 +35,8 @@ func TestEveryDefaultMatchesTheOriginalHardcoding(t *testing.T) {
 		"close_console": {ui.Primary, "w"}, "format": {ui.Primary | ui.Shift, "f"},
 		"run_current": {ui.Primary, "l"}, "complete": {ui.Ctrl, " "},
 		"copy": {ui.Primary, "c"}, "run": {ui.Primary, "enter"},
-		"paste": {ui.Primary, "v"},
+		"paste":      {ui.Primary, "v"},
+		"ai_command": {ui.Primary | ui.Shift, "a"},
 	}
 	if len(shortcutDefaults) != len(want) {
 		t.Fatalf("%d actions defined, %d expected", len(shortcutDefaults), len(want))

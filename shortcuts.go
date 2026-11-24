@@ -36,6 +36,7 @@ type shortcutChord struct {
 // shipped with before customization, so an empty override changes nothing.
 var shortcutDefaults = []bindableAction{
 	{"new_console", "新建控制台", shortcutChord{ui.Primary, "t"}},
+	{"ai_command", "@ai 生成 SQL", shortcutChord{ui.Primary | ui.Shift, "a"}},
 	{"find", "查找", shortcutChord{ui.Primary, "f"}},
 	{"templates", "SQL 模板", shortcutChord{ui.Primary | ui.Shift, "t"}},
 	{"replace", "替换", shortcutChord{ui.Primary | ui.Shift, "h"}},

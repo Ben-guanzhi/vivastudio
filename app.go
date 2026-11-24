@@ -908,6 +908,9 @@ type model struct {
 	aiFixKind aiFixKind
 	aiFixSQL  string
 	aiFixNote string
+	// aiCommandPending is the @ai directive awaiting its answer: the landing
+	// handler rewrites that line instead of showing a dialog.
+	aiCommandPending *aiCommand
 
 	xferOpen     bool
 	xferDstConn  string
@@ -2601,6 +2604,12 @@ func (m *model) adopt() {
 			}
 		}
 		m.aiHist.add(turn)
+		// An "@ai" directive rewrites its own line: the answer was asked for
+		// in the editor, so it lands in the editor.
+		if m.aiCommandPending != nil {
+			m.finishAICommand(turn.SQL)
+			m.requestRepaint()
+		}
 		// An explain-or-fix answer carries something extra: the corrected
 		// statement (fix) or the prose (explain), kept separately so the
 		// dialog can offer "apply" for one and plain reading for the other.

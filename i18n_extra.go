@@ -744,4 +744,12 @@ func init() {
 	add("让 AI 给出修正后的语句", "Ask the AI for a corrected statement")
 	add("修复后的语句：", "Corrected statement: ")
 	add("替换编辑器内容", "Replace editor content")
+	add("@ai 生成 SQL", "@ai generate SQL")
+	add("没有 @ai 指令", "No @ai directive")
+	add("在某一行以 @ai 开头写下你要的查询，再执行本命令", "Start a line with @ai and your request, then run this command")
+	add("模型没有给出 SQL", "The model produced no SQL")
+	add("@ai 指令保留在原地，可以改个问法", "The directive stays in place; try rephrasing")
+	add("@ai 已生成", "@ai generated")
+	add("在编辑器里以 @ai 开头写请求，按此生成（Ctrl+Shift+A）", "Write a request on a line starting with @ai, then generate (Ctrl+Shift+A)")
+	add("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全   ·   行首 @ai 让 AI 生成", "SELECT 1   ·   Ctrl+Enter to run   ·   Ctrl+Space to complete   ·   @ai at the line start generates SQL")
 }
