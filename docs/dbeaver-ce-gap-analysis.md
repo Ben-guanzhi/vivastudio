@@ -164,7 +164,7 @@
 | 驱动管理器 | 注册/下载/更新驱动，版本管理 | 新增引擎不重新编译主程序 | ✅ 路径管理器 + manifest 自动发现 + **插件目录与自动下载**（[plugincatalog.go](../plugincatalog.go)：SHA-256 校验通过后才改名落盘，坏文件永不注册；目录 URL 留空则完全不联网） |
 | 引擎扩展 | MariaDB、DB2、Firebird、H2、DuckDB、ClickHouse、Snowflake、Redshift…（按 dbcore 已有/可加驱动逐个接入） | 每引擎连接+查询通过 | 🟡 **8 个**：SQLite、Redis 内置；PG/MySQL/**MariaDB**/MSSQL/Oracle/DM8 插件。其余需先写 dbcore 驱动 |
 | 连接增强 | 数据库列表浏览、SSL 客户端证书、SSH Agent、代理、只读连接、JDBC/驱动属性编辑器 | 各配置可用 | ✅ SSH 隧道 + SSL 模式 + 客户端证书 + 只读连接 + SOCKS5/HTTP 代理 + **SSH Agent**（[ssh.go](../ssh.go)：Unix `$SSH_AUTH_SOCK` / Windows OpenSSH 命名管道 / `tcp://`） + **数据库列表浏览**（[databases.go](../databases.go)：PG/MySQL/MSSQL 引擎特定 SQL，打开即克隆 profile 固定库名）；JDBC/驱动属性编辑器 ⬜ |
-| 连接测试与诊断 | 详细错误分类、网络诊断 | 错误可定位 | 🟡 连接测试 ✅；错误分类 ⬜ |
+| 连接测试与诊断 | 详细错误分类、网络诊断 | 错误可定位 | ✅ 连接测试 + **错误分类诊断**（[connectdiag.go](../connectdiag.go)：主机不可解析/端口不通/超时/TLS/认证/库不存在/代理/隧道/取消逐类给出可操作提示，叠加内核 `dberror.Classify`；toast 先给「怎么做」，原始错误仍保留在连接错误栏） |
 
 ### Phase 6 —— 生态与高阶（持续，按产品战略取舍）
 

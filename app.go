@@ -1891,9 +1891,12 @@ func (m *model) browseTitle() string { return m.browseTitleCache }
 func (m *model) adopt() {
 	if c, err, ok := m.connect.Take(); ok {
 		if err != nil {
-			m.connectErr = err.Error()
+			msg := connectFailureMessage(err, m.connectKey.profile.Kind)
+			m.connectErr = msg
 			log.Printf("[connect] failed: %v", err)
-			m.toast.Show(tr("连接失败"), err.Error(), ui.ToastError)
+			// The toast leads with the ACTION, not the raw driver text: a user
+			// can fix a wrong port from the hint, not from "connection refused".
+			m.toast.Show(tr("连接失败"), diagnoseConnectError(err, m.connectKey.profile.Kind).Hint, ui.ToastError)
 		} else if c != nil {
 			log.Printf("[connect] ok: %s (%s)", c.Profile.Name, c.Profile.Kind)
 			m.connectErr = ""
