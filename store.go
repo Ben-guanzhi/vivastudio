@@ -161,6 +161,10 @@ type settings struct {
 	AIProvider string `json:"aiProvider,omitempty"`
 	AIURL      string `json:"aiUrl,omitempty"`
 	AIModel    string `json:"aiModel,omitempty"`
+	// AIConsent records which providers the user has confirmed for metadata
+	// sharing. Booleans only — never keys or table names. Revocable by
+	// clearing a provider's entry (DBeaver's mandatory first-use consent).
+	AIConsent map[string]bool `json:"aiConsent,omitempty"`
 	// Favorites are the navigator's bookmarked tables (DBeaver's Favorites):
 	// a connection + schema + table triple, so the same table name on two
 	// connections stays distinct.

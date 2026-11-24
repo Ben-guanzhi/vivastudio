@@ -8,6 +8,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
@@ -184,6 +185,14 @@ func (m *model) aiDialog(c ui.C) {
 				if ui.Button(c, tr("生成 SQL")).Outline().Small().Disabled(m.aiBusy).Clicked() {
 					m.aiRun()
 				}
+				if ui.Button(c, tr("请求记录")).Ghost().Small().Clicked() {
+					m.aiAuditOpen = true
+				}
+				if aiProviderNeedsKey(m.aiProviderKind()) && m.settings.AIConsent[string(m.aiProviderKind())] {
+					if ui.Button(c, tr("撤销发送授权")).Ghost().Small().Clicked() {
+						m.aiRevokeConsent(m.aiProviderKind())
+					}
+				}
 				if !m.aiBusy && m.aiSQL != "" {
 					if ui.Button(c, tr("插入编辑器")).Ghost().Small().Clicked() {
 						m.aiInsertIntoEditor()
@@ -256,7 +265,7 @@ func (m *model) aiRun() {
 		}
 	}
 	m.aiGenSeq++
-	m.aiGenKey = aiGenKey{
+	key := aiGenKey{
 		provider: m.aiProviderKind(),
 		base:     m.aiBaseURL(),
 		model:    m.aiModelName(),
@@ -265,10 +274,72 @@ func (m *model) aiRun() {
 		prompt:   prompt,
 		gen:      m.aiGenSeq,
 	}
+	// First-use consent: a cloud provider is about to receive the schema.
+	// DBeaver treats this as mandatory. Show exactly where it goes and which
+	// tables are in scope, and send nothing until the user confirms.
+	if aiConsentNeeded(key.provider, m.settings.AIConsent) {
+		m.aiPending = &key
+		m.aiConsentText = aiConsentSummary(key.provider, key.base,
+			m.aiTarget.Label(), used)
+		m.requestRepaint()
+		return
+	}
+	m.aiArmGeneration(key)
+	m.requestRepaint()
+}
+
+// aiArmGeneration records the request in the audit log and arms the effect.
+// Both the direct path and the consent-confirmed path go through here, so a
+// request can never be sent without appearing in the log.
+func (m *model) aiArmGeneration(key aiGenKey) {
+	m.aiAudit.add(aiAuditEntry{
+		At:       time.Now(),
+		Provider: key.provider,
+		Base:     key.base,
+		Model:    key.model,
+		Target:   m.aiTarget.Label(),
+		Refs:     append([]string(nil), m.aiLastRefs...),
+		Prompt:   key.prompt,
+	})
+	m.aiGenKey = key
 	m.aiBusy = true
 	m.aiErr = ""
 	m.aiSQL = ""
 	m.aiRaw = ""
+}
+
+// aiConfirmSend grants this provider first-use consent and sends the pending
+// request. The grant is remembered in settings (a boolean, no secret) so the
+// user is asked once per provider, not once per question.
+func (m *model) aiConfirmSend() {
+	if m.aiPending == nil {
+		return
+	}
+	key := *m.aiPending
+	if m.settings.AIConsent == nil {
+		m.settings.AIConsent = map[string]bool{}
+	}
+	m.settings.AIConsent[string(key.provider)] = true
+	saveSettings(m.settings)
+	m.aiPending = nil
+	m.aiArmGeneration(key)
+	m.requestRepaint()
+}
+
+// aiDenySend cancels a pending request without sending anything.
+func (m *model) aiDenySend() {
+	m.aiPending = nil
+	m.aiErr = tr("已取消发送：未向 AI 服务传送任何内容")
+	m.requestRepaint()
+}
+
+// aiRevokeConsent forgets a provider's grant, so the next generation asks
+// again. Nothing is sent by revoking.
+func (m *model) aiRevokeConsent(provider aiProviderKind) {
+	if m.settings.AIConsent != nil {
+		delete(m.settings.AIConsent, string(provider))
+	}
+	saveSettings(m.settings)
 	m.requestRepaint()
 }
 

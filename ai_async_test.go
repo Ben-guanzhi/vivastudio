@@ -26,6 +26,8 @@ func TestAIGenKeyCarriesTheRequest(t *testing.T) {
 			Columns: []dbcore.ColumnInfo{{Name: "id"}, {Name: "name"}},
 		}},
 	}}
+	// A cloud provider needs first-use consent before it is armed.
+	m.settings.AIConsent = map[string]bool{string(aiProviderAnthropic): true}
 	m.aiRun()
 	key := m.aiGenKey
 	if key.provider != aiProviderAnthropic {
@@ -79,6 +81,9 @@ func TestAIKeyNeverInSettings(t *testing.T) {
 	m := newTestModel(t)
 	m.settings.AIProvider = "openai"
 	m.settings.AIURL = "https://x/v1"
+	// The consent gate comes first for a cloud provider; grant it so the
+	// request is armed and the assertion below is about the KEY, not the gate.
+	m.settings.AIConsent = map[string]bool{string(aiProviderOpenAI): true}
 	m.aiQuestion = "q"
 	m.aiRun()
 	// The settings struct has no API key field at all: the key is read from

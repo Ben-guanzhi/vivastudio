@@ -896,6 +896,13 @@ type model struct {
 	// generation (DBX's "global instructions"). Session-scoped, like the
 	// conversation: not a setting to persist.
 	aiInstructions string
+	// aiAudit is the in-memory log of requests actually sent, and aiPending
+	// is a generation awaiting the first-use consent confirmation.
+	aiAudit   *aiAudit
+	aiPending *aiGenKey
+	// aiConsentText is what the first-use dialog will show.
+	aiConsentText string
+	aiAuditOpen   bool
 
 	xferOpen     bool
 	xferDstConn  string
@@ -1260,6 +1267,7 @@ func newModel() *model {
 		// Completions the user actually picks float to the top of their kind.
 		completeMRU: newCompletionMRU(20),
 		aiHist:      newAIHistory(20),
+		aiAudit:     newAIAudit(20),
 	}
 	// The user's SQL snippets join the built-ins before the first paint, so
 	// both the picker and the prefix expansion at the caret see them.

@@ -209,6 +209,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **导出任务队列**：导出从"在窗口线程同步写文件"改为**入队后台执行**——十万行序列化足以冻结界面，而冻结的窗口无法取消。队列一次跑一个任务（第二个导出会抢同样的磁盘与内存），面板显示排队/导出中/完成/失败/已取消，可单个或全部取消；**取消或失败不留半成品**（先写 `.partial` 再改名，失败删临时文件）。任务在入队时**捕获当时的结果视图**，之后网格里再跑别的查询不会改变这个文件的内容。顺带修了一个真实缺陷：无选中行时「复制」原本**什么都不写**，剪贴板保留旧内容，用户会以为复制成功——现在复制整个网格（含表头）。测试还抓到一个 panic：`stop()` 与 worker 双重关闭同一 channel（`exportqueue.go`、`exportqueue_test.go`、`exporttasks_ui.go`）。
 
+- **AI 首次发送确认 + 请求审计**（合规缺口，对齐 DBeaver 的 mandatory consent 与 debug log）：① **按提供方一次性确认**——云端 provider 首次生成时**不发送任何内容**，先弹窗列出「去向 endpoint、会话目标、仅发送哪些引用表」，确认后写入 settings（**只有布尔值，不含密钥或表名**），可随时撤销；本地 ollama **不询问**（不出机器）。② **请求审计**：每次真正发出的请求记入**内存**日志（provider/模型/目标/引用表/**逐字 prompt**），对话框可查看与「复制此请求」，**不写磁盘**——DBeaver 写 debug 日志文件含表名与 SQL 且容易忘记；这里同样能审计，但默认不落盘。8 个测试含关键安全断言：**未确认前不 arm、不记日志、不授予 consent**（`aiprivacy.go`、`aiprivacy_ui.go`）。
+
 - **AI Prompt 模板 / 全局指令**：对话框里可填「全局指令」（命名规范、时区、软删除约定、生产约束），**每次请求都带上**——DBX 与 DBeaver PRO 都有同类设置。两个上下文细节：① **外键进 schema**：展开表后加载的外键写成 `FK orders(uid) -> users(id)` 放进 prompt（DBeaver PRO 专门有「Send foreign keys information」开关，因为关系才让多表 JOIN 准确）；② **只读约束进 system prompt**：连接只读时自动要求模型只写读语句（DBeaver 26.1 做法），本地已有 `readonly` 标志现成。两种协议路径都带这些规则（ollama 走 prompt、云端走 system 前缀）。5 个测试含"旧两参数 `aiPrompt` 行为不变"与"可写连接不会被误标只读"（`aiprompt_test.go`、`ai.go`）。
 
 - **AI 上下文工程（@ 引用 + 会话目标绑定）**：DBX / DataGrip / TablePlus 的共同设计落地——① **`@表名` 显式引用**：输入框下方有 `@` 表 chips（点击插入 `users`），解析 `@users` / `@public.orders`（大小写不敏感、尾标点裁剪）；**只有被引用的表进入 prompt**，未引用的不发送——与刚做的 schema 预算叠加后，既便宜又准确。**未解析的引用明确提示**而不是悄悄放宽范围。② **会话目标绑定**：发送问题时记录 `连接 / schema`，追问不会在切换连接后静默指向另一个库（DBX 的 "conversation binding"）。输入框显示当前绑定与上次引用。6 个测试含"未引用表不泄漏进 prompt"与"host 接线绑定目标+引用"（`aicontext.go`、`aicontext_test.go`）。

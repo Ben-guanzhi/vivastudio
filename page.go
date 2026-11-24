@@ -150,6 +150,8 @@ func (m *model) page(c ui.C) {
 	m.planCmpDialog(c)
 	m.vqbDialog(c)
 	m.aiDialog(c)
+	m.aiConsentDialog(c)
+	m.aiAuditDialog(c)
 	m.importDialog(c)
 	m.exportDialog(c)
 	m.designerDialog(c)
