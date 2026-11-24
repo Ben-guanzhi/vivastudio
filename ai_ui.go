@@ -86,7 +86,32 @@ func (m *model) aiDialog(c ui.C) {
 				ui.Text(c, fmt.Sprintf(tr("上下文：%d 个 schema、%d 个已加载列。"), ctx, cols)).FontSize(10).Muted()
 			}
 			ui.Text(c, tr("用自然语言描述要查什么")).FontSize(11).Bold().Muted()
-			ui.TextField(c, &m.aiQuestion, tr("例如：最近 10 条订单及其用户名"), "").Grow(1)
+			ui.TextField(c, &m.aiQuestion, tr("例如：@users 最近 10 条订单及其用户名"), "").Grow(1)
+			// @table chips: clicking inserts an explicit reference. The
+			// named tables are the ONLY metadata sent, so the question can
+			// stay short ("@users count them") instead of listing a schema.
+			if names := m.catalogNames(); len(names) > 0 {
+				ui.Scroll(c).FillWidth().Height(28).Children(func() {
+					ui.Row(c).Gap(4).Children(func() {
+						ui.Text(c, tr("@ 引用表")).FontSize(10).Muted()
+						// Cap the chips: a 500-table catalog would make the
+						// strip unusable, and the full list is in the tree.
+						for _, name := range names[:min(len(names), 20)] {
+							name := name
+							if ui.Button(c, "@"+name).Ghost().XSmall().Clicked() {
+								m.aiQuestion = strings.TrimRight(m.aiQuestion, " ") + " @" + name + " "
+								m.requestRepaint()
+							}
+						}
+					})
+				})
+			}
+			if bound := m.currentAITarget(); bound.Conn != "" || m.aiTarget.Conn != "" {
+				ui.Text(c, tr("会话目标：")+m.aiTarget.Label()+tr("（发送问题时绑定）")).FontSize(10).Muted()
+			}
+			if len(m.aiLastRefs) > 0 {
+				ui.Text(c, tr("上次引用：")+strings.Join(m.aiLastRefs, ", ")).FontSize(10).Muted()
+			}
 			// The conversation: each turn can be recalled into the question
 			// box or have its SQL put in the result pane, so a follow-up can
 			// refine an earlier answer instead of retyping it.
@@ -171,6 +196,21 @@ func (m *model) aiDialog(c ui.C) {
 	})
 }
 
+// currentAITarget reads the namespace the user is looking at now: the active
+// connection and the schema of the first loaded schema node. A conversation
+// records it when a question is sent, so a later switch cannot silently
+// rewrite what that conversation was about.
+func (m *model) currentAITarget() aiTarget {
+	t := aiTarget{Conn: m.activeKey}
+	for _, s := range m.schemas {
+		if s.Name != "" {
+			t.Schema = s.Name
+			break
+		}
+	}
+	return t
+}
+
 // aiRun arms the generation effect: the model runs off the window thread, so
 // a cloud answer that takes tens of seconds leaves the UI responsive and the
 // Cancel button usable. The key carries everything the request needs; a new
@@ -181,7 +221,16 @@ func (m *model) aiRun() {
 		m.toast.Show(tr("先写问题"), "", ui.ToastWarning)
 		return
 	}
-	schemaCtx, _ := m.aiCatalogPreview()
+	// Explicit @mentions narrow the schema to the named tables: cheaper and
+	// more accurate than asking the model to guess among the whole catalog.
+	// Unresolved mentions are reported rather than silently widening scope.
+	refs := resolveAIRefs(parseAIRefs(question), m.schemas)
+	if unknown := unresolvedAIRefs(refs); len(unknown) > 0 {
+		m.toast.Show(tr("未找到引用的表"), strings.Join(unknown, ", "), ui.ToastWarning)
+	}
+	schemaCtx, used := aiSchemaContextForRefs(m.schemas, 60, refs)
+	m.aiLastRefs = used
+	m.aiTarget = m.currentAITarget()
 	// The prompt differs per protocol: the local runtime takes one prompt
 	// string, while the cloud providers take the instruction separately.
 	prompt := aiPrompt(question, schemaCtx)

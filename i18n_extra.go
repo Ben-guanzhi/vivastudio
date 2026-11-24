@@ -702,4 +702,11 @@ func init() {
 	add("缓存读 %d", "Cache read %d")
 	add("缓存写 %d", "Cache write %d")
 	add("累计 ", "Session total ")
+	add("未绑定连接", "No connection bound")
+	add("@ 引用表", "@ tables")
+	add("会话目标：", "Conversation target: ")
+	add("（发送问题时绑定）", "(bound when a question is sent)")
+	add("上次引用：", "Last references: ")
+	add("未找到引用的表", "Referenced tables not found")
+	add("例如：@users 最近 10 条订单及其用户名", "e.g. @users last 10 orders with user names")
 }

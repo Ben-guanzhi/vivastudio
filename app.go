@@ -888,6 +888,10 @@ type model struct {
 	aiHist *aiHistory
 	// aiTotalUsage accumulates the tokens the providers billed this session.
 	aiTotalUsage aiUsage
+	// aiTarget binds the conversation to the namespace where it started, and
+	// aiLastRefs are the tables explicitly @-mentioned in the last prompt.
+	aiTarget   aiTarget
+	aiLastRefs []string
 
 	xferOpen     bool
 	xferDstConn  string

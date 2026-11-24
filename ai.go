@@ -125,6 +125,39 @@ func aiSchemaContext(catalog []schemaNode, maxTables int) string {
 	return b.String()
 }
 
+// aiSchemaContextForRefs builds the schema block from the user's explicit
+// @mentions when there are any: only those tables are sent. Without
+// mentions it falls back to the whole expanded catalog (still budget-capped).
+// This is the "explicit mentions reduce tokens and guesswork" design shared
+// by DBX and DataGrip.
+func aiSchemaContextForRefs(catalog []schemaNode, maxTables int, refs []aiRef) (string, []string) {
+	resolved := make(map[string]bool)
+	var names []string
+	for _, r := range refs {
+		if r.Resolved != "" && !resolved[strings.ToLower(r.Resolved)] {
+			resolved[strings.ToLower(r.Resolved)] = true
+			names = append(names, r.Resolved)
+		}
+	}
+	if len(names) == 0 {
+		return aiSchemaContext(catalog, maxTables), nil
+	}
+	var filtered []schemaNode
+	for _, s := range catalog {
+		copySchema := schemaNode{Name: s.Name}
+		for _, t := range s.Tables {
+			qualified := s.Name + "." + t.Name
+			if resolved[strings.ToLower(qualified)] || resolved[strings.ToLower(t.Schema+"."+t.Name)] {
+				copySchema.Tables = append(copySchema.Tables, t)
+			}
+		}
+		if len(copySchema.Tables) > 0 {
+			filtered = append(filtered, copySchema)
+		}
+	}
+	return aiSchemaContext(filtered, maxTables), names
+}
+
 // aiSchemaLine renders one table's schema line.
 func aiSchemaLine(schema string, t tableNode) string {
 	cols := make([]string, 0, len(t.Columns))
