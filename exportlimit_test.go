@@ -239,6 +239,9 @@ func TestSingleResultExportSaysItWasCapped(t *testing.T) {
 	m.exportPath = path
 	m.exportKind = "csv"
 	m.doExport()
+	// The export runs on the queue's worker, so the file appears when the
+	// task finishes — not when the button is pressed.
+	m.waitForExportTasks()
 
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("the file should still be written: %v", err)
@@ -254,6 +257,7 @@ func TestSingleResultExportSaysItWasCapped(t *testing.T) {
 	m.result = &resultView{Columns: []string{"id"}, Rows: [][]string{{"1"}}}
 	m.exportNote = ""
 	m.doExport()
+	m.waitForExportTasks()
 	if m.exportNote != "" {
 		t.Fatalf("a full export complained anyway: %q", m.exportNote)
 	}

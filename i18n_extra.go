@@ -662,4 +662,13 @@ func init() {
 	add("AI 服务没有返回候选结果", "The AI service returned no candidates")
 	add("AI 服务没有返回内容", "The AI service returned no content")
 	add("AI 服务返回 %d：%s", "The AI service answered %d: %s")
+	add("导出任务…", "Export tasks…")
+	add("导出任务", "Export tasks")
+	add("没有导出任务。", "No export tasks.")
+	add("全部取消", "Cancel all")
+	add("排队中", "Queued")
+	add("导出中（%d 行）", "Exporting (%d rows)")
+	add("完成（%d 行）", "Done (%d rows)")
+	add("失败：", "Failed: ")
+	add("已取消", "Cancelled")
 }

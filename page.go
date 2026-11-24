@@ -156,6 +156,7 @@ func (m *model) page(c ui.C) {
 	m.pluginManagerDialog(c)
 	m.renameDialog(c)
 	m.driverParamsDialog(c)
+	m.exportTasksDialog(c)
 	m.transferDialog(c)
 	m.virtualFKDialog(c)
 	m.connectionModal(c)

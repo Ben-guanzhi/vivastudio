@@ -141,6 +141,13 @@ func (m *model) toolbar(c ui.C) {
 				if menu.Item(tr("多表导出向导…")).Clicked() {
 					c.After(func() { m.openMultiExport() })
 				}
+				// The export queue's panel: what is running, what finished.
+				if menu.Item(tr("导出任务…")).Clicked() {
+					c.After(func() {
+						m.exportTasksOpen = true
+						m.requestRepaint()
+					})
+				}
 				// Straight to the clipboard: no file, no dialog (DBeaver's
 				// "copy as" half of the export menu). The serializers are
 				// the export's own, so a copy matches what the file would

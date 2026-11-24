@@ -780,6 +780,10 @@ type model struct {
 	exportPath        string
 	exportErr         string
 	exportOpen        bool
+	// exportQueue runs the exports off the window thread; exportTasksOpen
+	// shows the panel with their progress.
+	exportQueue     *exportQueue
+	exportTasksOpen bool
 
 	// multi-table export wizard: pick several catalog tables, one format, one
 	// output directory; the worker writes one file per table.
@@ -1209,6 +1213,9 @@ func newModel() *model {
 		history:     newHistory(dir),
 		paramValues: map[string]string{},
 		vFks:        loadVirtualFKs(),
+		// The export queue runs off the window thread, so a large export does
+		// not freeze the UI.
+		exportQueue: newExportQueue(),
 	}
 	// The user's SQL snippets join the built-ins before the first paint, so
 	// both the picker and the prefix expansion at the caret see them.
@@ -4336,7 +4343,10 @@ func (m *model) pickExportPath() {
 	m.requestRepaint()
 }
 
-// doExport writes the current result through the chosen format.
+// doExport queues the export instead of writing it on the window thread.
+// Serializing a hundred thousand rows takes long enough to freeze the UI, and
+// a frozen window cannot cancel it. The queue runs the write off-thread, the
+// panel shows the progress, and the grid's rowCap warning still applies.
 func (m *model) doExport() {
 	path := strings.TrimSpace(m.exportPath)
 	if path == "" {
@@ -4344,40 +4354,21 @@ func (m *model) doExport() {
 		m.requestRepaint()
 		return
 	}
-	var data []byte
-	var err error
 	src := m.exportResult()
-	switch m.exportKind {
-	case "json":
-		data = jsonOf(src)
-	case "sql":
-		data = sqlOf(src, m.browseTable)
-	case "md":
-		data = markdownOf(src)
-	case "html":
-		data = htmlOf(src)
-	case "xml":
-		data = xmlOf(src)
-	case "xlsx":
-		data, err = xlsxOf(src)
-		if err != nil {
-			m.exportErr = err.Error()
-			m.requestRepaint()
-			return
-		}
-	default:
-		data = csvOf(src)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		m.exportErr = err.Error()
+	if src == nil {
+		m.exportErr = tr("没有可导出的结果")
 		m.requestRepaint()
 		return
 	}
+	// The task captures the result view as it is NOW: a later query in the
+	// grid must not change what this file carries.
+	m.exportQueue.add(m.exportKind, path, src, m.browseTable)
 	m.exportOpen = false
+	m.exportTasksOpen = true
 	// The grid's rowCap is a display bound. A file written from a capped
 	// grid carries that bound silently — the reader of the file cannot tell
 	// a full export from a truncated one — so the export says it out loud.
-	if m.result.Trunc {
+	if m.result != nil && m.result.Trunc {
 		m.exportNote = gridTruncationWarning(rowCap)
 		m.toast.Show(tr("导出已截断"), m.exportNote, ui.ToastWarning)
 		return
@@ -4432,6 +4423,35 @@ func (m *model) copyResult() {
 			m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
 		} else {
 			m.toast.Show(fmt.Sprintf(tr("已复制 %d 行"), len(rows)), "", ui.ToastSuccess)
+		}
+		return
+	}
+	// No selection at all: copy the whole grid, header included. Leaving the
+	// clipboard alone would be worse — the user would see their OLD content
+	// in the target app and think the copy had produced it.
+	if len(m.selectedRows(&m.queryGrid, view.Len())) == 0 {
+		for i, col := range view.columns {
+			if i > 0 {
+				sb.WriteByte('\t')
+			}
+			sb.WriteString(col)
+		}
+		sb.WriteByte('\n')
+		for r := 0; r < view.Len(); r++ {
+			for i, cell := range view.Row(r) {
+				if i > 0 {
+					sb.WriteByte('\t')
+				}
+				if cell != NULLMark {
+					sb.WriteString(cell)
+				}
+			}
+			sb.WriteByte('\n')
+		}
+		if err := app.SetClipboardText(sb.String()); err != nil {
+			m.toast.Show(tr("复制失败"), err.Error(), ui.ToastError)
+		} else {
+			m.toast.Show(fmt.Sprintf(tr("已复制 %d 行"), view.Len()), "", ui.ToastSuccess)
 		}
 		return
 	}
