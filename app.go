@@ -968,6 +968,16 @@ type model struct {
 	lockKey  lockKey
 	lockList *ui.EffectState[[]lockInfo, lockKey]
 
+	// The database browser: list the databases the server hosts and open one
+	// as a connection of its own.
+	dbListOpen    bool
+	dbListLoading bool
+	dbListErr     string
+	dbListItems   []databaseInfo
+	dbListSrc     string
+	dbListKey     dbKey
+	dbListState   *ui.EffectState[[]databaseInfo, dbKey]
+
 	// KV (Redis) browser: pattern-driven SCAN pages, one selected key's value,
 	// and the key admin ops (delete/rename/TTL).
 	kvPattern       string
@@ -1723,8 +1733,22 @@ func newModel() *model {
 		}
 		return out, nil
 	})
-	// The row-level data comparison: read both sides (paged, capped), derive the
-	// key columns from the left table's primary key, and diff.
+	// The database browser: list the databases the server hosts (engine
+	// specific SQL, like the session and lock panels).
+	m.dbListState = ui.NewEffectKeyed(func(ctx context.Context, k dbKey) (out []databaseInfo, err error) {
+		defer guardEffect("databases", &err)
+		sql, ok := databaseListSQL(k.conn.Profile.Kind)
+		if !ok {
+			return nil, errDatabasesUnsupported
+		}
+		view, err := k.conn.execOne(ctx, sql)
+		if err != nil {
+			return nil, err
+		}
+		return parseDatabaseRows(view.Rows), nil
+	})
+	// The row-level data comparison: read both sides (paged, capped), derive
+	// the key columns from the left table's primary key, and diff.
 	m.cmp = ui.NewEffectKeyed(func(ctx context.Context, k cmpKey) (o rowDiffReport, err error) {
 		defer guardEffect("datadiff", &err)
 		leftRows, leftCols, err := k.left.readTableRows(ctx, k.schema, k.leftTable, k.limit)
@@ -1824,6 +1848,11 @@ func (m *model) adopt() {
 			c.exportCap = m.exportCap()
 			m.conns[c.Profile.Name] = c
 			m.activeKey = c.Profile.Name
+			// A pending database-browser read waits for this connect: now
+			// that the connection is live, the list can be armed.
+			if m.dbListOpen && m.dbListSrc == c.Profile.Name {
+				m.startDatabases()
+			}
 			m.schemas, m.schemaErr = nil, ""
 			m.result, m.messages, m.runErr, m.running = nil, nil, "", false
 			m.results, m.resultIdx = nil, 0
@@ -2143,6 +2172,16 @@ func (m *model) adopt() {
 			m.sessErr = firstLine(err.Error())
 		} else {
 			m.lockRows, m.sessErr = rows, ""
+		}
+		m.requestRepaint()
+	}
+	// The database list lands: show it or the reason it could not be read.
+	if items, err, ok := m.dbListState.Take(); ok {
+		m.dbListLoading = false
+		if err != nil {
+			m.dbListErr = firstLine(err.Error())
+		} else {
+			m.dbListItems, m.dbListErr = items, ""
 		}
 		m.requestRepaint()
 	}

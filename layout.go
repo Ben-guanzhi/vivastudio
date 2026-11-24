@@ -778,6 +778,11 @@ func (m *model) connectionRow(c ui.C, theme *ui.Theme, i int) {
 		} else if menu.Item(tr("连接")).Clicked() {
 			c.After(func() { m.connectSaved(p.Name) })
 		}
+		// The server's databases: list them and open one as its own
+		// connection (each database is pinned per connection).
+		if menu.Item(tr("浏览数据库…")).Clicked() {
+			c.After(func() { m.openDatabaseBrowser(p.Name) })
+		}
 		// 打开数据: connect (if needed) and re-open the table this
 		// connection last had browsed — two clicks instead of four.
 		if last, ok := m.lastBrowse[p.Name]; ok && last.table != "" {

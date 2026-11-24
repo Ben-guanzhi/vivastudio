@@ -152,6 +152,7 @@ func (m *model) page(c ui.C) {
 	m.designerDialog(c)
 	m.multiExportDialog(c)
 	m.createTableDialog(c)
+	m.databaseBrowserDialog(c)
 	m.transferDialog(c)
 	m.virtualFKDialog(c)
 	m.connectionModal(c)
