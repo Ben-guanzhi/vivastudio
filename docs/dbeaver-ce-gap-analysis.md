@@ -54,7 +54,7 @@
 | 13 | 数据对比 | 行级差异 | **两连接/两表行级差异**（主键匹配 + 差异列） | ✅ | [datadiff.go](../datadiff.go)、[diff_ui.go](../diff_ui.go) |
 | 14 | 结构对比 | 表/列/索引/FK 对比，可生成迁移 | 表/列/**索引/FK** 差异展示 + **迁移 SQL 生成**（列的新增/删除/改类型、表的新增/删除、**索引的创建/删除/重建**、外键备注，按引擎方言） | 🟡 | [structdiff.go](../structdiff.go)、[diff_ui.go](../diff_ui.go)、[ddlgen.go](../ddlgen.go)；索引按名字匹配、列集或唯一性不同报"columns-changed"（迁移生成 DROP+CREATE）；FK 同名不同目标报"definition-changed" |
 | 15 | 表设计器 | 建表/改列/索引/FK/约束/注释，可执行 | 改列/加列/删列、DDL 预览、**真正执行**（两步确认、失败回滚）；**新建表向导**（列名/类型/主键/可空/默认值 + 实时 DDL + 两步确认建表，复合主键表级子句）；**索引/外键/CHECK 约束与注释另有编辑器** | ✅ | [designer.go](../designer.go)、[designer_ui.go](../designer_ui.go)、[indexfk.go](../indexfk.go)、[checkfk.go](../checkfk.go)、[comment.go](../comment.go)、[app.go](../app.go) `designApply` |
-| 16 | 元数据树 | 表/视图/索引/FK/触发器/过程/函数/序列/类型/包/作业… | 表/视图/索引/FK/触发器/序列/过程/函数/**检查约束**/**分区**/**枚举类型**/**对象与列注释**；**分区可浏览其数据**（按引擎形态：PG 子表 / MySQL 分区子句 / 其余明确说明） | 🟡 | [tree.go](../tree.go)、[partition_ui.go](../partition_ui.go)、[db.go](../db.go) `listEnumTypes`/`listCheckConstraints`/`listPartitions`；缺包/作业/同义词（内核无该能力） |
+| 16 | 元数据树 | 表/视图/索引/FK/触发器/过程/函数/序列/类型/包/作业… | 表/视图/索引/FK/触发器/序列/过程/函数/**检查约束**/**分区**/**枚举类型**/**包**/**作业**/**同义词**/**对象与列注释**；**分区可浏览其数据**；**包可查看源码**（规范+主体各自成 CREATE，缺哪半只给哪半） | ✅ | [tree.go](../tree.go)、[partition_ui.go](../partition_ui.go)、[db.go](../db.go) `listPackages`/`listJobs`/`listSynonyms`；内核新增 `PackageReader`/`JobReader`/`SynonymReader`，Oracle 全实现、DM8 实现包与同义词（**DM8 实测无作业目录，故不声明 JobReader**——真机验证） |
 | 17 | 对象源码 | 有 | 触发器/过程/视图（含物化视图）/**枚举类型**源码 | ✅ | [tree.go](../tree.go) 查看源码、[enumsrc.go](../enumsrc.go)（枚举类型由标签合成 `CREATE TYPE … AS ENUM`） |
 | 18 | ER 图 | 布局、导出、保存 | 网格布局、缩放、虚拟外键、**SVG 导出** | 🟡 | [er.go](../er.go)、[er_ui.go](../er_ui.go)、[er_export.go](../er_export.go)、[erforce.go](../erforce.go)；**力导向布局**（按外键聚类，确定性可缓存，导出 SVG 与屏幕一致）；PNG 受阻（画布无像素回读） |
 | 19 | 元数据搜索 | 对象名搜索 | 树过滤 + 跨表全文搜索（参数化） | ✅➕ | [search.go](../search.go)、[tree.go](../tree.go) |
@@ -309,7 +309,7 @@
 | 框架限制 | ER 图导出 PNG | **`gfx.Canvas` 没有像素回读/导出 API**；已改为导出 SVG（矢量，更实用） |
 | 框架限制 | 可编辑框的多光标 | `text.Editor` 内部已有 `AddSelection`/`Selections`，但声明式 `ui.Field` 未暴露；只读视图的折叠已用 `components.CodeEditor` 现成能力接上（[sqlfold.go](../sqlfold.go)） |
 | 内核要求 | 更多引擎（DB2/Firebird/H2/DuckDB/ClickHouse…） | **需先在 dbcore 内核写驱动**，超出本仓库范围 |
-| 内核要求 | 包/作业/同义词 | **`ExtraMetadataReader` 无对应方法**，引擎的目录里也没有这些对象 |
+| 已修复 | 包/作业/同义词 | 内核新增三个独立能力 `PackageReader` / `JobReader` / `SynonymReader`（不塞进 `ExtraMetadataReader`：只有 Oracle 系有这些对象，共用接口会逼每个驱动交代自己没有的概念）。Oracle 三者全实现；DM8 实现包与同义词，**作业不实现**——真机 20241022 实例对 DBA_JOBS/ALL_JOBS/USER_JOBS 及三个 scheduler 视图一律报"无效的表或视图"，且 ALL_OBJECTS 无 JOB 类型，跑不了的配方比没有配方更糟。真机验证：DM8 建包（规范+主体）后列表两半齐全、源码渲染为两条 CREATE；建同义词后能解析到目标表及其对象类型 |
 | 已修复 | 插件引擎的枚举类型/CHECK/分区 | 宿主经 `viva.enumtypes`/`viva.checks`/`viva.partitions` 原始 Call 询问，但插件进程此前没有这三个 case，一律回 "unknown method"——能力矩阵里 PG/MySQL 的 ✅ 在插件路径下其实取不到数据。现在插件端转发给内核 `ExtraMetadataReader`，并在能力缺失时明确回 `ErrNotSupported`（不再静默挂起）；`plugin_test.go` 端到端验证三个方法的数据经 wire 到达宿主（[cmd/viva-sqlplugin/main.go](../cmd/viva-sqlplugin/main.go)） |
 | 内核要求 | MySQL 的表/列注释编辑 | **注释存在表/列定义里**，改动等于重写定义（已归表设计器） |
 | 产品定位 | 企业认证、MongoDB、插件市场（已排除） | 属 DBeaver 的周边能力，非技术阻塞；按产品取舍。书签/权限/快捷键/AI 助手已在本地实现范围落地 |

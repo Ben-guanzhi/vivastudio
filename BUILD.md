@@ -195,6 +195,8 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **本地 AI 助手**：工具栏「AI」对话框——输入自然语言问题，附**已加载目录的 schema 上下文**（表名+列名，60 表上限，未展开列如实标注），发给用户自己的 ollama（默认 `http://127.0.0.1:11434`，模型列表从 `/api/tags` 拉取可下拉选，默认 qwen2.5:0.5b — 真机下载验证）。模型回答经清洗（剥 markdown fence 与解释文字：找 SQL 关键字词边界起始 + 首个分号；**纯解释性回答不进编辑器**），只送到编辑器/新控制台供核对，**不自动执行**。服务/模型可配；无 key、无云端、连接凭据不出本机（`ai.go`、`ai_ui.go`）。
 
+- **包 / 作业 / 同义词**（矩阵 #16 的最后缺口）：内核新增三个**独立**能力接口——`PackageReader`（`Packages`/`PackageDefinition`）、`JobReader`（`Jobs`）、`SynonymReader`（`Synonyms`），不塞进 `ExtraMetadataReader`：这些对象只有 Oracle 系有，共用接口会逼每个驱动交代自己没有的概念。**Oracle** 三者全实现（作业读 `ALL_SCHEDULER_JOBS`，10g 起也含经典 DBMS_JOB）；**DM8** 实现包与同义词，**作业刻意不实现**——真机 20241022 实例对 `DBA_JOBS`/`ALL_JOBS`/`USER_JOBS` 与三个 scheduler 视图一律报「无效的表或视图」，`ALL_OBJECTS` 也无 JOB 类型，**跑不了的配方比没有配方更糟**（live 测试把这个结论钉住，防止有人再加回去）。导航器新增「包/作业/同义词」三组；包行显示 `[规范+主体]` 与编译状态，作业行显示类型与下次运行，同义词行显示 `名 → 目标`；包右键「查看源码」把规范与主体各自渲染成 CREATE，**缺哪半只给哪半**（不凭空补另一侧）。真机验证：DM8 建包后两半齐全、源码两条 CREATE、同义词解析到目标表与对象类型。
+
 - **插件目录与自动下载**（矩阵 #2 的「缺自动下载」）：偏好设置「引擎与插件」→「插件管理…」。插件目录是一个 JSON，按 engine/version/os/arch 声明下载地址与**必填的 SHA-256**；本平台没有构建就不提供（绝不拿别的平台的二进制凑数）。**安全契约**：下载先写临时文件、校验 SHA-256 通过才改名到最终名——截断或被篡改的文件永远不会以可注册的名字落盘；校验失败连临时文件一并删除。装好后立即写入 `PluginPaths`、`plugins.loadWith` 热加载，引擎当即可用。目录 URL 留空则完全不发网络请求（桌面客户端不该自己往外打电话）。测试：9 个，含哈希不匹配必须拒绝且无残留、404 拒绝、语义化版本比较（`plugincatalog.go`、`plugindl.go`、`plugincatalog_test.go`）。
 
 - **数据库列表浏览**：连接右键「浏览数据库…」——PG 查 `pg_database`、MySQL 查 `information_schema.SCHEMATA`、MSSQL 查 `sys.databases`（与会话/锁面板同构的引擎特定 SQL）；Oracle/DM8 一个实例只有一个库，KV/SQLite 无此概念，均给出明确说明。点「打开」克隆 profile 并把库名固定进去（PG/MySQL/MSSQL 都是每连接一个库），凭据按新名字复制到密钥库，不落明文。真机 PG 验证：CREATE DATABASE 后列表立即反映（`databases.go`、`databases_ui.go`）。

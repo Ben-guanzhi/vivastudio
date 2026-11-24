@@ -150,6 +150,14 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 		send([]dbcore.CheckConstraintInfo{{Name: "chk_age", Expression: "age > 0"}}, "", "")
 	case "viva.partitions":
 		send([]dbcore.PartitionInfo{{Name: "p1", Bound: "VALUES LESS THAN (10)", Rows: 2}}, "", "")
+	case "viva.packages":
+		send([]dbcore.PackageInfo{{Name: "pkg_a", HasSpec: true, HasBody: false, Status: "VALID"}}, "", "")
+	case "viva.packagedef":
+		send("CREATE OR REPLACE PACKAGE pkg_a AS END;", "", "")
+	case "viva.jobs":
+		send([]dbcore.JobInfo{{Name: "job_1", Kind: "STORED PROCEDURE", Enabled: "TRUE", NextRun: "2026-01-01 00:00:00"}}, "", "")
+	case "viva.synonyms":
+		send([]dbcore.SynonymInfo{{Name: "syn_a", Owner: "APP", TargetOwner: "APP", TargetName: "t1", TargetType: "TABLE"}}, "", "")
 	default:
 		send(nil, "unknown method "+req.Method, dbcore.ErrCodeNotSupported)
 	}
@@ -279,6 +287,24 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 	parts, err := conn.listPartitions(ctx, "main", "parts")
 	if err != nil || len(parts) != 1 || parts[0].Name != "p1" {
 		t.Fatalf("plugin partitions = %+v, err %v", parts, err)
+	}
+	// The Oracle-family families travel the same raw-call path: the kernel
+	// capability is asserted in the plugin, and the host decodes the rows.
+	pkgs, err := conn.listPackages(ctx, "main")
+	if err != nil || len(pkgs) != 1 || pkgs[0].Name != "pkg_a" || !pkgs[0].HasSpec || pkgs[0].HasBody {
+		t.Fatalf("plugin packages = %+v, err %v", pkgs, err)
+	}
+	pkgDef, err := conn.packageDefinition(ctx, "main", "pkg_a")
+	if err != nil || !strings.Contains(strings.ToUpper(pkgDef), "PACKAGE") {
+		t.Fatalf("plugin package definition = %q, err %v", pkgDef, err)
+	}
+	jobs, err := conn.listJobs(ctx, "main")
+	if err != nil || len(jobs) != 1 || jobs[0].Name != "job_1" {
+		t.Fatalf("plugin jobs = %+v, err %v", jobs, err)
+	}
+	syns, err := conn.listSynonyms(ctx, "main")
+	if err != nil || len(syns) != 1 || syns[0].Name != "syn_a" || syns[0].TargetName != "t1" {
+		t.Fatalf("plugin synonyms = %+v, err %v", syns, err)
 	}
 
 	// Disconnect releases the shared process.

@@ -397,7 +397,8 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 	// {connID, schema, name} — for the whole family.
 	case "viva.triggers", "viva.triggerdef", "viva.routines",
 		"viva.routinedef", "viva.sequences", "viva.viewdef",
-		"viva.enumtypes", "viva.checks", "viva.partitions":
+		"viva.enumtypes", "viva.checks", "viva.partitions",
+		"viva.packages", "viva.packagedef", "viva.jobs", "viva.synonyms":
 		var p struct {
 			ConnID string `json:"connID"`
 			Schema string `json:"schema"`
@@ -519,6 +520,46 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 					return
 				}
 				send(parts, "", "")
+				return
+			}
+		case "viva.packages":
+			if pr, has := dbcore.AsPackageReader(*drv); has {
+				pkgs, err := pr.Packages(ctx, p.Schema)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(pkgs, "", "")
+				return
+			}
+		case "viva.packagedef":
+			if pr, has := dbcore.AsPackageReader(*drv); has {
+				def, err := pr.PackageDefinition(ctx, p.Schema, p.Name)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(def, "", "")
+				return
+			}
+		case "viva.jobs":
+			if jr, has := dbcore.AsJobReader(*drv); has {
+				jobs, err := jr.Jobs(ctx, p.Schema)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(jobs, "", "")
+				return
+			}
+		case "viva.synonyms":
+			if sr, has := dbcore.AsSynonymReader(*drv); has {
+				syns, err := sr.Synonyms(ctx, p.Schema)
+				if err != nil {
+					fail(err)
+					return
+				}
+				send(syns, "", "")
 				return
 			}
 		}

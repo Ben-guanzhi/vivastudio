@@ -56,6 +56,14 @@ const (
 	treeCheck
 	treePartitionGroup
 	treePartition
+	// The Oracle-family object kinds: PL/SQL packages, scheduled jobs and
+	// synonyms. A schema's own objects, like sequences.
+	treePackageGroup
+	treePackage
+	treeJobGroup
+	treeJob
+	treeSynonymGroup
+	treeSynonym
 )
 
 // treeRow is one visible row of the object tree.
@@ -72,6 +80,9 @@ type treeRow struct {
 	Enum     dbcore.EnumTypeInfo
 	Check    dbcore.CheckConstraintInfo
 	Part     dbcore.PartitionInfo
+	Package  dbcore.PackageInfo
+	Job      dbcore.JobInfo
+	Synonym  dbcore.SynonymInfo
 	Label    string
 	Comment  string // the engine's object comment, when it reported one
 	Rows     string // the row-count text, tables only
@@ -248,6 +259,11 @@ func (t *treeState) appendSchemaGroups(out []treeRow, s schemaNode) []treeRow {
 		{treeSeqGroup, treeSeq, tr("序列"), len(s.Sequences)},
 		{treeRoutineGroup, treeRoutine, tr("过程与函数"), len(s.Routines)},
 		{treeEnumGroup, treeEnumType, tr("枚举类型"), len(s.EnumTypes)},
+		// The Oracle-family families. Each is empty on an engine that does
+		// not have it, so the group simply does not appear there.
+		{treePackageGroup, treePackage, tr("包"), len(s.Packages)},
+		{treeJobGroup, treeJob, tr("作业"), len(s.Jobs)},
+		{treeSynonymGroup, treeSynonym, tr("同义词"), len(s.Synonyms)},
 	}
 	for _, g := range groups {
 		if g.n == 0 {
@@ -274,6 +290,15 @@ func (t *treeState) appendSchemaGroups(out []treeRow, s schemaNode) []treeRow {
 			case treeEnumType:
 				row.Enum = s.EnumTypes[i]
 				row.Label = treeEnumLabel(s.EnumTypes[i])
+			case treePackage:
+				row.Package = s.Packages[i]
+				row.Label = treePackageLabel(s.Packages[i])
+			case treeJob:
+				row.Job = s.Jobs[i]
+				row.Label = treeJobLabel(s.Jobs[i])
+			case treeSynonym:
+				row.Synonym = s.Synonyms[i]
+				row.Label = treeSynonymLabel(s.Synonyms[i])
 			}
 			out = append(out, row)
 		}
@@ -329,6 +354,60 @@ func treeEnumLabel(e dbcore.EnumTypeInfo) string {
 		return e.Name
 	}
 	return e.Name + " (" + strings.Join(e.Labels, ", ") + ")"
+}
+
+// treePackageLabel renders one package row: the name, then which halves
+// exist and the compile status. A body-only package is a real state (a
+// specification under revision), so both flags are shown.
+func treePackageLabel(p dbcore.PackageInfo) string {
+	var parts []string
+	if p.HasSpec {
+		parts = append(parts, tr("规范"))
+	}
+	if p.HasBody {
+		parts = append(parts, tr("主体"))
+	}
+	label := p.Name
+	if len(parts) > 0 {
+		label += " [" + strings.Join(parts, "+") + "]"
+	}
+	if p.Status != "" && !strings.EqualFold(p.Status, "VALID") {
+		label += " " + p.Status
+	}
+	return label
+}
+
+// treeJobLabel renders one job row: the name, then its kind and next run.
+func treeJobLabel(j dbcore.JobInfo) string {
+	label := j.Name
+	if j.Kind != "" {
+		label += " · " + j.Kind
+	}
+	if j.NextRun != "" {
+		label += " → " + j.NextRun
+	}
+	if j.Enabled != "" && !strings.EqualFold(j.Enabled, "ENABLED") &&
+		!strings.EqualFold(j.Enabled, "TRUE") {
+		label += " (" + j.Enabled + ")"
+	}
+	return label
+}
+
+// treeSynonymLabel renders one synonym row: the name and what it resolves
+// to, which is the whole point of a synonym.
+func treeSynonymLabel(s dbcore.SynonymInfo) string {
+	label := s.Name
+	target := s.TargetName
+	if s.TargetOwner != "" {
+		target = s.TargetOwner + "." + s.TargetName
+	}
+	if target != "" {
+		label += " → " + target
+	}
+	if s.Owner != "" && strings.EqualFold(s.Owner, "PUBLIC") {
+		label += " (PUBLIC)"
+	}
+	return label
 }
 
 // treeCheckLabel renders one CHECK constraint row: the name, then the
@@ -873,6 +952,32 @@ func (m *model) treeRowContext(c ui.C, row ui.Box, r treeRow) {
 			}
 			if menu.Item(tr("复制名称")).Clicked() {
 				c.After(func() { m.copyTableName(r.Routine.Name) })
+			}
+		})
+		return
+	}
+	// A package's menu: its spec and body are the thing worth reading.
+	if r.Kind == treePackage {
+		ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
+			if menu.Item(tr("查看源码")).Clicked() {
+				schema, name := r.Schema, r.Package.Name
+				c.After(func() { m.viewPackageSource(schema, name) })
+			}
+			if menu.Item(tr("复制名称")).Clicked() {
+				c.After(func() { m.copyTableName(r.Package.Name) })
+			}
+		})
+		return
+	}
+	// Jobs and synonyms have no source of their own; the name is the handle.
+	if r.Kind == treeJob || r.Kind == treeSynonym {
+		name := r.Job.Name
+		if r.Kind == treeSynonym {
+			name = r.Synonym.Name
+		}
+		ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
+			if menu.Item(tr("复制名称")).Clicked() {
+				c.After(func() { m.copyTableName(name) })
 			}
 		})
 		return

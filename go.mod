@@ -24,3 +24,10 @@ require (
 )
 
 replace github.com/vivaui/viva => ./viva-local
+
+// The MongoDB driver and the Oracle-family metadata capabilities
+// (packages/jobs/synonyms) are not in a published dbcore release yet, so the
+// host builds against the sibling checkout that carries them. Remove this
+// replace once dbcore ships a release with both; the require line above must
+// then name that release.
+replace github.com/Ben-guanzhi/dbcore => ../dbcore

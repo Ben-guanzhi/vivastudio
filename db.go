@@ -59,7 +59,12 @@ type schemaNode struct {
 	Routines  []dbcore.RoutineInfo
 	// EnumTypes are the schema's user-defined enum types — the third
 	// schema-level object kind (after sequences and routines).
-	EnumTypes   []dbcore.EnumTypeInfo
+	EnumTypes []dbcore.EnumTypeInfo
+	// Packages / Jobs / Synonyms are the Oracle-family object kinds. Each is
+	// empty on an engine that does not have it.
+	Packages    []dbcore.PackageInfo
+	Jobs        []dbcore.JobInfo
+	Synonyms    []dbcore.SynonymInfo
 	ExtraLoaded bool
 }
 
@@ -1355,6 +1360,57 @@ func (c *dbConn) listPartitions(ctx context.Context, schema, table string) ([]db
 	}
 	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
 		return em.Partitions(ctx, schema, table)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
+// The Oracle-family object families: PL/SQL packages, scheduled jobs and
+// synonyms. Each has its own kernel capability, so an engine without the
+// concept answers ErrNotSupported and the tree hides the group.
+func (c *dbConn) listPackages(ctx context.Context, schema string) ([]dbcore.PackageInfo, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.PackageInfo
+		err := c.pluginHost.Call(ctx, "viva.packages", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		return out, err
+	}
+	if pr, ok := dbcore.AsPackageReader(c.Driver); ok {
+		return pr.Packages(ctx, schema)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
+func (c *dbConn) packageDefinition(ctx context.Context, schema, name string) (string, error) {
+	if c.pluginHost != nil {
+		var out string
+		err := c.pluginHost.Call(ctx, "viva.packagedef", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: name}, &out)
+		return out, err
+	}
+	if pr, ok := dbcore.AsPackageReader(c.Driver); ok {
+		return pr.PackageDefinition(ctx, schema, name)
+	}
+	return "", dbcore.ErrNotSupported
+}
+
+func (c *dbConn) listJobs(ctx context.Context, schema string) ([]dbcore.JobInfo, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.JobInfo
+		err := c.pluginHost.Call(ctx, "viva.jobs", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		return out, err
+	}
+	if jr, ok := dbcore.AsJobReader(c.Driver); ok {
+		return jr.Jobs(ctx, schema)
+	}
+	return nil, dbcore.ErrNotSupported
+}
+
+func (c *dbConn) listSynonyms(ctx context.Context, schema string) ([]dbcore.SynonymInfo, error) {
+	if c.pluginHost != nil {
+		var out []dbcore.SynonymInfo
+		err := c.pluginHost.Call(ctx, "viva.synonyms", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		return out, err
+	}
+	if sr, ok := dbcore.AsSynonymReader(c.Driver); ok {
+		return sr.Synonyms(ctx, schema)
 	}
 	return nil, dbcore.ErrNotSupported
 }

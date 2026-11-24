@@ -1108,6 +1108,10 @@ type metaOutcome struct {
 	Sequences []dbcore.SequenceInfo
 	Routines  []dbcore.RoutineInfo
 	EnumTypes []dbcore.EnumTypeInfo
+	// The Oracle-family families; nil on engines without them.
+	Packages  []dbcore.PackageInfo
+	Jobs      []dbcore.JobInfo
+	Synonyms  []dbcore.SynonymInfo
 	Supported bool
 }
 
@@ -1322,23 +1326,41 @@ func newModel() *model {
 		seqs, seqErr := k.conn.listSequences(ctx, k.schema)
 		routines, routineErr := k.conn.listRoutines(ctx, k.schema)
 		enums, enumErr := k.conn.listEnumTypes(ctx, k.schema)
+		// The Oracle-family families: each answers ErrNotSupported on the
+		// engines that do not have it, which is not an error — the tree just
+		// shows no such group.
+		pkgs, pkgErr := k.conn.listPackages(ctx, k.schema)
+		jobs, jobErr := k.conn.listJobs(ctx, k.schema)
+		syns, synErr := k.conn.listSynonyms(ctx, k.schema)
 		notSupported := func(e error) bool {
 			var de *dbcore.Error
 			return errors.As(e, &de) && de.Code == dbcore.ErrCodeNotSupported
 		}
-		if notSupported(seqErr) && notSupported(routineErr) && notSupported(enumErr) {
+		if notSupported(seqErr) && notSupported(routineErr) && notSupported(enumErr) &&
+			notSupported(pkgErr) && notSupported(jobErr) && notSupported(synErr) {
 			return metaOutcome{Schema: k.schema, Supported: false}, nil
 		}
-		if seqErr != nil && !notSupported(seqErr) {
-			return o, seqErr
+		// A real failure from the shared families is fatal for the pass; the
+		// Oracle-family errors only lose their own group, because an engine
+		// that reports sequences fine may still be unable to read jobs.
+		for _, e := range []error{seqErr, routineErr, enumErr} {
+			if e != nil && !notSupported(e) {
+				return o, e
+			}
 		}
-		if routineErr != nil && !notSupported(routineErr) {
-			return o, routineErr
+		if pkgErr != nil && !notSupported(pkgErr) {
+			pkgs = nil
 		}
-		if enumErr != nil && !notSupported(enumErr) {
-			return o, enumErr
+		if jobErr != nil && !notSupported(jobErr) {
+			jobs = nil
 		}
-		return metaOutcome{Schema: k.schema, Sequences: seqs, Routines: routines, EnumTypes: enums, Supported: true}, nil
+		if synErr != nil && !notSupported(synErr) {
+			syns = nil
+		}
+		return metaOutcome{
+			Schema: k.schema, Sequences: seqs, Routines: routines, EnumTypes: enums,
+			Packages: pkgs, Jobs: jobs, Synonyms: syns, Supported: true,
+		}, nil
 	})
 	// One object's source text (trigger/routine/view DDL), fetched for the
 	// tree's 查看源码. The result lands in a NEW console (adopt), leaving the
@@ -1350,6 +1372,8 @@ func newModel() *model {
 			return k.conn.triggerDefinition(ctx, k.schema, k.name)
 		case "routine":
 			return k.conn.routineDefinition(ctx, k.schema, k.name)
+		case "package":
+			return k.conn.packageDefinition(ctx, k.schema, k.name)
 		default:
 			return k.conn.viewDefinition(ctx, k.schema, k.name)
 		}
@@ -2040,6 +2064,9 @@ func (m *model) adopt() {
 					m.schemas[si].Sequences = mo.Sequences
 					m.schemas[si].Routines = mo.Routines
 					m.schemas[si].EnumTypes = mo.EnumTypes
+					m.schemas[si].Packages = mo.Packages
+					m.schemas[si].Jobs = mo.Jobs
+					m.schemas[si].Synonyms = mo.Synonyms
 					m.schemas[si].ExtraLoaded = true
 					break
 				}
@@ -4622,6 +4649,13 @@ func (m *model) viewObjectSource(kind, schema, name string) {
 // viewRoutineSource opens a routine's CREATE text in a new console.
 func (m *model) viewRoutineSource(schema, name string) {
 	m.viewObjectSource("routine", schema, name)
+}
+
+// viewPackageSource opens a package's spec and body in a new console. Both
+// halves are rendered as their own CREATE statement; a package with one half
+// answers that half.
+func (m *model) viewPackageSource(schema, name string) {
+	m.viewObjectSource("package", schema, name)
 }
 
 // viewEnumTypeSource opens an enum type's CREATE statement in a new console.
