@@ -3156,6 +3156,25 @@ func (m *model) moveCompletion(delta int) {
 	m.requestRepaint()
 }
 
+// completionKey handles the arrow keys for the completion popup from the
+// editor's own key route. The editor keeps the focus — taking it away would
+// make the popup modal — and this hook runs before the TextArea moves its
+// caret, so the arrows move the highlighted candidate instead.
+func (m *model) completionKey(event gfx.KeyEvent) gfx.EventResult {
+	if !m.completeOpen || len(m.completeOpts) == 0 {
+		return gfx.EventResult{}
+	}
+	switch event.Key {
+	case gfx.KeyUp:
+		m.moveCompletion(-1)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	case gfx.KeyDown:
+		m.moveCompletion(1)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	return gfx.EventResult{}
+}
+
 // autocompleteOnEdit fires the completion when the editor's text changed
 // since the last paint. It keeps its own snapshot instead of asking the
 // framework's Box.Changed: bindings are settled at the END of a paint, so by
@@ -3176,9 +3195,34 @@ func (m *model) autocompleteOnEdit() {
 	}
 	m.editorSeen = text
 	if m.completeOpen {
+		// The user kept typing while the popup was open. Refresh its
+		// candidates and prefix instead of freezing the old list — a popup
+		// that ignores further edits feels like a modal that took the input.
+		m.refreshCompletion()
 		return
 	}
 	m.autocompleteAfterTyping()
+}
+
+// refreshCompletion recomputes the popup from the current caret text while
+// it is already open. Unlike openComplete it keeps the highlighted row where
+// the user put it with the arrows, and closes the popup if nothing matches —
+// a stale empty list is worse than closing.
+func (m *model) refreshCompletion() {
+	before, after := m.splitAtCaret(m.editorText())
+	aliases := aliasContext(before)
+	m.completeBefore, m.completeAfter = before, after
+	sem := completeAt(before, after, m.catalogNames(), m.catalogColumns(), aliases, 30)
+	m.completeOpts, m.completeKinds = rankCandidates(sem.Candidates, sem.Kinds, completionGroup, m.completeMRU)
+	m.completeHints = m.hintsFor(m.completeOpts)
+	m.completeWord = sem.Prefix
+	if len(m.completeOpts) == 0 {
+		m.completeOpen = false
+		return
+	}
+	if i := m.completeList.Selected(); i < 0 || i >= len(m.completeOpts) {
+		m.completeList.Select(0)
+	}
 }
 
 // autocompleteAfterTyping opens the completion list after an edit, when the

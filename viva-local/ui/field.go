@@ -30,6 +30,14 @@ type Field struct {
 	// Secure shows bullets instead of the text and keeps it out of accessibility.
 	Secure bool
 
+	// KeyHandler, when set, is called for key events that reach this field
+	// BEFORE the built-in caret handling. Box.OnKeyArea installs it; the
+	// handler returns Handled to claim the key.
+	KeyHandler func(gfx.KeyEvent) gfx.EventResult
+	// NavKeys sends Up/Down to the application instead of moving the caret;
+	// OnKeyArea sets it for a TextArea that drives a popup.
+	NavKeys bool
+
 	// PaintLine paints one row of a FieldArea instead of the ordinary label,
 	// so a textarea can be syntax-highlighted in place: the callback receives
 	// the row's text, the rectangle it occupies and the style it would be
@@ -143,6 +151,13 @@ func (f *frame) FieldArea(field *Field, id gfx.ID, label, placeholder string) Bo
 		CompositionStart: input.CompositionStart, CompositionEnd: input.CompositionEnd,
 		PaintLine: field.PaintLine,
 	})
+	// f.Textarea appended this field's InputSnapshot. NavigationKeys lives
+	// on that snapshot, not on TextareaSnapshot: it tells the driver to send
+	// Up/Down to the application so a popup can move its selection while the
+	// editor keeps the caret.
+	if field.NavKeys && len(f.inputs) > 0 {
+		f.inputs[len(f.inputs)-1].NavigationKeys = true
+	}
 	// snapshot() already worked out whether the text changed since the last
 	// declaration; route it through the same binding the other value-bound
 	// controls use, so Box.Changed reports it. Without this the flag was
@@ -160,6 +175,11 @@ func (f *frame) FieldArea(field *Field, id gfx.ID, label, placeholder string) Bo
 //
 //	if result := m.notes.Key(event); result.Handled { return result }
 func (field *Field) Key(event gfx.KeyEvent) gfx.EventResult {
+	if field.KeyHandler != nil {
+		if result := field.KeyHandler(event); result.Handled {
+			return result
+		}
+	}
 	if !field.rows || event.Target != field.id || field.id.IsZero() {
 		return gfx.EventResult{}
 	}
@@ -299,4 +319,22 @@ func Fields(fields ...*Field) func(app.TextInputContext) *app.TextInput {
 		}
 		return nil
 	}
+}
+
+// OnKeyArea installs a key handler on a TextArea, so a completion popup can
+// own the arrow keys without taking the focus away from the editor.
+func (b Box) OnKeyArea(handler func(gfx.KeyEvent) gfx.EventResult) Box {
+	n := b.n()
+	p := b.f.page
+	if p == nil {
+		panic("ui: OnKeyArea is for a TextArea of a page")
+	}
+	for i := len(p.fields) - 1; i >= 0; i-- {
+		if p.fields[i].id == n.id {
+			p.fields[i].field.KeyHandler = handler
+			p.fields[i].field.NavKeys = true
+			return b
+		}
+	}
+	panic("ui: OnKeyArea must be chained on a TextArea")
 }

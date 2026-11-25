@@ -8,13 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
 
-func completionModel(t *testing.T) (*model, interface {
-	Paint() error
-	Key(gfx.Key, gfx.Modifiers) error
-}) {
+func completionModel(t *testing.T) (*model, *app.Driver) {
 	m := newTestModel(t)
 	m.schemas = []schemaNode{{Name: "public", Tables: []tableNode{
 		{Schema: "public", Name: "sessions"},
@@ -45,14 +43,27 @@ func TestCompletionArrowKeysMoveTheChoice(t *testing.T) {
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	m.query.SetText("se")
+	// Focus the editor with a real click: a programmatic SetText does not
+	// move the platform focus, and the key route only reaches a focused field.
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == "SQL" {
+			if err := driver.Click(hit.Bounds.X+5, hit.Bounds.Y+5); err != nil {
+				t.Fatalf("click: %v", err)
+			}
+			break
+		}
+	}
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	// The list declares its rows in the paint that opened the popup; a
-	// second paint settles the focus into it before keys are delivered.
+	if err := driver.Type("se"); err != nil {
+		t.Fatal(err)
+	}
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
+	}
+	if !m.completeOpen {
+		t.Fatal("the popup did not open")
 	}
 	if err := driver.Key(gfx.KeyDown, 0); err != nil {
 		t.Fatalf("down: %v", err)

@@ -409,16 +409,10 @@ func (m *model) completePopup(c ui.C, anchor ui.Box) {
 		if m.completeList.Selected() < 0 {
 			m.completeList.Select(0)
 		}
-		// InitialFocusID cannot know the row identity before the List
-		// declares it, so take the focus here, after declaration: the arrows
-		// and Enter then drive the list while the caret stays put.
-		if row := m.completeList.RowID(0); !row.IsZero() {
-			ui.RequestFocus(c, row)
-		}
-		// Enter and the arrows are handled by the framework's List: with
-		// the focus on its first row (taken above) Submit reports the chosen
-		// row, and listKey moves the selection. No duplicate shortcut here:
-		// consuming Enter locally would starve Submitted.
+		// The editor KEEPS the focus: taking it for the list would make the
+		// popup modal and the user could no longer type or edit the prefix.
+		// The first row is highlighted below, and arrows are routed from the
+		// editor itself by m.completionKey.
 		if i, ok := m.completeList.Submitted(); ok {
 			c.After(func() {
 				if i >= 0 && i < len(m.completeOpts) {

@@ -94,6 +94,51 @@ func TestAutocompleteFiresFromAnEmptyEditor(t *testing.T) {
 	}
 }
 
+// TestCompletionStaysEditable pins the two-part interaction: taking the focus
+// for the list made the popup modal and the user could no longer edit the
+// prefix. The editor keeps the focus, and further typing refreshes the
+// candidates and the prefix instead of freezing the old list.
+func TestCompletionStaysEditable(t *testing.T) {
+	m := newTestModel(t)
+	m.schemas = []schemaNode{{Name: "public", Tables: []tableNode{
+		{Schema: "public", Name: "sessions"},
+		{Schema: "public", Name: "settings"},
+	}}}
+	driver := open(t, m)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	m.query.SetText("se")
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.completeOpen || m.completeWord != "se" {
+		t.Fatalf("popup did not open on the prefix: %q", m.completeWord)
+	}
+	// Keep typing with the popup open: the candidates must follow.
+	m.query.SetText("sess")
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.completeOpen {
+		t.Fatal("the popup closed while the prefix still had a match")
+	}
+	if m.completeWord != "sess" {
+		t.Fatalf("the prefix stayed stale: %q", m.completeWord)
+	}
+	if len(m.completeOpts) != 1 || m.completeOpts[0] != "sessions" {
+		t.Fatalf("the candidates stayed stale: %v", m.completeOpts)
+	}
+	// No match closes it — an empty list the user cannot escape is worse.
+	m.query.SetText("xyz")
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.completeOpen {
+		t.Fatal("an empty candidate list kept the popup open")
+	}
+}
+
 // TestCompletionCandidatesArePainted is the regression that made the popup
 // show only its title: ui.List inside a Popover has no intrinsic height, so
 // without an explicit one the rows are laid out at zero height and never
