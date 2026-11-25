@@ -781,6 +781,19 @@ func (m *model) connectionRow(c ui.C, theme *ui.Theme, i int) {
 	row.Hit(ui.ID(c), "profile:"+p.Name).DragSource(&m.drag).Children(func() {
 		// The connection's color band: identity at a glance.
 		m.colorBand(c, p.Color)
+		// The databases chevron: one profile reaches every database on the
+		// server (DBeaver's shape). Engines with a single database report no
+		// list, and the row then says why instead of showing an empty node.
+		if databaseSupported(p.Kind) {
+			expanded := m.connDBsOpen[p.Name]
+			chevron := "▸"
+			if expanded {
+				chevron = "▾"
+			}
+			if ui.Button(c, chevron).Ghost().XSmall().Tooltip(tr("展开数据库")).Clicked() {
+				c.After(func() { m.toggleConnDatabases(p.Name) })
+			}
+		}
 		ui.Column(c).Grow(1).Gap(1).Children(func() {
 			ui.Text(c, p.Name).FontSize(12)
 			ui.Text(c, engineLabel(p.Kind)).FontSize(10).Color(theme.MutedForeground)
@@ -838,6 +851,60 @@ func (m *model) connectionRow(c ui.C, theme *ui.Theme, i int) {
 			c.After(func() { m.deleteProfileAt(i) })
 		}
 	})
+	// The expanded database list: one profile, every database on the server.
+	// Picking one reconnects the SAME profile to that database rather than
+	// cloning it, so switching back and forth leaves no duplicate entries.
+	if m.connDBsOpen[p.Name] {
+		m.connDatabaseRows(c, theme, p.Name)
+	}
+}
+
+// connDatabaseRows renders the list under an expanded connection.
+func (m *model) connDatabaseRows(c ui.C, theme *ui.Theme, name string) {
+	list := m.connDBs[name]
+	indent := ui.Row(c).FillWidth().PadX(20).PadY(2).Gap(6).Items(ui.Center)
+	if list == nil || !list.Loaded {
+		indent.Children(func() {
+			ui.Spinner(c)
+			ui.Text(c, tr("读取数据库…")).FontSize(10).Color(theme.MutedForeground)
+		})
+		return
+	}
+	if list.Err != "" {
+		indent.Children(func() {
+			ui.Text(c, list.Err).FontSize(10).Color(theme.Danger)
+		})
+		return
+	}
+	if len(list.Names) == 0 {
+		indent.Children(func() {
+			ui.Text(c, tr("没有可列出的数据库")).FontSize(10).Color(theme.MutedForeground)
+		})
+		return
+	}
+	current := ""
+	if conn := m.conns[name]; conn != nil {
+		current = conn.Profile.Database
+	}
+	for _, db := range list.Names {
+		db := db
+		row := ui.Row(c.Key("db-" + name + "-" + db)).FillWidth().PadX(20).PadY(3).Gap(6).Items(ui.Center).
+			Radius(6).Hover(ui.Look{}.Background(theme.Hover))
+		if strings.EqualFold(db, current) {
+			row = row.Background(theme.Card)
+		}
+		row.Hit(ui.ID(c), "db:"+name+":"+db).Children(func() {
+			ui.Text(c, "▤").FontSize(10).Color(theme.MutedForeground)
+			ui.Text(c, db).FontSize(11)
+			if strings.EqualFold(db, current) {
+				ui.Spacer(c)
+				ui.Text(c, "●").FontSize(8).Color(theme.Success)
+			}
+		})
+		if row.Clicked() {
+			c.After(func() { m.useConnDatabase(name, db) })
+		}
+	}
 }
 
 // profileFolders is the folder names in first-seen order (a map's iteration

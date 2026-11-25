@@ -4,6 +4,8 @@ package main
 // and open one as its own connection.
 
 import (
+	"strings"
+
 	"github.com/vivaui/viva/ui"
 )
 
@@ -13,8 +15,69 @@ type dbKey struct {
 	gen  int
 }
 
+// connDBsKey names one navigator database-list request.
+type connDBsKey struct {
+	profile connProfile
+	gen     int
+}
+
 // errDatabasesUnsupported is the answer for an engine with no database list.
 var errDatabasesUnsupported = errString(tr("该引擎没有数据库列表"))
+
+// startConnDatabases loads one connection's database list in the background.
+// It runs through its own effect rather than the browser dialog's, so opening
+// the navigator node and opening the dialog cannot cancel each other.
+func (m *model) startConnDatabases(name string) {
+	p, ok := m.profileByName(name)
+	if !ok {
+		return
+	}
+	if !databaseSupported(p.Kind) {
+		m.setConnDatabases(name, nil, databaseUnsupportedNote(p.Kind))
+		return
+	}
+	m.connDBsGen++
+	m.connDBsKey = connDBsKey{profile: p, gen: m.connDBsGen}
+	m.requestRepaint()
+}
+
+// setConnDatabases stores a list (or an error) for one connection.
+func (m *model) setConnDatabases(name string, names []string, errText string) {
+	if m.connDBs == nil {
+		m.connDBs = map[string]*connDatabases{}
+	}
+	m.connDBs[name] = &connDatabases{Names: names, Err: errText, Loaded: true}
+}
+
+// useConnDatabase reconnects the profile to another database without cloning
+// it: ONE profile reaches every database on the server, which is the shape
+// DBeaver presents. The connection target changes; the profile does not.
+func (m *model) useConnDatabase(name, db string) {
+	p, ok := m.profileByName(name)
+	if !ok || db == "" {
+		return
+	}
+	if strings.EqualFold(p.Database, db) {
+		return
+	}
+	p.Database = db
+	// The profile is remembered where it is, so the choice survives the
+	// session without a second entry in the list.
+	for i := range m.profiles {
+		if m.profiles[i].Name == name {
+			m.profiles[i].Database = db
+		}
+	}
+	saveProfiles(m.profiles, nil, nil, nil)
+	// Reconnect onto the new database. The old connection is closed first:
+	// leaving it open would keep the previous database's catalog in memory
+	// under the same name.
+	if conn := m.conns[name]; conn != nil {
+		conn.Close()
+		delete(m.conns, name)
+	}
+	m.connectSaved(name)
+}
 
 // errString is a plain error built from a translated message.
 type errString string
@@ -157,3 +220,54 @@ func (m *model) profileByName(name string) (connProfile, bool) {
 	}
 	return connProfile{}, false
 }
+
+// connDatabases is the per-connection list the navigator shows under a
+// connection, so ONE profile reaches every database on the server — DBeaver's
+// shape — instead of cloning a profile per database.
+type connDatabases struct {
+	Names []string
+	Err   string
+	// Loaded distinguishes "not fetched yet" from "fetched, none here": the
+	// tree asks once and then never spins on an engine without a list.
+	Loaded bool
+}
+
+// toggleConnDatabases expands or collapses a connection's database list,
+// loading it the first time. Engines with one database per instance report no
+// list at all: the row then says why instead of showing an empty node.
+func (m *model) toggleConnDatabases(name string) {
+	if m.connDBsOpen == nil {
+		m.connDBsOpen = map[string]bool{}
+	}
+	if m.connDBsOpen[name] {
+		m.connDBsOpen[name] = false
+		m.requestRepaint()
+		return
+	}
+	m.connDBsOpen[name] = true
+	if m.connDBs == nil {
+		m.connDBs = map[string]*connDatabases{}
+	}
+	if m.connDBs[name] == nil {
+		m.connDBs[name] = &connDatabases{}
+	}
+	m.requestRepaint()
+	if m.connDBs[name].Loaded {
+		return
+	}
+	// The list is read through the same query path the database browser uses,
+	// so the two cannot disagree about what a "database" is on this engine.
+	m.startConnDatabases(name)
+}
+
+// databasesFor reads one connection's database list into the cache. It is
+// synchronous on purpose: the list is one small query, and the row shows a
+// spinner until it returns.
+func (m *model) databasesFor(name string) []string {
+	if m.connDBs == nil || m.connDBs[name] == nil {
+		return nil
+	}
+	return m.connDBs[name].Names
+}
+
+// dbNodeDN is unused placeholder removed.

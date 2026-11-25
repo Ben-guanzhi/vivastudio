@@ -928,6 +928,14 @@ type model struct {
 	// aiCompareActive marks a comparison in flight: the generation landing
 	// belongs to it rather than to the single-answer panel.
 	aiCompareActive bool
+	// connDBsOpen / connDBs cache the per-connection database lists the
+	// navigator shows under each connection, so one profile reaches every
+	// database on the server.
+	connDBsOpen  map[string]bool
+	connDBs      map[string]*connDatabases
+	connDBsState *ui.EffectState[[]string, connDBsKey]
+	connDBsKey   connDBsKey
+	connDBsGen   int
 
 	xferOpen     bool
 	xferDstConn  string
@@ -1896,6 +1904,33 @@ func newModel() *model {
 		}
 		return parseDatabaseRows(view.Rows), nil
 	})
+	// The navigator's per-connection database list: it opens its own
+	// connection, reads the list and closes it, so expanding a node never
+	// disturbs the connection the user is working in.
+	m.connDBsState = ui.NewEffectKeyed(func(ctx context.Context, k connDBsKey) (out []string, err error) {
+		defer guardEffect("conndatabases", &err)
+		sql, ok := databaseListSQL(k.profile.Kind)
+		if !ok {
+			return nil, errDatabasesUnsupported
+		}
+		conn, err := openConnection(ctx, k.profile, loadStoredSecret(k.profile.Name),
+			loadStoredSSHSecret(k.profile.Name), loadStoredProxySecret(k.profile.Name))
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		view, err := conn.execOne(ctx, sql)
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(view.Rows))
+		for _, row := range view.Rows {
+			if len(row) > 0 && row[0] != "" {
+				names = append(names, row[0])
+			}
+		}
+		return names, nil
+	})
 	// The plugin manager: read the catalog, then download one verified build.
 	m.plugCat = ui.NewEffectKeyed(func(ctx context.Context, k plugCatKey) (out []catalogEntry, err error) {
 		defer guardEffect("plugincatalog", &err)
@@ -2349,6 +2384,18 @@ func (m *model) adopt() {
 			m.sessErr = firstLine(err.Error())
 		} else {
 			m.lockRows, m.sessErr = rows, ""
+		}
+		m.requestRepaint()
+	}
+	// The navigator's database list lands: cache it under the connection that
+	// asked. The key carries the profile, so the name comes from it rather
+	// than being tracked separately.
+	if names, err, ok := m.connDBsState.Take(); ok {
+		name := m.connDBsKey.profile.Name
+		if err != nil {
+			m.setConnDatabases(name, nil, firstLine(err.Error()))
+		} else {
+			m.setConnDatabases(name, names, "")
 		}
 		m.requestRepaint()
 	}

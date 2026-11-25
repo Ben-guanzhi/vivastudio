@@ -772,4 +772,7 @@ func init() {
 	add("没有执行计划；建议将基于语句本身", "No execution plan; the advice will be based on the statement alone")
 	add("没有可优化的语句", "No statement to optimize")
 	add("先运行一条语句", "Run a statement first")
+	add("展开数据库", "Show databases")
+	add("读取数据库…", "Reading databases…")
+	add("没有可列出的数据库", "No databases to list")
 }
