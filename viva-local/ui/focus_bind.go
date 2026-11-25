@@ -176,3 +176,15 @@ func (p *Page) settleFocus() {
 		}
 	}
 }
+
+// RequestFocus asks the runtime to move the keyboard focus to id in this
+// frame. A client uses it for an element whose identity is only known after
+// it is declared - a list's row inside a popover, for instance: the popover's
+// InitialFocusID is read before the list exists, so the row cannot be named
+// there. Calling this in the same paint the element is declared makes the
+// arrows and Enter reach it.
+func RequestFocus(c C, id gfx.ID) {
+	if c != nil && c.f != nil && c.f.canvas != nil && !id.IsZero() {
+		c.f.canvas.RequestFocus(id)
+	}
+}

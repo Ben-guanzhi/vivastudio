@@ -337,7 +337,16 @@ func (m *model) completePopup(c ui.C, anchor ui.Box) {
 	if !m.completeOpen {
 		return
 	}
-	ui.PopoverWith(c, anchor, ui.PopoverSpec{Width: 380}, &m.completeOpen, func() {
+	// The first row is the keyboard target: without taking the focus the
+	// editor keeps the arrow keys and Enter, so the list can only be used
+	// with the mouse. Side/Align put the panel at the caret edge of the
+	// editor, the way DBeaver's inline list sits under what you are typing.
+	ui.PopoverWith(c, anchor, ui.PopoverSpec{
+		Width:  380,
+		Side:   components.PopoverBottom,
+		Align:  ui.Start,
+		Offset: 2,
+	}, &m.completeOpen, func() {
 		ui.Text(c, tr("补全")+map[bool]string{true: " · " + m.completeWord, false: ""}[m.completeWord != ""]).
 			FontSize(10).Muted()
 		// The List needs an explicit height: inside a Popover the enclosing
@@ -376,8 +385,40 @@ func (m *model) completePopup(c ui.C, anchor ui.Box) {
 			})
 		})
 		list.Height(float32(listRows) * 26).FillWidth()
-		// Enter or a double click submits the highlighted row. Arrow keys
-		// only move the highlight — they must not apply a completion.
+		// Bind the keys to the LIST itself: a page-level Shortcut loses to
+		// the editor's own Enter handling, but a control-level one is routed
+		// to the focused list first.
+		if list.Shortcut(0, "enter") {
+			if i := m.completeList.Selected(); i >= 0 && i < len(m.completeOpts) {
+				choice := m.completeOpts[i]
+				c.After(func() { m.completeChoose(choice) })
+			}
+		}
+		if list.Shortcut(0, "up") {
+			m.moveCompletion(-1)
+		}
+		if list.Shortcut(0, "down") {
+			m.moveCompletion(1)
+		}
+		if list.Shortcut(0, "escape") {
+			c.After(func() { m.completeOpen = false; m.requestRepaint() })
+		}
+		// Select(0) in openComplete is clamped away because the List has not
+		// been declared yet (n == 0). Declare it FIRST, then take the first
+		// row — this is what makes Enter apply a candidate with no arrow key.
+		if m.completeList.Selected() < 0 {
+			m.completeList.Select(0)
+		}
+		// InitialFocusID cannot know the row identity before the List
+		// declares it, so take the focus here, after declaration: the arrows
+		// and Enter then drive the list while the caret stays put.
+		if row := m.completeList.RowID(0); !row.IsZero() {
+			ui.RequestFocus(c, row)
+		}
+		// Enter and the arrows are handled by the framework's List: with
+		// the focus on its first row (taken above) Submit reports the chosen
+		// row, and listKey moves the selection. No duplicate shortcut here:
+		// consuming Enter locally would starve Submitted.
 		if i, ok := m.completeList.Submitted(); ok {
 			c.After(func() {
 				if i >= 0 && i < len(m.completeOpts) {

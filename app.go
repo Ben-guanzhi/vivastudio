@@ -3139,6 +3139,23 @@ func (m *model) testConnection() {
 	m.requestRepaint()
 }
 
+// moveCompletion moves the highlighted candidate, wrapping at both ends so
+// Up from the first row lands on the last (DBeaver's behaviour).
+func (m *model) moveCompletion(delta int) {
+	n := len(m.completeOpts)
+	if n == 0 {
+		return
+	}
+	cur := m.completeList.Selected()
+	if cur < 0 {
+		cur = 0
+	} else {
+		cur = (cur + delta + n) % n
+	}
+	m.completeList.Select(cur)
+	m.requestRepaint()
+}
+
 // autocompleteOnEdit fires the completion when the editor's text changed
 // since the last paint. It keeps its own snapshot instead of asking the
 // framework's Box.Changed: bindings are settled at the END of a paint, so by
