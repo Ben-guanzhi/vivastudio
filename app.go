@@ -5787,6 +5787,9 @@ func flagConnect() string {
 
 func config() app.Config {
 	cfg := app.Config{Title: "VivaStudio", Width: 1120, Height: 720, MinWidth: 820, MinHeight: 560}
+	// A generated product icon: a database stack with a query caret. Viva
+	// uses it for the taskbar/window on Windows and the Dock outside a bundle.
+	cfg.Icon = productWindowIcon()
 	// Restore the last session's window frame. A zero frame lets the system
 	// place the window; maximized geometry is deliberately not restored — the
 	// framework suppresses frame reports while maximized, so the saved frame
