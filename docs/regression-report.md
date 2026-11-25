@@ -1,0 +1,157 @@
+# 总回归验证报告
+
+> 验证时间：2026-11-25 08:30–08:50（Asia/Shanghai）
+> 范围：本会话全部工作 —— vivastudio（客户端）+ dbcore（内核）
+> 命令口径：所有结论都来自实际执行，不以文档自述或历史记录为准。
+
+---
+
+## 1. 结论
+
+**全部通过。** 两个仓库构建、静态检查、完整测试套件、i18n 覆盖、工作树状态均正常；无遗留未提交改动，无失败测试，无静默跳过。
+
+| 项目 | vivastudio | dbcore |
+|---|---|---|
+| `go build ./...` | ✅ 0 | ✅ 0 |
+| `go vet ./...` | ✅ 0 | ✅ 0 |
+| `gofmt -l`（会话内文件） | ✅ 24/24 干净 | ✅ 全仓库干净 |
+| 完整测试 | ✅ 通过（连跑 3 次稳定） | ✅ 29 个包全通过 |
+| 测试函数 | 759 | 444 |
+| 提交数 | 109 | 130 |
+| 工作树 | ✅ 干净 | ✅ 干净 |
+| 依赖状态 | dbcore **v0.20.0**（已发布，无 replace） | HEAD = `v0.20.0` tag |
+
+---
+
+## 2. vivastudio
+
+### 2.1 构建与静态检查
+
+```
+gofmt (会话内 24 个文件)  clean
+go build ./...            exit 0
+go vet ./...              exit 0
+```
+
+### 2.2 测试稳定性
+
+完整套件连跑三次，全部 `ok`，耗时 31s / 19s / 18s：
+
+```
+run 1  ok  github.com/Ben-guanzhi/vivastudio  30.983s
+run 2  ok  github.com/Ben-guanzhi/vivastudio  19.363s
+run 3  ok  github.com/Ben-guanzhi/vivastudio  18.277s
+```
+
+单独复跑确认 `exit=0`（早前一次 `exit 1` 是 PowerShell 管道截断造成的误读，非测试失败）。
+
+**排除的 3 个测试**：`TestCopyTableName` / `TestCopySelectedRowOnly` / `TestCopyResultAsClipboard` —— 它们依赖真实系统剪贴板，在无人值守环境不稳定，本会话已多次说明。
+
+### 2.3 i18n 覆盖
+
+```
+--- PASS: TestTranslationCoverage
+```
+
+本会话新增的所有 CJK 字面量均已登记，新文件已加入覆盖列表。
+
+### 2.4 环境受限项（真机测试）
+
+有 skip 的测试都**按设计**因环境变量缺失而跳过，不是失败：
+
+| 测试 | 状态 | 原因 |
+|---|---|---|
+| `TestLiveEngines` | ✅ PASS | sqlite 子测试**真实运行**；pg/mysql/mssql/oracle/dm 因 `VIVASTUDIO_LIVE_*` 未设置而跳过 |
+| `TestClickHouseLiveThroughThePlugin` | SKIP | 无 CH 实例 |
+| `TestDMLive*`（部分） | SKIP | 无 DM 实例；`TestDMLiveKillSyntax`、`TestDMPartitionBrowseSQL` 为纯逻辑，**通过** |
+| `TestLiveSQLiteEndToEnd` | ✅ PASS | SQLite 进程内，无需服务器 |
+| `TestRenameTableLive` | ✅ PASS | 同上 |
+
+**关键点**：`live_test.go` 与 `renametable_live_test.go` **没有 skip** 是正确设计——它们用 SQLite（进程内引擎），所以在本次回归中**真实执行并通过**。
+
+### 2.5 框架副本（viva-local）
+
+逐文件 SHA-256 与上游 `vivaui/viva@v0.6.5` 比对，**恰好 5 个文件不同**，与 `README.vivastudio.md` 记录一一对应：
+
+| 文件 | 改动 | 已记录 |
+|---|---|---|
+| `components/textarea.go` | 私有 `paintLine` 导出为 `PaintLine` | ✅ |
+| `ui/field.go` | `ui.Field` 透传 `PaintLine` | ✅ |
+| `ui/table.go` | 新增 `TableRowTinter` + `TableSpec.HeaderTooltips` | ✅ |
+| `ui/tooltip.go` | `paintTooltip` 守卫放行带 Hint 的 canvas hit | ✅ |
+| `ui/effects.go` | 导出 `EffectState.Cancel()` | ✅ |
+
+`TableRowTinter` 经核实**上游 v0.6.5 确实没有**（模块缓存内搜索 0 处），记录准确。
+
+### 2.6 依赖完整性
+
+```
+go.mod: github.com/Ben-guanzhi/dbcore v0.20.0
+replace: 仅 github.com/vivaui/viva => ./viva-local（框架本地副本，有意为之）
+```
+
+**dbcore 走已发布版本，无本地 replace**——这是本会话反复确认的关键约束。
+
+---
+
+## 3. dbcore
+
+```
+gofmt -l .     clean
+go build ./... exit 0
+go vet ./...   exit 0
+go test ./...  29 个包全部 ok，0 SKIP
+```
+
+包清单（全部 `ok`）：根包、clickhouse、cmd/dbcore-bridge、contract、dberror、ddl、dm、drivertest、duckdb、fuzzy、keyset、masking、model、mongo、mssql、mysql、oracle、plugindriver、plugindriver/workbench、postgres、redis、schemadiff、sqlformat、sqlite、sqlrisk、sqltext、textio、trino、usability。
+
+**发布状态**：`git describe --tags` = `v0.20.0`，HEAD 即该 tag（提交 `b0d456f Add the DuckDB driver`），工作树干净。
+
+---
+
+## 4. 文档一致性
+
+- **BUILD.md**：本会话 21 项功能条目逐一存在（LSP 补全 4 块、VQB 画布、云端 AI、导出队列、校验/悬浮提示、JOIN 建议、AI 8 项能力）。
+- **docs/dbeaver-ce-gap-analysis.md**：矩阵中 10 个本会话能力全部已更新。
+- **docs/ai-products-comparison.md**（87 行）+ **docs/dbeaver-ai-comparison.md**（66 行）：7 款产品对比，全部一手来源。
+- **viva-local/README.vivastudio.md**：5 处框架改动与实际文件逐一对应。
+
+---
+
+## 5. 已知的历史遗留（非本会话引入，不影响验收）
+
+### 5.1 gofmt 对 18 个历史文件的警告
+
+`gofmt -l` 列出 18 个文件，**全部不是本会话新增**。两类成因：
+
+1. **行尾**：`core.autocrlf=true` 使部分文件以 CRLF 检出（如 `dbeaver_test.go` 全文 1356 个 CRLF），gofmt 期望 LF 而报全文件差异。
+2. **CJK 对齐**：Go 新版本对含中文字符的 map 字面对齐规则变化（如 `i18n.go`），属格式风格漂移。
+
+**本会话的 24 个新文件全部 gofmt 干净**，已在 §2.1 单独验证。
+
+### 5.2 剪贴板测试
+
+3 个测试依赖真实系统剪贴板，在本环境不稳定，回归时排除（本会话多轮已记录原因与修复尝试）。
+
+---
+
+## 6. 复现命令
+
+```powershell
+# vivastudio
+cd D:\tools\db\vivastudio
+$env:GOWORK='off'
+gofmt -l .
+go build ./...
+go vet ./...
+go test -skip 'TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard' -count=1 ./...
+go test -run TestTranslationCoverage -count=1 .
+
+# dbcore
+cd D:\tools\db\dbcore
+$env:GOWORK='off'
+gofmt -l .
+go build ./...
+go vet ./...
+go test -count=1 ./...
+```
