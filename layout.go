@@ -292,56 +292,61 @@ func (m *model) navigator(c ui.C) ui.Box {
 				c.After(func() { m.openDialog() })
 			}
 		})
-		ui.Column(c).FillWidth().MaxHeight(200).PadX(8).PadY(4).Gap(4).Children(func() {
-			if len(m.profiles) == 0 {
-				m.emptyState(c, tr("还没有保存的连接。点 ＋ 新建一个。"))
-				return
-			}
-			// Foldered connections render under their folder's branch
-			// (DBeaver's connection folders); ungrouped ones stay at the top.
-			drawn := map[string]bool{}
-			for _, folder := range m.profileFolders() {
-				folder := folder
-				open := m.foldersOpen[folder]
-				// The folder branch takes a dropped connection row: the
-				// callbacks close over this folder's name, so they know the
-				// target without decoding the route identity.
-				head := ui.Row(c.Key("folder-"+folder)).FillWidth().PadX(6).PadY(4).Gap(6).Items(ui.Center).
-					Radius(6).Hover(ui.Look{}.Background(theme.Hover)).
-					Hit(ui.ID(c), "folder:"+folder).
-					DropTarget(&m.drag,
-						func(source, _ gfx.ID) bool { return m.canDropInto(nameOf(source), folder) },
-						func(source, _ gfx.ID) { m.dropProfileIn(nameOf(source), folder) })
-				head.Children(func() {
-					chevron := "▸"
-					if open {
-						chevron = "▾"
+		// The list scrolls: a capped height without a scroll container clips
+		// the profiles that do not fit, and an expanded database list makes
+		// that happen with only a handful of connections.
+		ui.Scroll(c).FillWidth().MaxHeight(200).Children(func() {
+			ui.Column(c).FillWidth().PadX(8).PadY(4).Gap(4).Children(func() {
+				if len(m.profiles) == 0 {
+					m.emptyState(c, tr("还没有保存的连接。点 ＋ 新建一个。"))
+					return
+				}
+				// Foldered connections render under their folder's branch
+				// (DBeaver's connection folders); ungrouped ones stay at the top.
+				drawn := map[string]bool{}
+				for _, folder := range m.profileFolders() {
+					folder := folder
+					open := m.foldersOpen[folder]
+					// The folder branch takes a dropped connection row: the
+					// callbacks close over this folder's name, so they know the
+					// target without decoding the route identity.
+					head := ui.Row(c.Key("folder-"+folder)).FillWidth().PadX(6).PadY(4).Gap(6).Items(ui.Center).
+						Radius(6).Hover(ui.Look{}.Background(theme.Hover)).
+						Hit(ui.ID(c), "folder:"+folder).
+						DropTarget(&m.drag,
+							func(source, _ gfx.ID) bool { return m.canDropInto(nameOf(source), folder) },
+							func(source, _ gfx.ID) { m.dropProfileIn(nameOf(source), folder) })
+					head.Children(func() {
+						chevron := "▸"
+						if open {
+							chevron = "▾"
+						}
+						ui.Text(c, chevron).FontSize(10).Color(theme.MutedForeground)
+						ui.Text(c, folder).FontSize(12).Bold()
+						ui.Text(c, fmt.Sprintf("%d", m.folderCount(folder))).FontSize(10).Color(theme.MutedForeground).Mono()
+					})
+					if head.Clicked() {
+						c.After(func() { m.toggleFolder(folder) })
 					}
-					ui.Text(c, chevron).FontSize(10).Color(theme.MutedForeground)
-					ui.Text(c, folder).FontSize(12).Bold()
-					ui.Text(c, fmt.Sprintf("%d", m.folderCount(folder))).FontSize(10).Color(theme.MutedForeground).Mono()
-				})
-				if head.Clicked() {
-					c.After(func() { m.toggleFolder(folder) })
-				}
-				if !open {
-					m.markFolderDrawn(drawn, folder)
-					continue
-				}
-				for i := range m.profiles {
-					if m.profiles[i].Folder != folder {
+					if !open {
+						m.markFolderDrawn(drawn, folder)
 						continue
 					}
-					drawn[m.profiles[i].Name] = true
+					for i := range m.profiles {
+						if m.profiles[i].Folder != folder {
+							continue
+						}
+						drawn[m.profiles[i].Name] = true
+						m.connectionRow(c, theme, i)
+					}
+				}
+				for i := range m.profiles {
+					if m.profiles[i].Folder != "" || drawn[m.profiles[i].Name] {
+						continue
+					}
 					m.connectionRow(c, theme, i)
 				}
-			}
-			for i := range m.profiles {
-				if m.profiles[i].Folder != "" || drawn[m.profiles[i].Name] {
-					continue
-				}
-				m.connectionRow(c, theme, i)
-			}
+			})
 		})
 
 		ui.Divider(c)
@@ -484,13 +489,15 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			ui.Text(c, fmt.Sprintf("%d/%d", m.consoleIdx+1, len(m.consoles))).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 		})
 		editor := ui.TextArea(c, &m.query, "SQL", tr("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全   ·   行首 @ai 让 AI 生成")).Grow(1).FillWidth().Mono()
-		// Autocompletion as you type: DBeaver and every other SQL client pop
-		// the list while the user types an identifier, not only on Ctrl+Space.
+		_ = editor
+		// Autocompletion as you type. The framework's Box.Changed settles
+		// bindings at the END of a paint, so by the time this line runs the
+		// flag is already consumed; the model keeps its own snapshot of the
+		// text instead. A render test pins that a real keystroke fires this.
+		//
 		// The trigger is deliberately narrow — after a character that can be
 		// part of a word — so a space, a newline or a click never opens it.
-		if editor.Changed() && !m.completeOpen {
-			m.autocompleteAfterTyping()
-		}
+		m.autocompleteOnEdit()
 		// LSP-style live hints under the editor. Signature help and syntax
 		// diagnostics read the SAME text-before-caret, so they can never
 		// disagree about what the scanner saw.

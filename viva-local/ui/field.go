@@ -105,7 +105,12 @@ func (field *Field) SetText(value string) {
 // with an accessible label and placeholder. It is Input with the snapshot taken from
 // the field: focus, platform editing and the caret are filled in for you.
 func (f *frame) Field(field *Field, id gfx.ID, label, placeholder string) Box {
-	return f.Input(field.snapshot(f, id, label, placeholder))
+	input := field.snapshot(f, id, label, placeholder)
+	b := f.Input(input)
+	// The same edit flag FieldArea exposes: snapshot() knows whether the text
+	// changed, and Box.Changed reads it through the binding.
+	f.bindDone(b, field.changed)
+	return b
 }
 
 // FieldBase is Field without a look, as InputBase is Input without one: the same editor,
@@ -130,7 +135,7 @@ func (f *frame) FieldArea(field *Field, id gfx.ID, label, placeholder string) Bo
 		field.area = new(components.TextareaLayout)
 	}
 	field.rows = true
-	return f.Textarea(components.TextareaSnapshot{
+	b := f.Textarea(components.TextareaSnapshot{
 		ID: input.ID, Label: input.Label, Value: input.Value, DisplayValue: input.Value, Placeholder: placeholder,
 		Focused: input.Focused, HideEditorText: true, ShowCaret: input.ShowCaret, Layout: field.area,
 		Caret: input.Caret, SelectionStart: input.SelectionStart, SelectionEnd: input.SelectionEnd,
@@ -138,6 +143,12 @@ func (f *frame) FieldArea(field *Field, id gfx.ID, label, placeholder string) Bo
 		CompositionStart: input.CompositionStart, CompositionEnd: input.CompositionEnd,
 		PaintLine: field.PaintLine,
 	})
+	// snapshot() already worked out whether the text changed since the last
+	// declaration; route it through the same binding the other value-bound
+	// controls use, so Box.Changed reports it. Without this the flag was
+	// computed and dropped, and a client could not tell an edit from a paint.
+	f.bindDone(b, field.changed)
+	return b
 }
 
 // Key moves the caret of a FieldArea by the rows it shows: Up and Down to the row

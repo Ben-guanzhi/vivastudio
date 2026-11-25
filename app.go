@@ -928,6 +928,11 @@ type model struct {
 	// aiCompareActive marks a comparison in flight: the generation landing
 	// belongs to it rather than to the single-answer panel.
 	aiCompareActive bool
+	// editorSeen/editorSnapInit track the editor text across paints, so the
+	// autocompletion can tell an edit from a repaint without depending on the
+	// framework's Changed (which a paint settles before the caller reads it).
+	editorSeen     string
+	editorSnapInit bool
 	// connDBsOpen / connDBs cache the per-connection database lists the
 	// navigator shows under each connection, so one profile reaches every
 	// database on the server.
@@ -3132,6 +3137,31 @@ func (m *model) testConnection() {
 	m.testing = true
 	m.dialogErr = ""
 	m.requestRepaint()
+}
+
+// autocompleteOnEdit fires the completion when the editor's text changed
+// since the last paint. It keeps its own snapshot instead of asking the
+// framework's Box.Changed: bindings are settled at the END of a paint, so by
+// the time the caller reaches the editor the flag has already been consumed.
+// A render test drives a real keystroke through the frame to prove this path.
+func (m *model) autocompleteOnEdit() {
+	text := m.editorText()
+	// The first snapshot establishes the baseline and never fires: an empty
+	// editor equals an empty baseline, so comparing first would make the very
+	// first real edit compare against itself.
+	if !m.editorSnapInit {
+		m.editorSeen = text
+		m.editorSnapInit = true
+		return
+	}
+	if text == m.editorSeen {
+		return
+	}
+	m.editorSeen = text
+	if m.completeOpen {
+		return
+	}
+	m.autocompleteAfterTyping()
 }
 
 // autocompleteAfterTyping opens the completion list after an edit, when the
