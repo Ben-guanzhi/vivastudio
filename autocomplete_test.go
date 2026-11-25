@@ -104,7 +104,7 @@ func TestApplyPortFieldsCoversAllThreePorts(t *testing.T) {
 	m.portText = "3307"
 	m.sshPortText = "2222"
 	m.proxyPortText = "1081"
-	p := connProfile{Kind: "mysql"}
+	p := connProfile{Kind: "mysql", SSHEnabled: true, ProxyEnabled: true}
 	m.applyPortFields(&p)
 	if p.Port != 3307 || p.SSHPort != 2222 || p.ProxyPort != 1081 {
 		t.Fatalf("ports = %d/%d/%d", p.Port, p.SSHPort, p.ProxyPort)
@@ -120,5 +120,34 @@ func TestAutocompletePrefixIsVisibleInThePopup(t *testing.T) {
 	m.autocompleteAfterTyping()
 	if !strings.EqualFold(m.completeWord, "ord") {
 		t.Fatalf("the popup's prefix = %q", m.completeWord)
+	}
+}
+
+func TestTestConnectionClearsDisabledProxy(t *testing.T) {
+	m := newTestModel(t)
+	// The saved profile still carries a proxy TYPE from an earlier config,
+	// but the checkbox is off in this dialog.
+	m.editing = connProfile{
+		Name: "p", Kind: "mysql", Host: "h", Port: 3306,
+		ProxyEnabled: false, ProxyType: "socks5", ProxyHost: "", ProxyPort: 0,
+	}
+	m.testConnection()
+	got := m.testConnKey.profile
+	if got.ProxyType != "" || got.ProxyPort != 0 {
+		t.Fatalf("a disabled proxy still reached the probe: type=%q port=%d", got.ProxyType, got.ProxyPort)
+	}
+}
+
+func TestTestConnectionKeepsEnabledProxy(t *testing.T) {
+	m := newTestModel(t)
+	m.editing = connProfile{
+		Name: "p", Kind: "mysql", Host: "h", Port: 3306,
+		ProxyEnabled: true, ProxyType: "socks5", ProxyHost: "proxy.local", ProxyPort: 1080,
+	}
+	m.proxyPortText = "1081"
+	m.testConnection()
+	got := m.testConnKey.profile
+	if got.ProxyType != "socks5" || got.ProxyHost != "proxy.local" || got.ProxyPort != 1081 {
+		t.Fatalf("enabled proxy lost: %+v", got)
 	}
 }

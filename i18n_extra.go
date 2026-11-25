@@ -775,4 +775,5 @@ func init() {
 	add("展开数据库", "Show databases")
 	add("读取数据库…", "Reading databases…")
 	add("没有可列出的数据库", "No databases to list")
+	add("代理主机未填", "Proxy host is empty")
 }

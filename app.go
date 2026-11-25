@@ -3193,6 +3193,11 @@ func (m *model) autocompleteAfterTyping() {
 // unparseable value is left as-is: save reports the error properly, and the
 // probe then fails on the real connection rather than on a parse the user
 // cannot see.
+//
+// It also normalizes the disabled-tunnel fields. The dialog keeps a default
+// proxy TYPE selected even when the checkbox is off; save clears it, but a
+// probe that skips that normalization would try to open a proxy with no host
+// and report "代理主机未填" for a connection with no proxy at all.
 func (m *model) applyPortFields(p *connProfile) {
 	if v := strings.TrimSpace(m.portText); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
@@ -3202,12 +3207,16 @@ func (m *model) applyPortFields(p *connProfile) {
 	if p.Port == 0 {
 		p.Port = dbcore.DefaultPort(dbcore.DatabaseKind(p.Kind))
 	}
-	if v := strings.TrimSpace(m.sshPortText); v != "" {
+	if !p.SSHEnabled {
+		p.SSHHost, p.SSHPort, p.SSHUser = "", 0, ""
+	} else if v := strings.TrimSpace(m.sshPortText); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
 			p.SSHPort = n
 		}
 	}
-	if v := strings.TrimSpace(m.proxyPortText); v != "" {
+	if !p.ProxyEnabled {
+		p.ProxyType, p.ProxyHost, p.ProxyPort, p.ProxyUser = "", "", 0, ""
+	} else if v := strings.TrimSpace(m.proxyPortText); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
 			p.ProxyPort = n
 		}
@@ -4117,7 +4126,7 @@ func (m *model) openComplete() {
 	// The field's text is what the user sees; the editor's caret says where
 	// in it they are. The two are the framework's binding of one value: the
 	// field holds the text, the editor holds the caret.
-	text := m.query.Text()
+	text := m.editorText()
 	before, after := m.splitAtCaret(text)
 	prefix := trailingWord(before)
 	aliases := aliasContext(before)
