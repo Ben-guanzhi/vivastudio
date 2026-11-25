@@ -69,3 +69,7 @@ go build ./... && go test ./...
 ## 许可
 
 上游 viva 的许可条款随本目录一并适用；本目录仅是上游代码的一份拷贝，未修改其版权声明。
+
+## 已知上游缺口：多行 TextArea 无法拦截 Enter
+
+`ui.TextArea`（多行）的 `Box.OnKey` / `Box.NavigationKeys` 都只支持单行 TextField。平台文本编辑器在多行模式下把普通 Enter 当作换行直接消费，应用层的 Page.OnKey 与 Field.Key 都拿不到，所以**补全弹窗无法用 Enter 确认**（上下键与点击可用）。要做成 DBeaver 那样 Enter 选中，需要上游给 TextArea 一个真正的键盘拦截点（例如把 OnKey 扩展到 kindArea，并让多行字段的 Enter 先经过它）。客户端目前用方向键 + 点击完成选择，并把焦点交给列表首行；见 `docs/regression-report.md` 的说明。
