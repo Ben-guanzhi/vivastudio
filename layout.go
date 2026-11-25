@@ -484,6 +484,13 @@ func (m *model) editorPane(c ui.C) ui.Box {
 			ui.Text(c, fmt.Sprintf("%d/%d", m.consoleIdx+1, len(m.consoles))).FontSize(10).Color(c.Theme().MutedForeground).Mono()
 		})
 		editor := ui.TextArea(c, &m.query, "SQL", tr("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全   ·   行首 @ai 让 AI 生成")).Grow(1).FillWidth().Mono()
+		// Autocompletion as you type: DBeaver and every other SQL client pop
+		// the list while the user types an identifier, not only on Ctrl+Space.
+		// The trigger is deliberately narrow — after a character that can be
+		// part of a word — so a space, a newline or a click never opens it.
+		if editor.Changed() && !m.completeOpen {
+			m.autocompleteAfterTyping()
+		}
 		// LSP-style live hints under the editor. Signature help and syntax
 		// diagnostics read the SAME text-before-caret, so they can never
 		// disagree about what the scanner saw.

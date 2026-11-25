@@ -3069,7 +3069,13 @@ func (m *model) testConnection() {
 	if m.testing {
 		return
 	}
+	// The dialog edits the ports as TEXT (m.portText and friends) while the
+	// profile keeps numbers. Save normalizes them; the probe must do the same,
+	// or "test connection" runs with the port the profile had BEFORE the user
+	// typed a new one — which is exactly how a probe fails against a form that
+	// looks correct.
 	p := m.editing
+	m.applyPortFields(&p)
 	if strings.TrimSpace(p.Name) == "" {
 		p.Name = "probe"
 	}
@@ -3079,6 +3085,56 @@ func (m *model) testConnection() {
 	m.testing = true
 	m.dialogErr = ""
 	m.requestRepaint()
+}
+
+// autocompleteAfterTyping opens the completion list after an edit, when the
+// caret sits right after a word character. That is the trigger DBeaver uses:
+// typing "se" pops the list, typing a space or a newline does not.
+//
+// It stays quiet when a popup is already open, so it cannot fight the user's
+// Ctrl+Space or reopen a list they just dismissed by choosing. Two characters
+// are the minimum prefix: opening on the first keystroke of a word would flash
+// the list constantly.
+func (m *model) autocompleteAfterTyping() {
+	before := m.textBeforeCaret()
+	runes := []rune(before)
+	if len(runes) == 0 {
+		return
+	}
+	// Only right after a word character: a space, a quote, a paren or a dot
+	// means the user is between tokens (the dot has its own trigger).
+	if !isIdentRune(runes[len(runes)-1]) {
+		return
+	}
+	if len(trailingWord(before)) < 2 {
+		return
+	}
+	m.openComplete()
+}
+
+// applyPortFields copies the dialog's text ports into the profile. An
+// unparseable value is left as-is: save reports the error properly, and the
+// probe then fails on the real connection rather than on a parse the user
+// cannot see.
+func (m *model) applyPortFields(p *connProfile) {
+	if v := strings.TrimSpace(m.portText); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
+			p.Port = n
+		}
+	}
+	if p.Port == 0 {
+		p.Port = dbcore.DefaultPort(dbcore.DatabaseKind(p.Kind))
+	}
+	if v := strings.TrimSpace(m.sshPortText); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
+			p.SSHPort = n
+		}
+	}
+	if v := strings.TrimSpace(m.proxyPortText); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
+			p.ProxyPort = n
+		}
+	}
 }
 
 // validateForm is the connection dialog's live hint: what is wrong with the
