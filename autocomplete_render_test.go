@@ -94,6 +94,35 @@ func TestAutocompleteFiresFromAnEmptyEditor(t *testing.T) {
 	}
 }
 
+// TestCompletionCandidatesArePainted is the regression that made the popup
+// show only its title: ui.List inside a Popover has no intrinsic height, so
+// without an explicit one the rows are laid out at zero height and never
+// appear. Checking the model's option list was not enough — the pixels are
+// the contract.
+func TestCompletionCandidatesArePainted(t *testing.T) {
+	m := newTestModel(t)
+	m.schemas = []schemaNode{{Name: "public", Tables: []tableNode{
+		{Schema: "public", Name: "sessions"},
+	}}}
+	driver := open(t, m)
+	if err := driver.Paint(); err != nil {
+		t.Fatalf("paint: %v", err)
+	}
+	m.query.SetText("se")
+	if err := driver.Paint(); err != nil {
+		t.Fatalf("paint after typing: %v", err)
+	}
+	found := map[string]bool{}
+	for _, label := range driver.Snapshot().Labels {
+		found[label.Value] = true
+	}
+	for _, want := range []string{"SELECT", "sessions"} {
+		if !found[want] {
+			t.Errorf("the candidate %q is in the option list but was never painted", want)
+		}
+	}
+}
+
 // TestEditorChangedReportsAnEdit pins the framework half: Box.Changed on the
 // text area's own box must be true in the paint that follows an edit.
 func TestEditorChangedReportsAnEdit(t *testing.T) {

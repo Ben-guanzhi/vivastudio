@@ -340,6 +340,17 @@ func (m *model) completePopup(c ui.C, anchor ui.Box) {
 	ui.PopoverWith(c, anchor, ui.PopoverSpec{Width: 380}, &m.completeOpen, func() {
 		ui.Text(c, tr("补全")+map[bool]string{true: " · " + m.completeWord, false: ""}[m.completeWord != ""]).
 			FontSize(10).Muted()
+		// The List needs an explicit height: inside a Popover the enclosing
+		// column has no intrinsic height, so without this the rows are laid
+		// out at zero height and the popup shows only its title. DBeaver's
+		// popup shows several rows at once; cap at eight to keep it compact.
+		listRows := len(m.completeOpts)
+		if listRows > 8 {
+			listRows = 8
+		}
+		if listRows < 1 {
+			listRows = 1
+		}
 		list := ui.List(c, &m.completeList, len(m.completeOpts), func(row ui.ListRow) {
 			choice := m.completeOpts[row.Index]
 			row.Element.PadX(6).PadY(3).Children(func() {
@@ -364,6 +375,7 @@ func (m *model) completePopup(c ui.C, anchor ui.Box) {
 				})
 			})
 		})
+		list.Height(float32(listRows) * 26).FillWidth()
 		// Enter or a double click submits the highlighted row. Arrow keys
 		// only move the highlight — they must not apply a completion.
 		if i, ok := m.completeList.Submitted(); ok {
