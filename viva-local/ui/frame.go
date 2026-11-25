@@ -811,3 +811,15 @@ func (f *frame) checkHits() {
 			"declare what it shows with Children(func() { ... }) before Clicked(), e.g. f.Row().Hit(id, name).Children(func() { f.Text(name) }).Clicked()")
 	}
 }
+
+// SingleLine tells the platform editor behind a TextArea to send Enter as a
+// key event rather than inserting a newline. The multi-line rendering is
+// unchanged. A client toggles this while a completion popup is open so Enter
+// can choose a candidate; when it closes, newline editing resumes.
+func (b Box) SingleLine(value bool) Box {
+	n := b.n()
+	if n.kind == kindTextarea && n.aux >= 0 && int(n.aux) < len(b.f.textareas) {
+		b.f.textareas[n.aux].SingleLine = value
+	}
+	return b
+}

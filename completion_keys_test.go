@@ -78,25 +78,52 @@ func TestCompletionArrowKeysMoveTheChoice(t *testing.T) {
 
 func TestCompletionEnterAppliesAndCloses(t *testing.T) {
 	m, driver := completionModel(t)
+	// Focus the editor with a real click so the platform key route reaches
+	// the field, then type a prefix with the real input path.
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == "SQL" {
+			if err := driver.Click(hit.Bounds.X+5, hit.Bounds.Y+5); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	m.query.SetText("se")
+	if err := driver.Type("se"); err != nil {
+		t.Fatal(err)
+	}
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	// Pick the first candidate directly — the pure apply path is what matters
-	// here; the arrow test above covers moving the selection.
-	choice := m.completeOpts[0]
-	m.completeChoose(choice)
+	if !m.completeOpen {
+		t.Fatal("the popup did not open")
+	}
+	// While the popup is open the field is declared single-line, so Enter
+	// reaches the application instead of inserting a newline.
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	if m.completeOpen {
-		t.Fatal("the popup stayed open after choosing")
+		t.Fatal("the popup stayed open after Enter")
 	}
 	got := m.query.Text()
-	if !strings.Contains(got, choice) {
-		t.Fatalf("the choice was not applied: %q", got)
+	if !strings.Contains(got, "sessions") {
+		t.Fatalf("Enter did not apply the choice: %q", got)
 	}
-	if strings.Contains(got, "se") && !strings.Contains(got, choice) {
-		t.Fatalf("the old prefix survived: %q", got)
+	// With the popup closed the editor is multi-line again: Enter is a
+	// newline, not a completion.
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(m.query.Text(), "\n") {
+		t.Fatalf("Enter after closing did not insert a newline: %q", m.query.Text())
 	}
 }

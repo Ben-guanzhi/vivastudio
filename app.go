@@ -3170,11 +3170,19 @@ func (m *model) completionKey(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	switch event.Key {
+	case gfx.KeyEnter:
+		if i := m.completeSelected; i >= 0 && i < len(m.completeOpts) {
+			m.completeChoose(m.completeOpts[i])
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
 	case gfx.KeyUp:
 		m.moveCompletion(-1)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	case gfx.KeyDown:
 		m.moveCompletion(1)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	case gfx.KeyEscape:
+		m.completeOpen = false
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	return gfx.EventResult{}
