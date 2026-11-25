@@ -16,12 +16,14 @@ replace github.com/vivaui/viva => ./viva-local
 
 | 文件 | 改动 |
 |---|---|
-| `components/textarea.go` | 把私有的 `paintLine` 字段**重命名导出**为 `PaintLine`（绘制处的两处引用一并改名） |
-| `ui/field.go` | 给 `ui.Field` 加同名的公开字段 `PaintLine`，`FieldArea` 构造 snapshot 时把它透传下去 |
+| `components/textarea.go` | 把私有的 `paintLine` 字段**重命名导出**为 `PaintLine`（绘制处的两处引用一并改名）；新增 `TextareaSnapshot.SingleLine`，据此设置平台 hit 的 `Multiline`——弹窗打开时让 Enter 走应用而不是换行 |
+| `ui/field.go` | 给 `ui.Field` 加公开的 `PaintLine` 并透传；`KeyHandler` + `NavKeys`（由 `Box.OnKeyArea` 安装）让多行编辑器在聚焦时把上下键交给应用；`Field`/`FieldArea` 用 `bindDone` 暴露编辑标志，使 `Box.Changed` 对文本字段真正可用 |
 | `ui/table.go` | 新增**可选**接口 `TableRowTinter`（`RowTint(row) (Color, bool)`），`paintTableRows` 在源实现它时给该行画背景色，未实现时画法与原来完全一致 |
 | `ui/table.go` | 新增 `TableSpec.HeaderTooltips []string`（每列一条提示），表头命中改用 `HitWithOptions` 携带 Hint——数据网格的列头悬浮显示该列的类型与注释 |
 | `ui/tooltip.go` | `frame.paintTooltip` 的守卫放宽：hover 目标是带 Hint 的 canvas hit 时也放行（此前只认 frame 元素，canvas 绘制的表头被拦下；`components.HoverTooltip` 文档本就约定 Hint 声明在 hit 上） |
 | `ui/effects.go` | `EffectState.Cancel()` 导出：客户端的取消按钮可以停掉在途请求（框架内部用未导出的 `cancel()` 处理页面关闭与 key 变化，逻辑不变） |
+| `ui/focus_bind.go` | `ui.RequestFocus(c, id)` 导出：弹窗内的列表行只有在声明之后才知道 ID，客户端据此把焦点交给首行 |
+| `ui/frame.go` | `Box.SingleLine(bool)`：逐帧切换 TextArea 的平台编辑器为单行输入语义（绘制仍是多行），使补全弹窗能用 Enter 选中候选、关闭后 Enter 恢复换行 |
 
 `TableRowTinter` 是**叠加式**的：现有 `TableSource` 不用改一行代码，只有需要逐行背景色的源（VivaStudio 的数据网格用它标记行）才实现它。
 
