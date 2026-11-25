@@ -600,7 +600,11 @@ type model struct {
 	// completeHints are the per-candidate type hints, parallel to
 	// completeOpts: the popup shows them beside the names.
 	completeHints []string
-	completeWord  string // the prefix the popup replaces
+	// completeSelected is the highlighted row index, kept in the model so the
+	// paint callback can draw it before the framework's ListState settles
+	// (Select(0) after declaration is otherwise invisible in the same paint).
+	completeSelected int
+	completeWord     string // the prefix the popup replaces
 	// completeBefore / completeAfter split the editor text at the caret when
 	// the popup opened. A semantic completion replaces the word before the
 	// caret and leaves the text after it alone, which is what makes
@@ -3146,12 +3150,13 @@ func (m *model) moveCompletion(delta int) {
 	if n == 0 {
 		return
 	}
-	cur := m.completeList.Selected()
-	if cur < 0 {
+	cur := m.completeSelected
+	if cur < 0 || cur >= n {
 		cur = 0
 	} else {
 		cur = (cur + delta + n) % n
 	}
+	m.completeSelected = cur
 	m.completeList.Select(cur)
 	m.requestRepaint()
 }
@@ -3222,6 +3227,7 @@ func (m *model) refreshCompletion() {
 	}
 	if i := m.completeList.Selected(); i < 0 || i >= len(m.completeOpts) {
 		m.completeList.Select(0)
+		m.completeSelected = 0
 	}
 }
 
@@ -4209,6 +4215,7 @@ func (m *model) openComplete() {
 				m.completeWord = "" // insert at the caret, after the dot
 				m.completeOpen = true
 				m.completeList.Select(0)
+				m.completeSelected = 0
 				m.requestRepaint()
 				return
 			}
@@ -4231,6 +4238,7 @@ func (m *model) openComplete() {
 	}
 	m.completeOpen = true
 	m.completeList.Select(0)
+	m.completeSelected = 0
 	m.requestRepaint()
 }
 

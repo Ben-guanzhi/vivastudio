@@ -362,11 +362,22 @@ func (m *model) completePopup(c ui.C, anchor ui.Box) {
 		}
 		list := ui.List(c, &m.completeList, len(m.completeOpts), func(row ui.ListRow) {
 			choice := m.completeOpts[row.Index]
-			row.Element.PadX(6).PadY(3).Children(func() {
-				// The type hint beside the name: a column list without
-				// types is a guessing game ("id" and "created_at" look
-				// alike until you know one is a timestamp).
+			// Paint the highlighted row ourselves: the list's default
+			// selection tint is invisible on a light background, so the user
+			// could not tell which Enter/arrow choice was active. A strong
+			// accent background plus a caret marker makes it unmistakable.
+			chosen := row.Index == m.completeSelected
+			element := row.Element.PadX(6).PadY(3)
+			if chosen {
+				element = element.Background(c.Theme().Accent).Radius(4)
+			}
+			element.Children(func() {
 				ui.Row(c).FillWidth().Gap(6).Items(ui.Center).Children(func() {
+					marker := " "
+					if chosen {
+						marker = "▸"
+					}
+					ui.Text(c, marker).FontSize(11).Color(c.Theme().Primary).Width(10)
 					// The glyph says WHAT the candidate is (table, column,
 					// alias, function, keyword) — names alone cannot.
 					glyph := "▤"

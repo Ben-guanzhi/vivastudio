@@ -94,6 +94,43 @@ func TestAutocompleteFiresFromAnEmptyEditor(t *testing.T) {
 	}
 }
 
+// TestCompletionHighlightIsVisible pins the selection cue: the list's
+// default tint was invisible on a light background, so the user could not
+// tell which row the arrows had chosen. The model-driven marker is painted
+// on the highlighted row and follows the selection.
+func TestCompletionHighlightIsVisible(t *testing.T) {
+	m := newTestModel(t)
+	m.schemas = []schemaNode{{Name: "public", Tables: []tableNode{
+		{Schema: "public", Name: "sessions"},
+		{Schema: "public", Name: "settings"},
+	}}}
+	driver := open(t, m)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	m.query.SetText("se")
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	markers := 0
+	for _, label := range driver.Snapshot().Labels {
+		if label.Value == "▸" {
+			markers++
+		}
+	}
+	if markers != 1 {
+		t.Fatalf("the selected row has no visible marker (markers=%d)", markers)
+	}
+	// Moving the choice moves the marker with it.
+	m.moveCompletion(1)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.completeSelected != 1 {
+		t.Fatalf("the model selection did not move: %d", m.completeSelected)
+	}
+}
+
 // TestCompletionStaysEditable pins the two-part interaction: taking the focus
 // for the list made the popup modal and the user could no longer edit the
 // prefix. The editor keeps the focus, and further typing refreshes the
