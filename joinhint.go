@@ -208,27 +208,52 @@ func sourceLabel(fk dbcore.ForeignKeyInfo, declared string) string {
 	return fmt.Sprintf("%s（%s → %s）", name, declared, fk.RefTable)
 }
 
-// joinHintFor applies the FIRST suggestion between the two tables to the
-// builder's state. It returns the suggestion's source (for the status line),
-// or an error when there is nothing to apply — a button that silently does
-// nothing is worse than one that says why.
-func (m *model) joinHintFor() (string, error) {
-	suggestions := joinSuggestionsFor(m.vqb.MainTable, m.vqb.JoinTable, m.schemas, m.vFks)
-	if len(suggestions) == 0 {
-		return "", fmt.Errorf("目录里没有这两张表之间的外键（展开两表可加载）；请手写 JOIN 条件")
+// joinHintForTable applies the FIRST suggestion between the main table and
+// the given joined table. The source is returned for the status line; a
+// button that silently does nothing is worse than one that says why.
+func (m *model) joinHintForTable(joinTable string) (source, condition string, err error) {
+	joinTable = strings.TrimSpace(joinTable)
+	if joinTable == "" {
+		return "", "", fmt.Errorf("先为此 JOIN 选一张表")
 	}
-	m.vqb.JoinOn = suggestions[0].Condition
-	return suggestions[0].Source, nil
+	suggestions := joinSuggestionsFor(m.vqb.MainTable, joinTable, m.schemas, m.vFks)
+	if len(suggestions) == 0 {
+		return "", "", fmt.Errorf("目录里没有这两张表之间的外键（展开两表可加载）；请手写 JOIN 条件")
+	}
+	return suggestions[0].Source, suggestions[0].Condition, nil
 }
 
-// applyJoinHint fills the JOIN condition from the catalog and reports what
-// it used.
+// applyJoinHint fills the first JOIN's condition from the catalog.
 func (m *model) applyJoinHint() {
-	source, err := m.joinHintFor()
+	m.applyJoinHintAt(0)
+}
+
+// applyJoinHintAt fills one JOIN row's condition from the catalog. The index
+// is into the join list; the derived condition targets that row's table.
+func (m *model) applyJoinHintAt(index int) {
+	joins := m.vqb.allJoins()
+	if index < 0 || index >= len(joins) {
+		m.toast.Show(tr("没有可用的 JOIN 建议"), tr("请先添加这一行 JOIN"), ui.ToastWarning)
+		return
+	}
+	source, condition, err := m.joinHintForTable(joins[index].Table)
 	if err != nil {
 		m.toast.Show(tr("没有可用的 JOIN 建议"), err.Error(), ui.ToastWarning)
 		return
 	}
+	joins[index].On = condition
+	m.vqb.setJoins(joins)
 	m.toast.Show(tr("JOIN 条件已填入"), source, ui.ToastSuccess)
+	m.requestRepaint()
+}
+
+// removeJoinAt drops one JOIN row and keeps the rest, so a mis-added join
+// can be undone without losing the others.
+func (m *model) removeJoinAt(index int) {
+	joins := m.vqb.allJoins()
+	if index < 0 || index >= len(joins) {
+		return
+	}
+	m.vqb.setJoins(append(joins[:index], joins[index+1:]...))
 	m.requestRepaint()
 }

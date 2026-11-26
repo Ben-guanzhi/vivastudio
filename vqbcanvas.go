@@ -75,8 +75,10 @@ func vqbCanvasLayoutOf(s vqbState, columnsOf func(table string) []string) vqbCan
 	if m := strings.TrimSpace(s.MainTable); m != "" {
 		tables = append(tables, m)
 	}
-	if j := strings.TrimSpace(s.JoinTable); j != "" {
-		tables = append(tables, j)
+	for _, j := range s.allJoins() {
+		if t := strings.TrimSpace(j.Table); t != "" {
+			tables = append(tables, t)
+		}
 	}
 	lay := vqbCanvasLayout{Tables: tables}
 	if len(tables) == 0 {

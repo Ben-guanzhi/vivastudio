@@ -5,6 +5,8 @@ package main
 // console. The builder composes SQL; it never runs it.
 
 import (
+	"fmt"
+
 	"github.com/vivaui/viva/ui"
 )
 
@@ -44,19 +46,45 @@ func (m *model) vqbFormPane(c ui.C) {
 				}
 			})
 		}
-		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			ui.Text(c, tr("JOIN 表")).FontSize(11).Bold().Width(70)
-			ui.Select(c, &m.vqb.JoinTable, append([]string{""}, m.vqbTables()...), func(s string) string { return s }).Grow(1)
-		})
-		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			ui.Text(c, tr("JOIN 条件")).FontSize(11).Bold().Width(70)
-			ui.TextField(c, &m.vqb.JoinOn, tr("a.id = b.uid"), "").Grow(1)
-				// The catalog's foreign keys (and the user's virtual ones)
-				// already know the condition: one click fills it in.
-				if ui.Button(c, tr("自动建议")).Ghost().XSmall().Tooltip(tr("从已加载的外键推导 JOIN 条件")).Clicked() {
-					c.After(func() { m.applyJoinHint() })
+		// Multiple joins: each row is a table plus its ON condition. The
+		// first row mirrors the legacy JoinTable/JoinOn fields through
+		// setJoins, so the form, the canvas and the SQL builder all agree.
+		joins := m.vqb.allJoins()
+		if len(joins) == 0 {
+			joins = []vqbJoin{{}}
+		}
+		ui.Text(c, tr("JOIN 表与条件")).FontSize(11).Bold().Muted()
+		for i := range joins {
+			j := joins[i]
+			index := i
+			ui.Row(c).FillWidth().Gap(6).Items(ui.Center).Children(func() {
+				ui.Text(c, fmt.Sprintf("%d", index+1)).FontSize(10).Muted().Width(16)
+				table := j.Table
+				ui.Select(c, &table, append([]string{""}, m.vqbTables()...), func(s string) string { return s }).Grow(1)
+				if table != j.Table {
+					joins[index].Table = table
+					m.vqb.setJoins(joins)
 				}
-		})
+				on := j.On
+				ui.TextField(c, &on, tr("a.id = b.uid"), "").Grow(1)
+				if on != j.On {
+					joins[index].On = on
+					m.vqb.setJoins(joins)
+				}
+				// The catalog's foreign keys already know the condition.
+				if ui.Button(c, tr("自动建议")).Ghost().XSmall().Tooltip(tr("从已加载的外键推导 JOIN 条件")).Clicked() {
+					c.After(func() { m.applyJoinHintAt(index) })
+				}
+				if ui.Button(c, "✕").Ghost().XSmall().Tooltip(tr("删除此 JOIN")).Clicked() {
+					c.After(func() { m.removeJoinAt(index) })
+				}
+			})
+		}
+		if ui.Button(c, tr("+ 添加 JOIN")).Ghost().Small().Clicked() {
+			c.After(func() {
+				m.vqb.setJoins(append(m.vqb.allJoins(), vqbJoin{}))
+			})
+		}
 		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(c, tr("WHERE")).FontSize(11).Bold().Width(70)
 			ui.TextField(c, &m.vqb.Where, tr("name <> ''"), "").Grow(1)

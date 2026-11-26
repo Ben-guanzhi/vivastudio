@@ -74,9 +74,14 @@ func (m *model) applyDragHint(h vqbDragHint) {
 // hint, so the SQL builder uses exactly the condition the drag produced.
 func (m *model) vqbWithJoinState(h vqbDragHint) vqbState {
 	s := m.vqb
-	s.MainTable = h.From
-	s.JoinTable = h.To
-	s.JoinOn = strings.Join(h.Conditions, " AND ")
+	joins := s.allJoins()
+	if len(joins) == 0 {
+		joins = []vqbJoin{{}}
+	}
+	// The drag connects the main table to a joined one: set the first join's
+	// table and condition, keeping any additional joins untouched.
+	joins[0] = vqbJoin{Table: h.To, On: strings.Join(h.Conditions, " AND ")}
+	s.setJoins(joins)
 	return s
 }
 

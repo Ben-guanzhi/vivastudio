@@ -817,4 +817,8 @@ func init() {
 	add("这两张表之间没有可用的外键", "No usable foreign key between these two tables")
 	add("请手写 JOIN 条件", "Write the JOIN condition by hand")
 	add("拖拽了不可连接的表：画布只支持主表与关联表之间的连线", "The dragged tables cannot be connected: the canvas only links the main table to the joined one")
+	add("JOIN 表与条件", "JOIN tables and conditions")
+	add("删除此 JOIN", "Remove this JOIN")
+	add("+ 添加 JOIN", "+ Add JOIN")
+	add("请先添加这一行 JOIN", "Add this JOIN row first")
 }
