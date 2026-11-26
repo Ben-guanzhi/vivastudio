@@ -821,4 +821,8 @@ func init() {
 	add("删除此 JOIN", "Remove this JOIN")
 	add("+ 添加 JOIN", "+ Add JOIN")
 	add("请先添加这一行 JOIN", "Add this JOIN row first")
+	add("从编辑器载入", "Load from editor")
+	add("无法载入到构建器", "Cannot load into the builder")
+	add("已载入查询构建器", "Loaded into the query builder")
+	add("表、列、JOIN、WHERE 与 ORDER BY 已还原", "Tables, columns, JOINs, WHERE and ORDER BY were restored")
 }

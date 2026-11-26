@@ -130,6 +130,12 @@ func (m *model) vqbDialog(c ui.C) {
 			}
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				ui.Spacer(c)
+				// Load the editor's current SELECT back into the builder: the
+				// reverse of Generate SQL. An unsupported statement is refused
+				// with a reason, never silently simplified.
+				if ui.Button(c, tr("从编辑器载入")).Ghost().Small().Clicked() {
+					c.After(func() { m.vqbLoadFromEditor() })
+				}
 				if ui.Button(c, tr("生成 SQL")).Outline().Small().Clicked() {
 					if sql, err := m.vqbBuildSQL(m.vqb); err == nil {
 						m.vqbPreview = sql
