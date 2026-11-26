@@ -26,13 +26,14 @@ jobs:
         run: go vet ./...
 
       - name: Test
-        # The three clipboard tests read/write the OS clipboard and are flaky
-        # on headless CI runners (a known race between write and read); they
-        # are skipped so the suite is deterministic here. Run them locally.
-        run: go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard" ./...
+        # Four clipboard tests read/write the OS clipboard and are flaky on
+        # headless CI runners (a race between write and read: a test reads the
+        # previous test's value); they are skipped so the suite is
+        # deterministic here. Run them locally.
+        run: go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds" ./...
 
       - name: Race
-        run: go test -race -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard" ./...
+        run: go test -race -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds" ./...
 
       - name: Viva vet
         run: go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .

@@ -7,6 +7,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -134,6 +135,10 @@ func (m *model) vqbBuildSQL(s vqbState) (string, error) {
 			cols = append(cols, vqbQualified(col))
 		}
 	}
+	// A map's iteration order is random: without sorting, the same builder
+	// state generates a different SELECT list on every run, and a parse ->
+	// build round trip cannot be byte-identical.
+	sort.Strings(cols)
 	if len(cols) == 0 {
 		cols = []string{"*"}
 	}

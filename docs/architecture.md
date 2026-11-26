@@ -185,7 +185,7 @@ DBeaver 用 JDBC 驱动 jar；VivaStudio 的等价物是把各引擎的 Go 驱�
 | 模型行为 | `newTestModel(t)` + 调用动作方法，断言 model 状态 |
 | 渲染/交互 | `open(t, m)` 起无窗驱动，`Paint()` 后检查 `Snapshot().Labels / Hits`，再 `Click/Type/Key` 走真实事件路径 |
 | 真机（内核粘合） | SQLite 进程内，**始终运行**；PG/MySQL/MSSQL/Oracle/DM 由 `VIVASTUDIO_LIVE_*` 控制，未设置则跳过 |
-| 剪贴板 | 3 个依赖真实系统剪贴板的测试在批量回归中排除（环境不稳定） |
+| 剪贴板 | 4 个依赖真实系统剪贴板的测试在批量回归中排除（环境不稳定） |
 
 渲染层测试的原则是**断言像素而非模型**：补全候选"在 option 列表里"不等于"画在画面上"（曾因 List 无高度导致空白弹窗，单测全绿但屏幕是空的）。
 
