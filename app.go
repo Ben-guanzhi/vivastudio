@@ -979,6 +979,7 @@ type model struct {
 
 	// the ER diagram's SVG export.
 	erExportPath string
+	erExportKind string // "svg" (default) or "png"
 	erExportErr  string
 
 	// preferences dialog (Phase 0): transient Select/Checkbox state.
@@ -987,6 +988,8 @@ type model struct {
 	prefPageSize string
 	// prefDensity is the preferences dialog's UI size choice.
 	prefDensity string
+	// prefFont is the editor font choice in the preferences dialog.
+	prefFont string
 	// prefExportCap is the preferences dialog's export row bound choice.
 	prefExportCap  string
 	prefGuard      string

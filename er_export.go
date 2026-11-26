@@ -155,6 +155,14 @@ func erSVGSuggestedName(connName string) string {
 }
 
 // pickERExportPath asks for the SVG's destination and remembers it.
+// erSuggestName names an export file by format.
+func erSuggestName(connName, kind string) string {
+	if kind == "png" {
+		return strings.TrimSpace(connName) + "_er.png"
+	}
+	return erSVGSuggestedName(connName)
+}
+
 func (m *model) pickERExportPath() {
 	connName := ""
 	if conn := m.activeConn(); conn != nil {
@@ -162,8 +170,8 @@ func (m *model) pickERExportPath() {
 	}
 	path, err := app.SaveFile(app.SaveFileOptions{
 		Title:            tr("导出 ER 图"),
-		SuggestedName:    erSVGSuggestedName(connName),
-		DefaultExtension: "svg",
+		SuggestedName:    erSuggestName(connName, m.erExportKind),
+		DefaultExtension: m.erExportKind,
 	})
 	if err != nil {
 		if err != app.ErrUnsupported {
@@ -180,6 +188,31 @@ func (m *model) pickERExportPath() {
 	m.requestRepaint()
 }
 
+// erExportEntities returns the entities and edges to export, honouring a
+// cached force layout so the file agrees with what is on screen.
+func (m *model) erExportEntities() ([]erEntity, []erEdge, error) {
+	entities, edges := buildERDWithVirtual(m.schemas, defaultERDOptions(), m.vFks)
+	if m.erForce && m.erForceCache != nil {
+		id := struct{ n, e int }{len(entities), len(edges)}
+		if m.erForceCacheID == id {
+			entities = m.erForceCache
+		}
+	}
+	if len(entities) == 0 {
+		return nil, nil, errString(tr("没有可导出的实体"))
+	}
+	return entities, edges, nil
+}
+
+// erExportTitle names the diagram in an exported file.
+func (m *model) erExportTitle() string {
+	title := tr("ER 图")
+	if conn := m.activeConn(); conn != nil {
+		title = conn.Profile.Name + " · " + title
+	}
+	return title
+}
+
 // exportERDiagram writes the diagram as an SVG file.
 func (m *model) exportERDiagram() {
 	path := strings.TrimSpace(m.erExportPath)
@@ -188,29 +221,45 @@ func (m *model) exportERDiagram() {
 		m.requestRepaint()
 		return
 	}
-	entities, edges := buildERDWithVirtual(m.schemas, defaultERDOptions(), m.vFks)
-	// The file must match the screen when the force layout is on: reuse the
-	// cached layout instead of re-gridding.
-	if m.erForce && m.erForceCache != nil {
-		id := struct{ n, e int }{len(entities), len(edges)}
-		if m.erForceCacheID == id {
-			entities = m.erForceCache
-		}
-	}
-	if len(entities) == 0 {
-		m.erExportErr = tr("没有可导出的实体")
+	entities, edges, err := m.erExportEntities()
+	if err != nil {
+		m.erExportErr = err.Error()
 		m.requestRepaint()
 		return
 	}
-	title := tr("ER 图")
-	if conn := m.activeConn(); conn != nil {
-		title = conn.Profile.Name + " · " + tr("ER 图")
-	}
 	svg := erSVG(entities, edges, erSVGOptions{
 		Background: "#ffffff", Border: "#8a8f98", Header: "#eceef1",
-		Text: "#1c1f24", Accent: "#3d7dd8", Title: title,
+		Text: "#1c1f24", Accent: "#3d7dd8", Title: m.erExportTitle(),
 	})
 	if err := os.WriteFile(path, []byte(svg), 0o644); err != nil {
+		m.erExportErr = err.Error()
+		m.requestRepaint()
+		return
+	}
+	m.erExportErr = ""
+	m.toast.Show(tr("ER 图已导出"), path, ui.ToastSuccess)
+	m.requestRepaint()
+}
+
+// exportERDiagramPNG writes the diagram as a PNG. It renders from the same
+// entities/edges as the SVG and the on-screen canvas, so the file agrees with
+// the diagram without needing a pixel read-back from the GPU.
+func (m *model) exportERDiagramPNG() {
+	path := strings.TrimSpace(m.erExportPath)
+	if path == "" {
+		m.erExportErr = tr("先选择目标文件")
+		m.requestRepaint()
+		return
+	}
+	entities, edges, err := m.erExportEntities()
+	if err != nil {
+		m.erExportErr = err.Error()
+		m.requestRepaint()
+		return
+	}
+	opts := defaultERPNGOptions()
+	opts.Title = m.erExportTitle()
+	if err := saveERPNG(path, entities, edges, opts); err != nil {
 		m.erExportErr = err.Error()
 		m.requestRepaint()
 		return

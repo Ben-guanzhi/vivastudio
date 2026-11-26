@@ -24,6 +24,7 @@ func (m *model) openPrefs() {
 	if m.prefDensity == "" {
 		m.prefDensity = "standard"
 	}
+	m.prefFont = m.editorFont()
 	m.prefExportCap = strconv.Itoa(m.exportCap())
 	m.prefGuard = strconv.Itoa(m.settings.GuardLevel)
 	m.prefEngine = "postgresql"
@@ -138,6 +139,13 @@ func (m *model) prefsDialog(c ui.C) {
 				ui.Text(c, tr("界面大小")).FontSize(11).Muted().Width(150)
 				ui.Select(c, &m.prefDensity, densityCodes, densityLabel).Width(160)
 				m.setDensityChoice(m.prefDensity)
+			})
+			// The SQL editor's own font: a developer's preference about their
+			// code font must not resize the rest of the UI.
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(c, tr("编辑器字体")).FontSize(11).Muted().Width(150)
+				ui.Select(c, &m.prefFont, editorFontChoices, editorFontLabel).Width(200)
+				m.setEditorFontChoice(m.prefFont)
 			})
 
 			// Data grid.

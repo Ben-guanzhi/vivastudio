@@ -209,6 +209,9 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
 - **导出任务队列**：导出从"在窗口线程同步写文件"改为**入队后台执行**——十万行序列化足以冻结界面，而冻结的窗口无法取消。队列一次跑一个任务（第二个导出会抢同样的磁盘与内存），面板显示排队/导出中/完成/失败/已取消，可单个或全部取消；**取消或失败不留半成品**（先写 `.partial` 再改名，失败删临时文件）。任务在入队时**捕获当时的结果视图**，之后网格里再跑别的查询不会改变这个文件的内容。顺带修了一个真实缺陷：无选中行时「复制」原本**什么都不写**，剪贴板保留旧内容，用户会以为复制成功——现在复制整个网格（含表头）。测试还抓到一个 panic：`stop()` 与 worker 双重关闭同一 channel（`exportqueue.go`、`exportqueue_test.go`、`exporttasks_ui.go`）。
 
+- **编辑器独立字体族**：偏好设置可选 SQL 编辑器的等宽字体（系统默认/经典终端/Cascadia/JetBrains Mono/Consolas/Source Code Pro/DejaVu/Menlo），通过框架已有的 `gfx.MonoFace`/`MonoFamily` 只作用于编辑器，UI 控件不受影响（改代码字体不该改工具栏大小）。选择持久化在 settings（`editorFont.go`、`prefs_ui.go`）。
+
+- **ER 图 PNG 导出**：框架的 Canvas 只记录绘制命令、不暴露像素读回，所以 PNG 不靠读 GPU，而是用 `image/png` 从与 SVG **同一份实体数据**重绘（布局一致，文件与画面相符）。自带 5 行×7 列点阵字体（ASCII 可显示，非 ASCII 画占位框而非静默省略），主键列用强调色。ER 工具栏新增 SVG/PNG 选择，默认扩展名按格式。3 个测试验证 PNG 合法、有内容、两次渲染字节一致；预览见 [er-diagram-preview.png](docs/er-diagram-preview.png)（`erpng.go`、`erpng_font.go`）。
 - **产品图标**：用代码程序化生成（`producticon.go`，非二进制 blob——可审查、确定性强、可测试）：深蓝渐变底 + 三层数据库柱体 + **青色查询光标**（带方块游标头），一眼看出"在数据库上移动的 SQL 编辑器"。512×512 直 RGBA，接入 `app.Config.Icon`（Windows 任务栏/窗口、非 bundle 的 Dock）；预览见 [vivastudio-icon.png](docs/vivastudio-icon.png)。
 - **打字自动补全**：补全不再只在 Ctrl+Space 打开——编辑后光标停在**至少两个标识符字符**之后即自动弹出（DBeaver 的行为）。触发刻意收窄：空格、换行、引号、运算符、单字符前缀都不弹；已打开的弹窗不重建，所以不会和 Ctrl+Space 抢，也不会把用户刚选完关掉的列表重新弹出来。
 

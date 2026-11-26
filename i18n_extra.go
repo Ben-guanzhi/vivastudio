@@ -776,4 +776,7 @@ func init() {
 	add("读取数据库…", "Reading databases…")
 	add("没有可列出的数据库", "No databases to list")
 	add("代理主机未填", "Proxy host is empty")
+	add("编辑器字体", "Editor font")
+	add("矢量文件", "Vector file")
+	add("位图文件", "Bitmap file")
 }

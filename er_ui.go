@@ -73,7 +73,12 @@ func (m *model) erPane(c ui.C) {
 			if ui.Button(c, tr("适应")).Ghost().XSmall().Tooltip(tr("恢复 100%")).Clicked() {
 				m.erZoom = 1
 			}
-			if ui.Button(c, tr("导出 SVG")).Ghost().XSmall().Tooltip(tr("把 ER 图导出为矢量文件")).Clicked() {
+			if ui.Button(c, tr("SVG")).Ghost().XSmall().Tooltip(tr("矢量文件")).Clicked() {
+				m.erExportKind = "svg"
+				c.After(func() { m.pickERExportPath() })
+			}
+			if ui.Button(c, tr("PNG")).Ghost().XSmall().Tooltip(tr("位图文件")).Clicked() {
+				m.erExportKind = "png"
 				c.After(func() { m.pickERExportPath() })
 			}
 		})
@@ -84,7 +89,13 @@ func (m *model) erPane(c ui.C) {
 			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(c, m.erExportPath).FontSize(11).Mono().Muted().Grow(1)
 				if ui.Button(c, tr("写出")).Outline().XSmall().Clicked() {
-					c.After(func() { m.exportERDiagram() })
+					c.After(func() {
+						if m.erExportKind == "png" {
+							m.exportERDiagramPNG()
+						} else {
+							m.exportERDiagram()
+						}
+					})
 				}
 			})
 		}

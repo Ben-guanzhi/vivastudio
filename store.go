@@ -109,6 +109,10 @@ type settings struct {
 	// dark. Applied before the window paints on launch, flipped by the
 	// toolbar's theme button.
 	DarkTheme bool `json:"darkTheme,omitempty"`
+	// EditorFont names the fixed-pitch family the SQL editor draws in. Empty
+	// uses the framework default; a named family is registered with
+	// gfx.MonoFamily and applied only to the editor, not the UI chrome.
+	EditorFont string `json:"editorFont,omitempty"`
 	// Density selects the UI's size tokens (font sizes and control padding):
 	// "compact", "large", or empty for the framework's standard density.
 	Density   string    `json:"density,omitempty"`
