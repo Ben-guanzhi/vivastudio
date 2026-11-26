@@ -812,4 +812,9 @@ func init() {
 	add("%s · %d 行 · 写入 %d · 跳过 %d", "%s · %d rows · %d inserted · %d skipped")
 	add("源列与目标列没有交集，无法按列名匹配", "The source columns and the target columns share no names, so they cannot be matched")
 	add("第 %d 行附近：%w", "near row %d: %w")
+	add("点击列勾选/取消；从主表拖到关联表可生成 JOIN 条件。", "Click a column to tick or untick it; drag the main table onto the joined one to derive a JOIN condition.")
+	add("先选主表和关联表，画布才能生成 JOIN 条件", "Pick the main and joined tables first so the canvas can derive a JOIN condition")
+	add("这两张表之间没有可用的外键", "No usable foreign key between these two tables")
+	add("请手写 JOIN 条件", "Write the JOIN condition by hand")
+	add("拖拽了不可连接的表：画布只支持主表与关联表之间的连线", "The dragged tables cannot be connected: the canvas only links the main table to the joined one")
 }

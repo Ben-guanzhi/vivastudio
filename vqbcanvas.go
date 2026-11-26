@@ -34,6 +34,9 @@ type vqbNode struct {
 	Table string
 	// Column is set for a column node.
 	Column string
+	// ID is the stable identity the canvas uses for drag and click, the
+	// schema-qualified table name.
+	ID string
 	// X/Y is the box's top-left in canvas coordinates.
 	X, Y float32
 	// W/H is the box's size.
@@ -85,13 +88,14 @@ func vqbCanvasLayoutOf(s vqbState, columnsOf func(table string) []string) vqbCan
 		cols := columnsOf(t)
 		h := vqbBoxPadY + float32(len(cols))*vqbRowH + vqbMargin
 		lay.Nodes = append(lay.Nodes, vqbNode{
-			Kind: vqbNodeMain, Table: t, X: x, Y: y, W: vqbBoxW, H: h,
+			Kind: vqbNodeMain, Table: t, ID: t, X: x, Y: y, W: vqbBoxW, H: h,
 		})
 		for ci, c := range cols {
 			lay.Nodes = append(lay.Nodes, vqbNode{
 				Kind:     vqbNodeColumn,
 				Table:    t,
 				Column:   c,
+				ID:       t + "." + c,
 				X:        x,
 				Y:        y + vqbBoxPadY + float32(ci)*vqbRowH,
 				W:        vqbBoxW,
