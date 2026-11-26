@@ -956,6 +956,20 @@ type model struct {
 	xferKey xferKey
 	xfer    *ui.EffectState[xferOutcome, xferKey]
 
+	// The whole-database sync wizard: source connection, target, the ticked
+	// tables, and the per-table report of the last run.
+	syncOpen      bool
+	syncSrcName   string
+	syncDstConn   string
+	syncSel       map[string]bool
+	syncRows      int
+	syncErr       string
+	syncRunning   bool
+	syncResult    syncOutcome
+	syncConfirmed bool
+	syncKey       syncKey
+	syncState     *ui.EffectState[syncOutcome, syncKey]
+
 	multiKey multiExportKey
 	multi    *ui.EffectState[multiExportOutcome, multiExportKey]
 
@@ -1696,6 +1710,13 @@ func newModel() *model {
 			return o, err
 		}
 		return xferOutcome{Rows: inserted, Created: created}, nil
+	})
+	// The whole-database sync: create the missing tables with the source's real
+	// types and copy rows, skipping keys the target already holds. It runs on
+	// this worker so the window keeps painting and Cancel reaches the driver.
+	m.syncState = ui.NewEffectKeyed(func(ctx context.Context, k syncKey) (o syncOutcome, err error) {
+		defer guardEffect("sync", &err)
+		return runSync(ctx, k)
 	})
 	// The structured execution plan: run the engine's EXPLAIN recipe and parse
 	// the payload into a tree. A JSON parse failure keeps the raw text so the
@@ -2614,6 +2635,12 @@ func (m *model) adopt() {
 				m.startLoad()
 			}
 		}
+		m.requestRepaint()
+	}
+	// The whole-database sync lands: report per table, and reload the target's
+	// catalog when it is the connection now displayed.
+	if out, err, ok := m.syncState.Take(); ok {
+		m.syncLanding(out, err)
 		m.requestRepaint()
 	}
 	// The multi-table export lands: report files written, name any table

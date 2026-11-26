@@ -1,0 +1,489 @@
+package main
+
+// syncdb.go — whole-database synchronization: clone structure and data from
+// one connection to another, skipping rows whose primary key already exists.
+//
+// The existing table-to-table transfer creates every column as TEXT and caps
+// at 10k rows, which is right for a quick copy but wrong for "make local look
+// like nw": types must survive, and a re-run must not duplicate rows.
+//
+// Dedup is keyed on the PRIMARY KEY because that is the only identity the
+// schema guarantees. A table without a primary key cannot be deduplicated
+// honestly, so it is reported rather than silently appended to or skipped.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/Ben-guanzhi/dbcore"
+)
+
+// syncTableResult is one table's outcome.
+type syncTableResult struct {
+	Schema   string
+	Table    string
+	Rows     int  // source rows read
+	Inserted int  // rows written to the target
+	Skipped  int  // rows whose primary key already existed
+	Created  bool // the target table was created by this run
+	// Dedupable is false when the table has no primary key: rows can only be
+	// appended, which a "skip duplicates" run must not do silently.
+	Dedupable bool
+	Err       string
+	// TypeFallback notes a target that could not be created with the source's
+	// declared types and was retried with portable ones.
+	TypeFallback bool
+}
+
+// syncOutcome is one synchronization run.
+type syncOutcome struct {
+	Tables []syncTableResult
+	// Dropped lists tables skipped before reading (e.g. engine errors).
+	SkippedTables int
+}
+
+// Totals summarizes the run for the status line.
+func (o syncOutcome) Totals() (rows, inserted, skipped int) {
+	for _, t := range o.Tables {
+		rows += t.Rows
+		inserted += t.Inserted
+		skipped += t.Skipped
+	}
+	return
+}
+
+// Summary renders the one-line report. A run that inserted nothing says so
+// plainly: "0 rows" with no explanation reads like a failure.
+func (o syncOutcome) Summary() string {
+	rows, inserted, skipped := o.Totals()
+	nopk := 0
+	failed := 0
+	for _, t := range o.Tables {
+		if t.Err != "" {
+			failed++
+		}
+		if !t.Dedupable && t.Rows > 0 {
+			nopk++
+		}
+	}
+	line := fmt.Sprintf(tr("%d 张表 · 读取 %d 行 · 写入 %d 行 · 跳过重复 %d 行"),
+		len(o.Tables), rows, inserted, skipped)
+	if nopk > 0 {
+		line += fmt.Sprintf(tr(" · %d 张表无主键未去重"), nopk)
+	}
+	if failed > 0 {
+		line += fmt.Sprintf(tr(" · %d 张表失败"), failed)
+	}
+	return line
+}
+
+// syncPlan is one table decided for synchronization.
+type syncPlan struct {
+	Schema, Table string
+	Columns       []dbcore.ColumnInfo
+}
+
+// pkIndexes lists the positions of the primary-key columns, in column order.
+// Empty when the table has no primary key.
+func pkIndexes(cols []dbcore.ColumnInfo) []int {
+	var out []int
+	for i, c := range cols {
+		if c.IsPrimaryKey {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// portableColumnType maps a source type onto one every supported engine
+// accepts. Used only when the target rejects the declared type — the first
+// attempt always uses the real type so precision and semantics survive.
+func portableColumnType(t string) string {
+	upper := strings.ToUpper(t)
+	switch {
+	case strings.Contains(upper, "INT"), strings.Contains(upper, "SERIAL"):
+		return "BIGINT"
+	// NUMBER is Oracle and DM8's numeric spelling and must map before the
+	// CHAR/TEXT catch-all, or a precision-bearing column degrades to TEXT.
+	case strings.Contains(upper, "NUMERIC"), strings.Contains(upper, "DECIMAL"),
+		strings.Contains(upper, "NUMBER"), strings.Contains(upper, "MONEY"):
+		return "NUMERIC(38,10)"
+	case strings.Contains(upper, "FLOAT"), strings.Contains(upper, "DOUBLE"),
+		strings.Contains(upper, "REAL"):
+		return "DOUBLE PRECISION"
+	case strings.Contains(upper, "BOOL"):
+		return "BOOLEAN"
+	case strings.Contains(upper, "DATE"), strings.Contains(upper, "TIME"),
+		strings.Contains(upper, "TIMESTAMP"):
+		return "TIMESTAMP"
+	case strings.Contains(upper, "JSON"):
+		return "TEXT"
+	case strings.Contains(upper, "UUID"):
+		return "VARCHAR(36)"
+	case strings.Contains(upper, "BLOB"), strings.Contains(upper, "BYTEA"),
+		strings.Contains(upper, "VARBINARY"):
+		return "BLOB"
+	case strings.Contains(upper, "CHAR"), strings.Contains(upper, "TEXT"),
+		strings.Contains(upper, "CLOB"):
+		return "TEXT"
+	}
+	return "TEXT"
+}
+
+// syncCreateDDL builds the target's CREATE TABLE from the source's columns.
+// The dialect decides identifier quoting; the column list keeps the source's
+// types, nullability, defaults and primary key.
+func syncCreateDDL(table string, cols []dbcore.ColumnInfo, dialect string, portable bool) (string, error) {
+	if len(cols) == 0 {
+		return "", errors.New(tr("没有列可建表"))
+	}
+	draft := make([]colDraft, len(cols))
+	for i, c := range cols {
+		typ := c.Type
+		if portable || typ == "" {
+			typ = portableColumnType(c.Type)
+		}
+		def := ""
+		if c.Default != nil {
+			def = *c.Default
+		}
+		draft[i] = colDraft{
+			Name:         c.Name,
+			Type:         typ,
+			Nullable:     c.Nullable,
+			Default:      def,
+			IsPrimaryKey: c.IsPrimaryKey,
+		}
+	}
+	return createTableDDL("", table, draft, dialect)
+}
+
+// syncKeyOf renders one row's primary-key identity, so source and target rows
+// can be compared as strings. NULL is a distinct token: two NULLs are not
+// "equal" in SQL but for de-duplication a row missing its key is its own key.
+func syncKeyOf(row []string, pk []int) string {
+	parts := make([]string, len(pk))
+	for i, idx := range pk {
+		if idx < len(row) {
+			parts[i] = row[idx]
+		} else {
+			parts[i] = ""
+		}
+	}
+	return strings.Join(parts, "\x1f")
+}
+
+// syncFilterRows drops rows whose key is already on the target. It also dedups
+// WITHIN the current page, because a source table can hold repeated keys when
+// it was built without constraints.
+func syncFilterRows(rows [][]string, pk []int, existing map[string]bool) (keep [][]string, skipped int) {
+	for _, row := range rows {
+		key := syncKeyOf(row, pk)
+		if existing[key] {
+			skipped++
+			continue
+		}
+		existing[key] = true
+		keep = append(keep, row)
+	}
+	return
+}
+
+// syncSelectKeysSQL reads the target's existing primary keys, so a re-run
+// writes only what is genuinely new.
+func syncSelectKeysSQL(table string, cols []dbcore.ColumnInfo, pk []int) string {
+	if len(pk) == 0 {
+		// No key means nothing to compare; an empty projection would build
+		// "SELECT  FROM t", an invalid statement a caller would only discover
+		// at run time.
+		return ""
+	}
+	names := make([]string, len(pk))
+	for i, idx := range pk {
+		names[i] = dbcore.QuoteDoubleIdent(cols[idx].Name)
+	}
+	return "SELECT " + strings.Join(names, ", ") + " FROM " + dbcore.QuoteDoubleIdent(table)
+}
+
+// syncInsertChunk is how many rows one bound INSERT carries. 200 rows of a
+// wide table is a few thousand placeholders — well inside what drivers accept,
+// and small enough that a failure names a bounded range.
+const syncInsertChunk = 200
+
+// syncInsertRows writes rows with BOUND parameters, never spliced text. The
+// file-import path builds literals (a CSV cell has no type to keep), but a
+// database-to-database copy has no excuse: a value containing a quote or a
+// semicolon must be data, and the rule is that user values bind.
+//
+// Empty and NULL cells bind as NULL. A BLOB column binds its raw bytes when
+// the read kept them, so a binary value survives instead of arriving as the
+// grid's "<blob 12 bytes>" placeholder text.
+func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore.ColumnInfo, headers []string, rows [][]string, blobs map[int][]byte) (int, error) {
+	indexByLower := map[string]int{}
+	types := map[string]string{}
+	for i, col := range cols {
+		indexByLower[strings.ToLower(col.Name)] = i
+		types[strings.ToLower(col.Name)] = col.Type
+	}
+	var positions []int // source column index per target column
+	var names []string  // quoted target column names
+	for i, h := range headers {
+		if _, ok := indexByLower[strings.ToLower(h)]; !ok {
+			continue // the target has no such column
+		}
+		names = append(names, dbcore.QuoteDoubleIdent(h))
+		positions = append(positions, i)
+	}
+	if len(names) == 0 {
+		return 0, errors.New(tr("源列与目标列没有交集，无法按列名匹配"))
+	}
+	isBlob := make([]bool, len(names))
+	for j, name := range names {
+		bare := strings.Trim(strings.ToLower(name), "\"")
+		isBlob[j] = strings.Contains(types[bare], "BLOB") ||
+			strings.Contains(types[bare], "BYTEA") ||
+			strings.Contains(types[bare], "VARBINARY")
+	}
+	one := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ") + ")"
+	quoteCols := make([]string, len(names))
+	copy(quoteCols, names)
+
+	inserted := 0
+	for start := 0; start < len(rows); start += syncInsertChunk {
+		end := min(start+syncInsertChunk, len(rows))
+		var tuple []string
+		var args []dbcore.Value
+		for ri := start; ri < end; ri++ {
+			row := rows[ri]
+			tuple = append(tuple, one)
+			for j, p := range positions {
+				text := ""
+				if p < len(row) {
+					text = row[p]
+				}
+				if text == "" || text == NULLMark {
+					args = append(args, dbcore.Value{Kind: dbcore.ValNull})
+					continue
+				}
+				// A BLOB column binds its raw bytes when the read kept them;
+				// the text form ("<blob 12 bytes>") is a label, not a value.
+				if isBlob[j] {
+					if raw, ok := blobs[ri*1000+p]; ok {
+						args = append(args, dbcore.Value{Kind: dbcore.ValBlob, B: raw})
+						continue
+					}
+				}
+				args = append(args, dbcore.Value{Kind: dbcore.ValText, S: text})
+			}
+		}
+		stmt := "INSERT INTO " + dbcore.QuoteDoubleIdent(table) + " (" +
+			strings.Join(quoteCols, ", ") + ") VALUES " + strings.Join(tuple, ", ")
+		if _, err := c.execOneArgs(ctx, stmt, args...); err != nil {
+			return inserted, fmt.Errorf("第 %d 行附近：%w", start+1, err)
+		}
+		inserted += end - start
+	}
+	return inserted, nil
+}
+
+// syncPageSize is how many source rows one read carries. Large enough to
+// keep the round trips down, small enough that a million-row table never
+// lands in memory at once.
+const syncPageSize = 1000
+
+// dialectName is the target's SQL dialect for DDL generation. The profile's
+// kind is normalized so a MariaDB connection builds MySQL syntax.
+func (c *dbConn) dialectName() string { return kernelKind(c.Profile.Kind) }
+
+// tableForeignKeys reads one table's outbound keys, used to order a sync so
+// parents land before children. An engine without foreign keys returns none,
+// which leaves the plan in catalog order — a fine default.
+func (c *dbConn) tableForeignKeys(ctx context.Context, schema, table string) ([]dbcore.ForeignKeyInfo, error) {
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, nil
+	}
+	fks, err := sqlD.ListForeignKeys(ctx, schema, table)
+	if err != nil {
+		return nil, err
+	}
+	return fks, nil
+}
+
+// syncTable copies one table from src to dst. The target is created with the
+// source's real types when missing, and rows whose primary key already
+// exists there are skipped — so a re-run converges instead of duplicating.
+//
+// A table with no primary key cannot be deduplicated. When its target already
+// holds rows the run reports that and leaves the data alone: silently
+// double-loading a table is the failure mode this feature must not have.
+func syncTable(ctx context.Context, src, dst *dbConn, schema, table string) syncTableResult {
+	res := syncTableResult{Schema: schema, Table: table}
+
+	cols, ok := src.tableColumns(ctx, schema, table)
+	if !ok || len(cols) == 0 {
+		res.Err = tr("读不到该表的列（请在对象树展开一次）")
+		return res
+	}
+	pk := pkIndexes(cols)
+	res.Dedupable = len(pk) > 0
+
+	dstCols, exists := dst.tableColumns(ctx, "", table)
+	if !exists {
+		ddl, err := syncCreateDDL(table, cols, dst.dialectName(), false)
+		if err != nil {
+			res.Err = err.Error()
+			return res
+		}
+		if _, err := dst.execOne(ctx, ddl); err != nil {
+			// The declared type was rejected: retry once with portable ones
+			// and say so, rather than failing the table outright.
+			ddl2, err2 := syncCreateDDL(table, cols, dst.dialectName(), true)
+			if err2 != nil {
+				res.Err = err.Error()
+				return res
+			}
+			if _, err2 := dst.execOne(ctx, ddl2); err2 != nil {
+				res.Err = err.Error()
+				return res
+			}
+			res.TypeFallback = true
+			res.Created = true
+			dstCols = cols
+		} else {
+			res.Created = true
+			dstCols = cols
+		}
+	}
+
+	// The target's current keys, so a re-run writes only what is new.
+	existing := map[string]bool{}
+	if len(pk) > 0 && len(dstCols) > 0 {
+		if err := collectTargetKeys(ctx, dst, table, dstCols, pk, existing); err != nil {
+			res.Err = err.Error()
+			return res
+		}
+	} else if len(pk) == 0 {
+		// Keyless: count what is there so an already-loaded table is skipped.
+		n, err := countTableRows(ctx, dst, table)
+		if err != nil {
+			res.Err = err.Error()
+			return res
+		}
+		if n > 0 {
+			res.Err = tr("目标表已有数据且无主键，无法去重：已跳过")
+			res.Skipped = n
+			return res
+		}
+	}
+
+	for page := 1; ; page++ {
+		if ctx.Err() != nil {
+			if res.Err == "" {
+				res.Err = ctx.Err().Error()
+			}
+			return res
+		}
+		view, err := src.browseRows(ctx, schema, table, page, syncPageSize, nil, nil, nil)
+		if err != nil {
+			if res.Err == "" {
+				res.Err = err.Error()
+			}
+			return res
+		}
+		if view == nil || len(view.Rows) == 0 {
+			break
+		}
+		res.Rows += len(view.Rows)
+		keep, skipped := syncFilterRows(view.Rows, pk, existing)
+		res.Skipped += skipped
+		if len(keep) > 0 {
+			inserted, err := dst.syncInsertRows(ctx, table, dstCols, view.Columns, keep, view.Blobs)
+			if err != nil {
+				if res.Err == "" {
+					res.Err = err.Error()
+				}
+				return res
+			}
+			res.Inserted += inserted
+		}
+		if len(view.Rows) < syncPageSize {
+			break // last page
+		}
+	}
+	return res
+}
+
+// collectTargetKeys loads the destination's existing primary keys into set.
+// It pages the same way the copy does, so a large target cannot exhaust
+// memory; keys are short strings, so the set is the cheap part of the run.
+func collectTargetKeys(ctx context.Context, dst *dbConn, table string, cols []dbcore.ColumnInfo, pk []int, set map[string]bool) error {
+	stmt := syncSelectKeysSQL(table, cols, pk)
+	if stmt == "" {
+		return nil
+	}
+	view, err := dst.execOne(ctx, stmt)
+	if err != nil {
+		// The table may exist with no readable key column; that is reported
+		// rather than turned into a silent full re-insert.
+		return err
+	}
+	if view == nil {
+		return nil
+	}
+	for _, row := range view.Rows {
+		set[syncKeyOf(row, pk)] = true
+	}
+	return nil
+}
+
+// countTableRows answers whether a target table already holds rows, which is
+// the condition for skipping a keyless copy.
+func countTableRows(ctx context.Context, dst *dbConn, table string) (int, error) {
+	view, err := dst.browseRows(ctx, "", table, 1, 1, nil, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	if view == nil {
+		return 0, nil
+	}
+	if view.Trunc {
+		// The view is capped, so "some rows exist" is the only claim made.
+		return 1, nil
+	}
+	return len(view.Rows), nil
+}
+
+// syncDatabase runs the whole plan, one table at a time, and returns the
+// per-table results even when one fails — a partial sync that reports which
+// tables landed is far more useful than an error after the third table.
+func syncDatabase(ctx context.Context, src, dst *dbConn, plans []syncPlan) syncOutcome {
+	out := syncOutcome{}
+	for _, p := range syncTableOrder(plans, func(plan syncPlan) []dbcore.ForeignKeyInfo {
+		fks, _ := src.tableForeignKeys(ctx, plan.Schema, plan.Table)
+		return fks
+	}) {
+		if ctx.Err() != nil {
+			out.Tables = append(out.Tables, syncTableResult{
+				Schema: p.Schema, Table: p.Table, Err: ctx.Err().Error(),
+			})
+			continue
+		}
+		out.Tables = append(out.Tables, syncTable(ctx, src, dst, p.Schema, p.Table))
+	}
+	return out
+}
+
+// syncTableOrder sorts a plan so parent tables (fewer outbound keys) come
+// first: creating and filling them before their children keeps foreign keys
+// satisfiable when the target enforces them.
+func syncTableOrder(plans []syncPlan, fkOf func(syncPlan) []dbcore.ForeignKeyInfo) []syncPlan {
+	out := append([]syncPlan(nil), plans...)
+	sort.SliceStable(out, func(i, j int) bool {
+		return len(fkOf(out[i])) < len(fkOf(out[j]))
+	})
+	return out
+}

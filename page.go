@@ -67,6 +67,9 @@ func (m *model) page(c ui.C) {
 	if m.xferKey.gen > 0 && m.xferKey.src != nil && m.xferKey.dst != nil {
 		ui.Effect(c, m.xfer, m.xferKey)
 	}
+	if m.syncKey.gen > 0 && m.syncKey.src != nil && m.syncKey.dst != nil {
+		ui.Effect(c, m.syncState, m.syncKey)
+	}
 	if m.planKey.gen > 0 && m.planKey.conn != nil {
 		ui.Effect(c, m.plan, m.planKey)
 	}
@@ -168,6 +171,7 @@ func (m *model) page(c ui.C) {
 	m.driverParamsDialog(c)
 	m.exportTasksDialog(c)
 	m.transferDialog(c)
+	m.syncDialog(c)
 	m.virtualFKDialog(c)
 	m.connectionModal(c)
 	ui.Toasts(c, &m.toast)

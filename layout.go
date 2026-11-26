@@ -843,6 +843,14 @@ func (m *model) connectionRow(c ui.C, theme *ui.Theme, i int) {
 		if menu.Item(tr("浏览数据库…")).Clicked() {
 			c.After(func() { m.openDatabaseBrowser(p.Name) })
 		}
+		// Whole-database sync. It is offered only for the active connection
+		// because the table list comes from the catalog in memory: showing
+		// another connection's tables would silently plan the wrong run.
+		if m.activeKey == p.Name && m.conns[p.Name] != nil {
+			if menu.Item(tr("同步到其他连接…")).Clicked() {
+				c.After(func() { m.openSyncWizard(p.Name) })
+			}
+		}
 		// 打开数据: connect (if needed) and re-open the table this
 		// connection last had browsed — two clicks instead of four.
 		if last, ok := m.lastBrowse[p.Name]; ok && last.table != "" {
