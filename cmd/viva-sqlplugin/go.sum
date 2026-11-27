@@ -14,8 +14,8 @@ github.com/Azure/go-ansiterm v0.0.0-20210617225240-d185dfc1b5a1 h1:UQHMgLO+TxOEl
 github.com/Azure/go-ansiterm v0.0.0-20210617225240-d185dfc1b5a1/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.8.0 h1:Nljr4q1GRA/5vCrMONS+g4u4LRHNgOXVSh3O43J2CnI=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.8.0/go.mod h1:Y33QHnf0FfdVewFFISOGe20mkZbxX4H839o955/PoeI=
-github.com/Ben-guanzhi/dbcore v0.20.0 h1:mA6PFBrrSfUKTHpI2eqcz7tSPjF449BElpu+31BmvZI=
-github.com/Ben-guanzhi/dbcore v0.20.0/go.mod h1:3rDtY6UcrNsNBUzwXAwnm9dBqUvcJUzaGmKDfhwyK7U=
+github.com/Ben-guanzhi/dbcore v0.20.1 h1:DM8oyGgOnOTdTJ9GlrcRk0BPFDWPCZTB+vM6W/QBBkM=
+github.com/Ben-guanzhi/dbcore v0.20.1/go.mod h1:3rDtY6UcrNsNBUzwXAwnm9dBqUvcJUzaGmKDfhwyK7U=
 github.com/ClickHouse/ch-go v0.69.0 h1:nO0OJkpxOlN/eaXFj0KzjTz5p7vwP1/y3GN4qc5z/iM=
 github.com/ClickHouse/ch-go v0.69.0/go.mod h1:9XeZpSAT4S0kVjOpaJ5186b7PY/NH/hhF8R6u0WIjwg=
 github.com/ClickHouse/clickhouse-go/v2 v2.42.0 h1:MdujEfIrpXesQUH0k0AnuVtJQXk6RZmxEhsKUCcv5xk=
