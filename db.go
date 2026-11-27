@@ -1646,6 +1646,23 @@ func (c *dbConn) explainStructured(ctx context.Context, stmt string) (string, sq
 		}
 		return b.String(), format, true, nil
 	}
+	if format == sqltext.FormatXML {
+		// SQL Server's SHOWPLAN_XML is an XML document, not a grid. The server
+		// returns the plan as result rows; gather the plan text so it can be
+		// parsed into the same planNode tree the pane renders.
+		var b strings.Builder
+		for _, row := range res.Rows {
+			for _, cell := range row {
+				b.WriteString(cell)
+			}
+		}
+		if _, err := parsePlanXML(b.String()); err != nil {
+			// Honest fallback: show the raw XML and name the failure, rather
+			// than presenting a tree the user cannot inspect.
+			return b.String(), format, true, fmt.Errorf("%v；已保留原始 XML，可逐字查看", err.Error())
+		}
+		return b.String(), format, true, nil
+	}
 	// Row/XML formats: render the grid to plain text lines. For SQLite the
 	// four columns are id|parent|notused|detail, which the UI turns into a tree.
 	var b strings.Builder
