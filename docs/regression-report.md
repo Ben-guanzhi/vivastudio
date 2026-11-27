@@ -26,6 +26,20 @@
 
 **里程碑**：VQB 的四项缺口（画布、拖拽连线、多 JOIN、SQL 反向解析）在最后一轮全部补齐；M0–M8 主体完成。
 
+## 整库同步 PG → MySQL 真机复核（2026-11-27）
+
+用 WSL Docker 的真实 PostgreSQL 16（localhost:5432，库 dbcore）与 MySQL 8.4（localhost:53306，库 dbcore）执行 `TestSyncCrossPostgresToMySQL`（`syncdb_cross_live_test.go`，env 门控）。结果：
+
+| 阶段 | 结果 | 说明 |
+|---|---|---|
+| 连接（PG 源 + MySQL 目标，走各自插件） | ✅ | `liveOpen` 客户端自身路径 |
+| 目标建表（含源真实类型） | ✅ **修复后** | 原 `createTableDDL`/同步 SELECT/INSERT 硬编码双引号，MySQL 当字符串字面量 → 语法错误；已改为方言引用（MySQL 反引号），纯逻辑测试锁定 |
+| 类型保真 / 目录 / 分页 / 读回 | ✅ | 目标列为 INT / DOUBLE / VARCHAR，非全 TEXT |
+| 带 `?` 的绑定 INSERT | ❌ **内核阻塞** | dbcore v0.20.0 的 `plugindriver.Conn.ExecuteIn` 编码了绑定值但未放入 `ConnQueryParams`（无 Args 字段），插件 `connQuery` handler 执行时不带参数 → MySQL prepare 失败 |
+| 二次运行去重 / 注入文本落地 | ⛔ 未跑到 | 被上一行阻塞 |
+
+**结论**：整库同步跨引擎（PG→MySQL）**端到端未通过**。客户端可修的部分（方言引号）已修并提交（`ec9d682`）；剩余缺陷在**已发布的内核 v0.20.0**，影响**所有 plugin 连接的参数化语句**（不止同步），修复需 `ConnQueryParams.Args` + 插件端解码并发新版。客户端改用 SQL 字面量拼接可绕过，但违反「永不拼接」铁律，故不采用——测试保留失败状态作为已知缺陷的活文档。此项从"待复核"更新为"已定位内核缺陷、待 dbcore 修复发版"。
+
 ---
 
 ## 第二轮补充（2026-11-26）
