@@ -1,13 +1,13 @@
 # VivaStudio 构建脚本
 
-> **当前状态（2026-11-22）**：DBeaver CE 复刻计划的**全部可做项已落地**（每项四道验证）—— 8 个引擎（SQLite / Redis 内置，PG / MySQL / MariaDB / MSSQL / Oracle / DM8 插件）、多结果集 tab、表设计器可执行、索引/外键/CHECK 约束与注释编辑器、四格式导入、参数化查询、**编辑器原地着色**（经 `viva-local/` 的框架扩展）、查找替换/模板/错误定位/撤销重做/代码模式、数据编辑增强、数据传输、数据对比、结构迁移脚本、全库 DDL 生成、ER 图 SVG 导出、会话/锁/监控视图、事务隔离级别、运行中查询面板、枚举类型源码、分区级数据浏览、驱动路径管理、Redis 键浏览与元素级编辑与命令控制台。**剩余项全部有明确阻塞原因**（Viva 框架限制 / dbcore 内核要求 / 产品定位），逐条见 [`docs/dbeaver-ce-gap-analysis.md`](docs/dbeaver-ce-gap-analysis.md)。提交数与测试数以 `git log` 与 `go test` 为准。下方日志按时间顺序记录每一批功能。
+> **当前状态（2026-11-27）**：DBeaver CE 复刻计划的 **M0–M8 主体全部完成**，每项过四道验证（`go build` / `go vet` / `viva vet` / `go test`）。**12 个引擎**：SQLite（文件/内存）与 Redis（KV）内置于宿主，其余 10 个走进程插件（PostgreSQL / MySQL / MariaDB / SQL Server / Oracle / DM8 / MongoDB / ClickHouse / DuckDB / Trino）。能力覆盖：多结果集 tab、可执行表设计器、索引/外键/CHECK 与注释编辑、四格式导入、参数化查询、编辑器原地着色（经 `viva-local/` 框架扩展）、LSP 式补全/诊断/签名/折叠、查找替换/模板/错误定位/撤销重做/代码模式、数据传输/对比/结构迁移/全库 DDL/整库同步、ER 图 SVG+PNG 导出、VQB（画布 + 拖拽连线 + 多 JOIN + SQL 反向解析）、会话/锁/监控、事务隔离级别、运行中查询、枚举源码、分区级浏览、Redis 键浏览与命令控制台、三 provider AI 助手（consent/审计/重试/token/历史/对比）、i18n/主题/字体/快捷键/产品图标/插件目录。**仍明确未做**（详见 [`docs/dbeaver-ce-gap-analysis.md`](docs/dbeaver-ce-gap-analysis.md)）：部分引擎计划图形化（MSSQL/Oracle/DM）、插件市场生态、i18n 20+ 语言（当前中英双语）；整库同步跨引擎类型保真仅 SQLite 真机验证过，PG/MySQL 待复核。提交数与测试数以 `git log` 与 `go test` 为准。下方日志按时间顺序记录每一批功能。
 
-VivaStudio 是"核心只内置 SQLite，其他引擎走进程插件"的轻量客户端。发布包必须包含两个可执行文件：
+VivaStudio 是"**核心只内置 SQLite 与 Redis，其余引擎一律走进程插件**"的轻量客户端（见 [`CLAUDE.md`](CLAUDE.md) §2）。发布包必须包含两个可执行文件：
 
-- `vivastudio.exe` —— 主程序（内置 SQLite，Viva GPU 窗口，无 WebView）
-- `vivastudio-sqlplugin.exe` —— 通用 SQL 插件（MySQL / PostgreSQL / SQL Server / Oracle / 达梦）
+- `vivastudio.exe` —— 主程序（内置 SQLite/Redis，Viva GPU 窗口，无 WebView）
+- `vivastudio-sqlplugin.exe` —— 通用 SQL 插件（PostgreSQL / MySQL / MariaDB / SQL Server / Oracle / DM8 / MongoDB / ClickHouse / DuckDB / Trino）
 
-主程序会在**自己所在目录**自动发现 `vivastudio-sqlplugin.exe`，所以两者必须放在一起。
+主程序会在**自己所在目录**自动发现 `vivastudio-sqlplugin.exe`，所以两者必须放在一起；`VIVASTUDIO_PLUGIN_<大写引擎名>` 环境变量可覆盖。
 
 ## 功能一览（DBeaver CE 对齐的 P0 集）
 
