@@ -210,8 +210,7 @@ func buildFakePlugin(t *testing.T, legacy bool) string {
 	// require the temp dir to be a listed module, and the parent go.work itself
 	// only allows readonly/vendor flags). CI and non-workspace both build fine
 	// this way.
-	env := append(os.Environ())
-	env = append(env, "GOWORK=off")
+	env := append(os.Environ(), "GOWORK=off")
 	// With the workspace off this is a normal module build: it may update go
 	// sums from the module cache for the published dbcore require.
 	env = append(env, "GOFLAGS=-mod=mod")

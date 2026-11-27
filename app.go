@@ -1728,8 +1728,10 @@ func newModel() *model {
 			return planOutcome{Err: firstLine(err.Error())}, nil
 		}
 		if !ok {
-			// Engine without a structured plan (Oracle/DM): fall back to the
-			// human-readable EXPLAIN grid rendered as text.
+			// Engines without a structured plan fall back to the human-readable
+			// EXPLAIN grid. Oracle's DBMS_XPLAN output is a stable table, so
+			// parse it into a tree too (live-verified 2026-11); other engines
+			// keep the plain text grid.
 			view, e := k.conn.explain(ctx, k.sql)
 			if e != nil {
 				return planOutcome{Err: firstLine(e.Error())}, nil
@@ -1739,7 +1741,15 @@ func newModel() *model {
 				b.WriteString(strings.Join(row, " | "))
 				b.WriteByte('\n')
 			}
-			return planOutcome{Raw: b.String(), Format: "text"}, nil
+			o := planOutcome{Raw: b.String(), Format: "text"}
+			if kernelKind(k.conn.Profile.Kind) == "oracle" {
+				if root, pe := parseOraclePlan(b.String()); pe == nil {
+					o.Root = root
+				} else {
+					o.Err = "Oracle 计划解析失败：" + firstLine(pe.Error())
+				}
+			}
+			return o, nil
 		}
 		o.Raw, o.Format = raw, string(format)
 		if format == sqltext.FormatJSON {

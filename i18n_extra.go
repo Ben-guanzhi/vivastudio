@@ -825,4 +825,6 @@ func init() {
 	add("无法载入到构建器", "Cannot load into the builder")
 	add("已载入查询构建器", "Loaded into the query builder")
 	add("表、列、JOIN、WHERE 与 ORDER BY 已还原", "Tables, columns, JOINs, WHERE and ORDER BY were restored")
+	add("Oracle 计划解析失败：", "Oracle plan parse failed: ")
+
 }

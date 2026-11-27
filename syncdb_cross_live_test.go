@@ -10,11 +10,15 @@ package main
 // that the servers did not actually do.
 //
 // Run with:
-//	VIVASTUDIO_LIVE_PG='postgres://postgres@127.0.0.1:5432/dbcore'
-//	VIVASTUDIO_LIVE_MYSQL='root:dbcore@tcp(127.0.0.1:53306)/dbcore'
-//	VIVASTUDIO_PLUGIN_POSTGRESQL='<plugin.exe>;postgresql'
-//	VIVASTUDIO_PLUGIN_MYSQL='<plugin.exe>;mysql'
-//	go test -run TestSyncCrossPostgresToMySQL -v .
+//  1. Start the WSL containers: wsl docker start poly-pg dbcore-mysql
+//  2. Arm the test: create build/.cross-sync-live (any content)
+//  3. go test -run TestSyncCrossPostgresToMySQL -v .
+//  4. Remove the marker and stop the containers when done.
+//
+// The marker keeps this test out of normal full-suite runs (where no live
+// servers are up): without it the test skips. The windowed Go toolchain in
+// this environment drops inherited env into test subprocesses, so the DSNs
+// and plugin paths are set inside the test once armed.
 
 import (
 	"context"
@@ -28,14 +32,19 @@ import (
 // absent. Tables are given unique names so repeated runs cannot collide.
 func crossSyncPair(t *testing.T) (*dbConn, *dbConn, string) {
 	t.Helper()
-	// Use t.Setenv so the test process reads its own env without depending on
-	// cross-process env propagation (the Windows-hosted go toolchain drops
-	// inherited env into its test subprocesses in this environment).
+	// The live test needs a marker file the lifecycle script writes before it
+	// starts the containers. Without it (a normal full-suite run) the test
+	// skips, so it never fails merely because no live servers are running.
+	if _, err := os.Stat(`D:\tools\db\vivastudio\build\.cross-sync-live`); err != nil {
+		t.Skip("cross-sync live target not armed (no marker file)")
+	}
+	// The windowed Go toolchain drops inherited env into its test subprocess
+	// in this environment, so the DSNs and plugin paths are set here.
 	t.Setenv("VIVASTUDIO_LIVE_PG", "postgres://postgres@127.0.0.1:5432/dbcore")
 	t.Setenv("VIVASTUDIO_LIVE_MYSQL", "root:dbcore@tcp(127.0.0.1:53306)/dbcore")
-	if os.Getenv("VIVASTUDIO_LIVE_PG") == "" || os.Getenv("VIVASTUDIO_LIVE_MYSQL") == "" {
-		t.Skip("VIVASTUDIO_LIVE_PG / VIVASTUDIO_LIVE_MYSQL not set")
-	}
+	plugin := `D:\tools\db\vivastudio\build\vivastudio-sqlplugin.exe`
+	t.Setenv("VIVASTUDIO_PLUGIN_POSTGRESQL", plugin+";postgresql")
+	t.Setenv("VIVASTUDIO_PLUGIN_MYSQL", plugin+";mysql")
 	src := liveOpen(t, "VIVASTUDIO_LIVE_PG", "postgresql")
 	dst := liveOpen(t, "VIVASTUDIO_LIVE_MYSQL", "mysql")
 	return src, dst, "sync_x_" + itoa(int(time.Now().UnixNano()%1000000000))

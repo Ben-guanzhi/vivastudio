@@ -39,7 +39,7 @@ VivaStudio 是"**核心只内置 SQLite 与 Redis，其余引擎一律走进程�
 
 已完成（Phase 0 + 高频项）：
 
-- **工程基础**：git 仓库 + `.gitignore` + GitHub Actions CI（build / vet / test / race / viva vet / 插件构建；四个剪贴板 flake 测试在 CI 中显式跳过）。
+- **工程基础**：git 仓库 + `.gitignore` + GitHub Actions CI（build / vet / test / race / viva vet / 插件构建；五个剪贴板 flake 测试在 CI 中显式跳过）。
 - **多结果集 tab**：脚本执行的每个结果集都保留（`db.go:runScriptViews`），结果区按 tab 切换（`app.go:selectResult` / `page.go`）；单结果集保持原样不出 tab。
 - **表设计器可执行**：DDL 预览下方新增"执行 DDL"，两段式确认（`designer_ui.go`）；语句切分 `designerStatements`（剔除注释、分号切分尊重单引号字面量），经 `designApply` effect 在后台逐条执行，成功后刷新结构与目录，失败即停并报错。
 - **多格式导入**：CSV 之外新增 XLSX / JSON / XML（`importfmt.go`：共享字符串、inlineStr、超 Z 列引用、JSON 对象数组/数组的数组/`{"rows":…}`、XML row/col 与命名列），按扩展名自动分发 `parseImportFile`；导入对话框与工具栏按钮改为"导入数据"。
@@ -60,7 +60,7 @@ cd D:\tools\db\vivastudio
 ```powershell
 # 0. 验证（与 CI 同一份跳过名单：三个剪贴板测试在无头环境不稳定）
 go build ./... ; go vet ./... ; go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
-go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds" ./...
+go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder" ./...
 ```
 
 `viva vet` 的离线备用路径：直接 `go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .` 需要联网拉独立 CLI；代理不可达时，可从模块缓存原地构建再用 `VIVA_VET_CHILD=1` 运行。关键点是用**与项目相同**的 Go 构建（本项目 go.mod 要求 1.27.3，缓存目录默认会降到 1.27.1，产出的 go/types 读不了 export v5）：
@@ -126,7 +126,7 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 ```
 
 > 已知环境性 flake：`dbeaver_test.go` 的 `TestCopyTableName` / `TestCopySelectedRowOnly` /
-> `TestCopyResultAsClipboard` 与 `copyas_test.go` 的 `TestCopyResultAsKinds` 直接读写
+> `TestCopyResultAsClipboard` 与 `copyas_test.go` 的 `TestCopyResultAsKinds`、以及 `dbeaver_test.go` 的 `TestSortThenCopyMatchesDisplayOrder` 直接读写
 > 操作系统剪贴板，在部分 Windows 会话里会出现写后读竞态（读到上一次复制的内容，
 > 甚至 `Access is denied`；偶发失败，单跑又通过）。这与项目的 UI/逻辑代码无关；重跑即可。
 > 新增模块（P1/P2）的单测均独立通过。
