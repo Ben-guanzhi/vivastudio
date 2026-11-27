@@ -28,6 +28,11 @@ import (
 // absent. Tables are given unique names so repeated runs cannot collide.
 func crossSyncPair(t *testing.T) (*dbConn, *dbConn, string) {
 	t.Helper()
+	// Use t.Setenv so the test process reads its own env without depending on
+	// cross-process env propagation (the Windows-hosted go toolchain drops
+	// inherited env into its test subprocesses in this environment).
+	t.Setenv("VIVASTUDIO_LIVE_PG", "postgres://postgres@127.0.0.1:5432/dbcore")
+	t.Setenv("VIVASTUDIO_LIVE_MYSQL", "root:dbcore@tcp(127.0.0.1:53306)/dbcore")
 	if os.Getenv("VIVASTUDIO_LIVE_PG") == "" || os.Getenv("VIVASTUDIO_LIVE_MYSQL") == "" {
 		t.Skip("VIVASTUDIO_LIVE_PG / VIVASTUDIO_LIVE_MYSQL not set")
 	}
