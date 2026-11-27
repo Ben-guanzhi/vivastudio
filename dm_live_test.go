@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Ben-guanzhi/dbcore/sqltext"
 )
 
 func openDMLive(t *testing.T) *dbConn {
@@ -214,6 +216,25 @@ func TestDMLiveGrants(t *testing.T) {
 	}
 	if !sawSysdba {
 		t.Fatalf("SYSDBA missing from %d users", len(users))
+	}
+}
+
+// TestDMPlanIsNotStructuredIsDocumented pins the real-server finding that
+// DM8 has no statement-shaped plan: the kernel must say so rather than
+// inventing a recipe. Verified live on dm8 20241022 (2026-11): EXPLAIN PLAN
+// FOR is a syntax error (-2007), EXPLAIN <stmt> is "non-query SQL" (9005),
+// and V$SQL_PLAN is a one-row-per-SQL summary with no operator tree.
+func TestDMPlanIsNotStructuredIsDocumented(t *testing.T) {
+	_, format, ok, err := sqltext.ExplainPlanStructured("dm", "SELECT * FROM t")
+	if err != nil {
+		t.Fatalf("structured plan for DM should report unsupported via ok=false, got err: %v", err)
+	}
+	if ok || format != "" {
+		t.Fatalf("DM must not claim a structured plan: ok=%v format=%q", ok, format)
+	}
+	_, err = sqltext.ExplainQuery("dm", "SELECT * FROM t")
+	if err == nil || !strings.Contains(err.Error(), "V$SQL_PLAN") {
+		t.Fatalf("DM text plan should explain the server-side limitation: %v", err)
 	}
 }
 
