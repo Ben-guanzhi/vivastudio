@@ -133,12 +133,20 @@ func TestSyncFilterRowsCompositeKey(t *testing.T) {
 }
 
 func TestSyncSelectKeysSQL(t *testing.T) {
-	sql := syncSelectKeysSQL("orders", syncCols(), []int{0})
+	sql := syncSelectKeysSQL("orders", syncCols(), []int{0}, "sqlite")
 	if !strings.Contains(sql, `"id"`) || !strings.Contains(sql, `FROM "orders"`) {
 		t.Fatalf("sql = %q", sql)
 	}
+	// MySQL quotes with backticks; double quotes there are string literals.
+	mysql := syncSelectKeysSQL("orders", syncCols(), []int{0}, "mysql")
+	if !strings.Contains(mysql, "`id`") || !strings.Contains(mysql, "FROM `orders`") {
+		t.Fatalf("mysql sql = %q", mysql)
+	}
+	if strings.Contains(mysql, `"`) {
+		t.Fatalf("a double quote leaked into MySQL SQL: %q", mysql)
+	}
 	// A keyless table yields no sensible SELECT; callers must not ask.
-	if got := syncSelectKeysSQL("t", []dbcore.ColumnInfo{{Name: "a"}}, nil); strings.Contains(got, "SELECT  FROM") {
+	if got := syncSelectKeysSQL("t", []dbcore.ColumnInfo{{Name: "a"}}, nil, "sqlite"); strings.Contains(got, "SELECT  FROM") {
 		t.Fatalf("empty key list produced %q", got)
 	}
 }

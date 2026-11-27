@@ -192,20 +192,28 @@ func syncFilterRows(rows [][]string, pk []int, existing map[string]bool) (keep [
 	return
 }
 
+// syncIdent quotes an identifier for the target dialect. MySQL/MariaDB need
+// backticks (double quotes are string literals there); the rest use ANSI
+// double quotes. Every statement the sync builds goes through this, so a
+// cross-engine copy does not fail on the target's quoting rules.
+func syncIdent(s, dialect string) string {
+	if k := kernelKind(dialect); k == string(dbcore.KindMySQL) {
+		return "`" + strings.ReplaceAll(s, "`", "``") + "`"
+	}
+	return dbcore.QuoteDoubleIdent(s)
+}
+
 // syncSelectKeysSQL reads the target's existing primary keys, so a re-run
 // writes only what is genuinely new.
-func syncSelectKeysSQL(table string, cols []dbcore.ColumnInfo, pk []int) string {
+func syncSelectKeysSQL(table string, cols []dbcore.ColumnInfo, pk []int, dialect string) string {
 	if len(pk) == 0 {
-		// No key means nothing to compare; an empty projection would build
-		// "SELECT  FROM t", an invalid statement a caller would only discover
-		// at run time.
 		return ""
 	}
 	names := make([]string, len(pk))
 	for i, idx := range pk {
-		names[i] = dbcore.QuoteDoubleIdent(cols[idx].Name)
+		names[i] = syncIdent(cols[idx].Name, dialect)
 	}
-	return "SELECT " + strings.Join(names, ", ") + " FROM " + dbcore.QuoteDoubleIdent(table)
+	return "SELECT " + strings.Join(names, ", ") + " FROM " + syncIdent(table, dialect)
 }
 
 // syncInsertChunk is how many rows one bound INSERT carries. 200 rows of a
@@ -222,6 +230,7 @@ const syncInsertChunk = 200
 // the read kept them, so a binary value survives instead of arriving as the
 // grid's "<blob 12 bytes>" placeholder text.
 func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore.ColumnInfo, headers []string, rows [][]string, blobs map[int][]byte) (int, error) {
+	dialect := c.dialectName()
 	indexByLower := map[string]int{}
 	types := map[string]string{}
 	for i, col := range cols {
@@ -234,7 +243,7 @@ func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore
 		if _, ok := indexByLower[strings.ToLower(h)]; !ok {
 			continue // the target has no such column
 		}
-		names = append(names, dbcore.QuoteDoubleIdent(h))
+		names = append(names, syncIdent(h, dialect))
 		positions = append(positions, i)
 	}
 	if len(names) == 0 {
@@ -242,7 +251,7 @@ func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore
 	}
 	isBlob := make([]bool, len(names))
 	for j, name := range names {
-		bare := strings.Trim(strings.ToLower(name), "\"")
+		bare := strings.Trim(strings.Trim(strings.ToLower(name), "\""), "`")
 		isBlob[j] = strings.Contains(types[bare], "BLOB") ||
 			strings.Contains(types[bare], "BYTEA") ||
 			strings.Contains(types[bare], "VARBINARY")
@@ -279,7 +288,7 @@ func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore
 				args = append(args, dbcore.Value{Kind: dbcore.ValText, S: text})
 			}
 		}
-		stmt := "INSERT INTO " + dbcore.QuoteDoubleIdent(table) + " (" +
+		stmt := "INSERT INTO " + syncIdent(table, dialect) + " (" +
 			strings.Join(quoteCols, ", ") + ") VALUES " + strings.Join(tuple, ", ")
 		if _, err := c.execOneArgs(ctx, stmt, args...); err != nil {
 			return inserted, fmt.Errorf("第 %d 行附近：%w", start+1, err)
@@ -421,7 +430,7 @@ func syncTable(ctx context.Context, src, dst *dbConn, schema, table string) sync
 // It pages the same way the copy does, so a large target cannot exhaust
 // memory; keys are short strings, so the set is the cheap part of the run.
 func collectTargetKeys(ctx context.Context, dst *dbConn, table string, cols []dbcore.ColumnInfo, pk []int, set map[string]bool) error {
-	stmt := syncSelectKeysSQL(table, cols, pk)
+	stmt := syncSelectKeysSQL(table, cols, pk, dst.dialectName())
 	if stmt == "" {
 		return nil
 	}

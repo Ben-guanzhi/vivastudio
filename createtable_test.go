@@ -43,11 +43,29 @@ func TestCreateTableCompositeKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stmt, `PRIMARY KEY ("a", "b")`) {
+	// MySQL quotes identifiers with backticks; double quotes there are
+	// string literals and a CREATE TABLE "pair" is a syntax error.
+	if !strings.Contains(stmt, "PRIMARY KEY (`a`, `b`)") {
 		t.Fatalf("composite key wrong:\n%s", stmt)
 	}
 	if strings.Count(stmt, "PRIMARY KEY") != 1 {
 		t.Fatalf("a key per column would be rejected:\n%s", stmt)
+	}
+}
+
+func TestCreateTableMySQLUsesBackticks(t *testing.T) {
+	draft := []colDraft{{Name: "id", Type: "INT", IsPrimaryKey: true}, {Name: "note", Type: "TEXT", Nullable: true}}
+	stmt, err := createTableDDL("", "t", draft, "mariadb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"CREATE TABLE `t` (", "`id` INT", "`note` TEXT", "PRIMARY KEY (`id`)"} {
+		if !strings.Contains(stmt, want) {
+			t.Errorf("MySQL DDL missing %q:\n%s", want, stmt)
+		}
+	}
+	if strings.Contains(stmt, `"`) {
+		t.Fatalf("MySQL DDL has a double quote:\n%s", stmt)
 	}
 }
 
