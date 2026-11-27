@@ -135,7 +135,11 @@ func (m *model) aiDialog(c ui.C) {
 					for i := range turns {
 						index := i
 						turn := turns[i]
-						ui.Row(c).Gap(4).Items(ui.Center).Children(func() {
+						// Key the row by its position in the turn list: with
+						// several identical ⑂ buttons, a fork on an earlier
+						// turn would otherwise hit the wrong row after the
+						// list changed (viva vet unkeyed-button).
+						ui.Row(c.KeyInt(index)).Gap(4).Items(ui.Center).Children(func() {
 							if ui.Button(c, aiTurnLabel(turn)).Ghost().XSmall().Clicked() {
 								m.aiRecallTurn(turn)
 							}

@@ -57,7 +57,11 @@ func (m *model) vqbFormPane(c ui.C) {
 		for i := range joins {
 			j := joins[i]
 			index := i
-			ui.Row(c).FillWidth().Gap(6).Items(ui.Center).Children(func() {
+			// Key the row by its index: several JOIN rows share the same
+			// 自动建议/✕ buttons, so an unkeyed row would let a click on an
+			// earlier row move to a different row after add/remove (viva vet
+			// unkeyed-button).
+			ui.Row(c.KeyInt(index)).FillWidth().Gap(6).Items(ui.Center).Children(func() {
 				ui.Text(c, fmt.Sprintf("%d", index+1)).FontSize(10).Muted().Width(16)
 				table := j.Table
 				ui.Select(c, &table, append([]string{""}, m.vqbTables()...), func(s string) string { return s }).Grow(1)
