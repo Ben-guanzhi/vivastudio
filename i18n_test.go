@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTranslationFallback(t *testing.T) {
 	old := uiLang
@@ -28,14 +31,44 @@ func TestSetLanguage(t *testing.T) {
 	if !setLanguage("zh") || uiLang != "zh" {
 		t.Fatal("set zh failed")
 	}
-	if setLanguage("fr") || uiLang != "zh" {
+	if setLanguage("xx") || uiLang != "zh" {
 		t.Fatal("unknown language must be rejected without changing state")
 	}
 	if languageLabel("en") != "English" || languageLabel("zh") != "中文" {
 		t.Fatalf("labels: %q / %q", languageLabel("en"), languageLabel("zh"))
 	}
-	if len(languageCodes()) != 2 {
-		t.Fatalf("codes = %v", languageCodes())
+	// 25 selectable languages: zh + en (full) + 23 core-coverage.
+	if len(languageCodes()) != 25 {
+		t.Fatalf("codes = %d (%v)", len(languageCodes()), languageCodes())
+	}
+	if !setLanguage("ja") || uiLang != "ja" {
+		t.Fatal("ja must be selectable")
+	}
+}
+
+func TestCoreTranslations(t *testing.T) {
+	old := uiLang
+	defer func() { uiLang = old }()
+	// Every core word must translate in every selectable language except zh
+	// (the source) and en (supplied by the full dictionary, not the core row).
+	for source, row := range coreTranslations {
+		for _, spec := range coreLanguages {
+			if spec.Code == "zh" || spec.Code == "en" {
+				continue
+			}
+			if strings.TrimSpace(row[spec.Code]) == "" {
+				t.Errorf("core word %q missing in %s", source, spec.Code)
+			}
+		}
+	}
+	// tr must pick the core translation for a non-English language.
+	uiLang = "ja"
+	if got := tr("运行"); got != "実行" {
+		t.Fatalf("ja 运行 = %q", got)
+	}
+	uiLang = "de"
+	if got := tr("停止"); got != "Stopp" {
+		t.Fatalf("de 停止 = %q", got)
 	}
 }
 

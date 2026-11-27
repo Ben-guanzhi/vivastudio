@@ -5723,9 +5723,18 @@ func (m *model) applyStoredTheme() {
 // toggleLanguage switches between zh and en and persists the choice. The
 // translated chrome uses tr(); strings without a translation stay in Chinese.
 func (m *model) toggleLanguage() {
-	next := "en"
-	if uiLang == "en" {
-		next = "zh"
+	// Cycle through the selectable languages in order, wrapping around. The
+	// preferences dialog offers the full list; this toolbar button is the
+	// one-click tour through them.
+	codes := languageCodes()
+	next := codes[0]
+	for i, code := range codes {
+		if code == uiLang {
+			if i+1 < len(codes) {
+				next = codes[i+1]
+			}
+			break
+		}
 	}
 	if setLanguage(next) {
 		m.settings.Language = next
