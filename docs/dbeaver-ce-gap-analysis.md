@@ -65,7 +65,7 @@
 | 24 | 监控 | 部分引擎性能监控 | 服务器变量/关键指标 + 过滤（MySQL / PostgreSQL / MSSQL / **DM8**：插件直读 `v$sysstat`/`v$parameter`，指标卡用真机确认的变量名）；**维护动作**（表右键：收集统计/优化/重建索引/VACUUM/清空表，按引擎配方，TRUNCATE 两步确认） | 🟡 | [monitor.go](../monitor.go)、[monitor_ui.go](../monitor_ui.go)、[maintenance.go](../maintenance.go)；引擎没报的指标显示「—」而非 0 |
 | 25 | 权限/角色 | 有 | **授权查看器**（只读）：结构页「授权」标签列出此表的授权（被授权者/权限/可转授/授予者）与连接的用户角色目录；DM8/Oracle 走 `ALL_TAB_PRIVS`+`ALL_USERS`（真机验证：GRANT 后读回 PUBLIC SELECT），PG/MySQL/MSSQL 走标准字典视图；SQLite/KV 明确说明无权限系统。授权与回收不在此做——看可以，误授权不行 | 🟡 | [grants.go](../grants.go)、[grants_tab.go](../grants_tab.go)、[dm_live_test.go](../dm_live_test.go) |
 | 26 | 主题/字体 | 多主题、编辑器主题、字体设置 | 明/暗两套 + **界面大小三档**（紧凑/标准/宽松，用框架现成的 Metrics 密度令牌，字号与控制内边距一起变，与明暗主题独立且切换主题不丢失）+ 偏好设置（主题/大小、每页行数、防护档位、语言、编辑器选项） | 🟡 | [store.go](../store.go)、[prefs_ui.go](../prefs_ui.go)、[app.go](../app.go) `applyDensity`；**编辑器 token 着色随主题走**（[sqlruns.go](../sqlruns.go)）；编辑器独立**字体族**需 Viva 上游（框架所有文字统一走 `Theme.Metrics`，无独立字体族 API） |
-| 27 | 国际化 | 20+ 语言 | 中文/English（846 条词条，UI 文件全覆盖守卫） | 🟡 | [i18n.go](../i18n.go)、[i18n_extra.go](../i18n_extra.go)、[i18n_coverage_test.go](../i18n_coverage_test.go) |
+| 27 | 国际化 | 20+ 语言 | **25 种可选**：zh/en 完整词典（560+ 词条），另 23 语种核心覆盖（40 高频界面词，下拉带 `*` 标注，长尾回退英文）；UI 文件全覆盖守卫 | ✅ | [i18n.go](../i18n.go)、[i18n_languages.go](../i18n_languages.go)、[i18n_extra.go](../i18n_extra.go)、[i18n_coverage_test.go](../i18n_coverage_test.go) |
 | 28 | 快捷键定制 | 有 | **21 个动作可重绑定**：偏好设置「快捷键」逐项录制新组合键（Esc 取消），持久化；重复绑定被拒、无效键忽略、损坏的覆盖回落到内置默认；另有「恢复默认」。非修饰键（方向键/Enter/Esc 的文本输入语义）保持不变 | ✅ | [shortcuts.go](../shortcuts.go)、[prefs_ui.go](../prefs_ui.go) |
 | 29 | 插件生态 | Eclipse 插件市场/扩展 | **自有插件目录已落地**：偏好设置 →「插件管理…」填目录 URL → 只列本机平台可运行的最新构建 → 下载到临时文件 → SHA-256 校验通过才改名安装并注册（`plugincatalog.go` / `plugindl.go` / `plugindl_ui.go`；详见 [`docs/plugin-market.md`](plugin-market.md)）。Eclipse 运行时扩展点生态有意排除（架构不同） | 🟢（自有目录）/ ⬜（Eclipse 生态，已排除） | [cmd/viva-sqlplugin](../cmd/viva-sqlplugin)、[engines.go](../engines.go)、[plugincatalog.go](../plugincatalog.go) |
 | 30 | NoSQL | MongoDB/Redis 等 | **Redis 键浏览 + 键管理 + 元素级编辑 + 命令控制台**；**MongoDB**（内核驱动 `dbcore/mongo`：集合=表、抽样字段=列；插件进程承载；真机验证通过） | 🟡 | [kv_ui.go](../kv_ui.go)、[kv_test.go](../kv_test.go)、[db.go](../db.go) KV 能力助手、[mongo_live_test.go](../mongo_live_test.go)；MongoDB 无外键、无 SQL（控制台走 list/count/find/insert 命令层） |
@@ -85,7 +85,7 @@
 5. **数据编辑增强**（批量编辑、撤销、BLOB 查看/编辑）— P1。**🟡 大部分完成**（`ec9d50d`）：批量编辑、列选择器、长文本/BLOB 查看器已落地；**编辑器的撤销/重做已补上**（`313c377`，撤销会还原光标与选区，程序改文不可撤销）；**行色标记与 TSV 粘贴块已落地**：行色经叠加式 `TableRowTinter` 接口（`viva-local/ui/table.go`），粘贴由宿主读剪贴板按主键生成 UPDATE（`gridpaste.go`）。
 6. **数据传输向导**（库/表之间搬数据）— P1，迁移场景刚需。**✅ 已完成**（`87d3a47`）。
 7. **会话/锁管理**（列出并 kill 会话、锁监视）— P1，DBA 场景刚需。**✅ 已完成**（`c6729eb` 会话、`2faf6a6` 锁监视）；监控视图与运行中查询面板随后补上（`8d6b6ce`、`e5ec3b7`）。
-8. **引擎/驱动面**（驱动管理器 + 更多引擎）— P0/P1。**🟡 部分完成**（`1fe3e3a` 驱动路径管理器 + MariaDB；`824bb25` Redis 内置引擎）：**8 个引擎**（SQLite/Redis 内置，PG/MySQL/MariaDB/MSSQL/Oracle/DM8 插件）；驱动自动下载未做。
+8. **引擎/驱动面**（驱动管理器 + 更多引擎）— P0/P1。**✅ 完成**：**12 个引擎**（SQLite/Redis 内置，PG/MySQL/MariaDB/MSSQL/Oracle/DM8/MongoDB/ClickHouse/DuckDB/Trino 插件）；驱动路径管理 + **自有插件目录/市场**（SHA-256 校验后安装注册，见 [`docs/plugin-market.md`](plugin-market.md)）已落地。
 9. **参数化查询**（`:name` / `${var}` 绑定对话框）— P1。**✅ 已完成**（`ac78150`）。
 10. **对象类型覆盖**（类型/包/作业/同义词、注释展示、索引/FK 编辑器）— P2。**🟡 部分完成**（`7504c4e` 检查约束/分区/枚举类型/对象与列注释；`e5189e9` 索引与外键编辑器；`fe51f36` CHECK 约束编辑器；`1662c65` 注释编辑）：**包/作业/同义词已落地**：内核独立能力 `PackageReader`/`JobReader`/`SynonymReader`，Oracle 三者、DM8 包+同义词（实测无作业目录故不声明 JobReader）；包可查看 spec+body 源码。
 

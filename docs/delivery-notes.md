@@ -12,13 +12,13 @@
 
 | 指标 | 数值 |
 |---|---|
-| 提交次数 | 32 |
+| 提交次数 | 以 `git log --oneline` 为准（本文件记录时为 141） |
 | Go 源文件 | 62（另有 61 个测试文件） |
 | 代码行数 | 约 20,700（不含测试；含测试约 31,100） |
-| 测试函数 | 378 |
+| 测试函数 | 以 `go test` 为准（本文件记录时为 857） |
 | 每项验证 | `go build` + `go test` + `go vet` + `viva vet`（四道，全绿） |
-| 支持引擎 | 8（SQLite、Redis 内置；PG、MySQL、MariaDB、MSSQL、Oracle、DM8 插件） |
-| 翻译词条 | 846（zh/en，UI 文件全覆盖守卫） |
+| 支持引擎 | 12（SQLite、Redis 内置；PG、MySQL、MariaDB、MSSQL、Oracle、DM8、MongoDB、ClickHouse、DuckDB、Trino 插件） |
+| 翻译词条 | zh/en 完整词典（560+ 词条）+ 23 语种核心覆盖（共 25 种可选，UI 文件全覆盖守卫） |
 
 > 提交数、测试数与词条数随每次提交变化；**准确值以 `git log --oneline`、`go test` 与 `i18n_coverage_test` 为准**。
 
@@ -35,7 +35,7 @@
 | 数据传输 | ✅ | `transfer_ui.go` 向导；`db.go` `transferRows`（分批 + 事务 + 回滚） |
 | 会话/锁管理 | ✅ | `sessions.go` `sessionListSQL`；`locks.go` `lockListSQL`；`sessions_ui.go` kill 两段确认 |
 | 驱动管理 | ✅ | `engines.go` `loadWith`（环境变量 > 设置 > 内置）；`prefs_ui.go` 每引擎路径 |
-| 更多引擎 | 🟡 | 8 个：SQLite / Redis 内置（`engines.go` `builtInKind`/`builtInKVKind`），PG / MySQL / **MariaDB** / MSSQL / Oracle / DM8 插件。更多引擎需先在 dbcore 内核写驱动 |
+| 更多引擎 | ✅ | 12 个：SQLite / Redis 内置（`engines.go` `builtInKind`/`builtInKVKind`），PG / MySQL / **MariaDB** / MSSQL / Oracle / DM8 / MongoDB / ClickHouse / DuckDB / Trino 插件；自有插件目录可下载安装 |
 
 **除「原生可编辑着色编辑器」外，目标点名的能力全部落地并有代码证据**；该项的阻塞原因已在下方第 4 节写明（框架层客观限制，非工作量）。
 
