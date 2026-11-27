@@ -827,4 +827,6 @@ func init() {
 	add("表、列、JOIN、WHERE 与 ORDER BY 已还原", "Tables, columns, JOINs, WHERE and ORDER BY were restored")
 	add("Oracle 计划解析失败：", "Oracle plan parse failed: ")
 
+	add("有更新", "Update available")
+
 }

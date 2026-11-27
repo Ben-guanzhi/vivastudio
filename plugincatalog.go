@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -182,6 +183,50 @@ func parseVersion(v string) ([]int, bool) {
 		out = append(out, n)
 	}
 	return out, seenNumber
+}
+
+// catalogForPlatform narrows a catalog to the entries usable on one
+// platform, keeping the newest version per engine. A marketplace shows what
+// can actually run here — offering a Linux binary to Windows users is worse
+// than offering nothing, because install would fail late.
+func catalogForPlatform(entries []catalogEntry, goos, goarch string) []catalogEntry {
+	best := map[string]catalogEntry{}
+	for _, e := range entries {
+		if e.OS != "" && !strings.EqualFold(e.OS, goos) {
+			continue
+		}
+		if e.Arch != "" && !strings.EqualFold(e.Arch, goarch) {
+			continue
+		}
+		cur, ok := best[e.Engine]
+		if !ok || isNewerVersion(cur.Version, e.Version) {
+			best[e.Engine] = e
+		}
+	}
+	out := make([]catalogEntry, 0, len(best))
+	for _, e := range best {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Engine < out[j].Engine })
+	return out
+}
+
+// versionFromPluginPath reads the version out of a download filename
+// ("viva-sqlplugin-mysql-1.2.0-windows-amd64.exe" -> "1.2.0"). A custom
+// path outside the download scheme yields "" — an unknown installed version
+// is reported as such, never guessed.
+func versionFromPluginPath(path string) string {
+	base := strings.TrimSuffix(filepath.Base(path), ".exe")
+	const prefix = "viva-sqlplugin-"
+	if !strings.HasPrefix(base, prefix) {
+		return ""
+	}
+	parts := strings.Split(base[len(prefix):], "-")
+	if len(parts) < 2 {
+		return ""
+	}
+	// parts = [engine, version, os?, arch?]. The version is the second part.
+	return parts[1]
 }
 
 // pluginInstallDir is where downloaded builds live: a plugins folder beside

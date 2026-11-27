@@ -181,6 +181,50 @@ func TestDownloadPluginRefusesHTTPError(t *testing.T) {
 	}
 }
 
+// TestCatalogForPlatform keeps only runnable builds, newest per engine — a
+// marketplace must not offer a binary the user cannot install.
+func TestCatalogForPlatform(t *testing.T) {
+	entries := []catalogEntry{
+		{Engine: "mysql", Version: "1.0.0", OS: "windows", Arch: "amd64", URL: "w1", SHA256: strings.Repeat("a", 64)},
+		{Engine: "mysql", Version: "1.1.0", OS: "windows", Arch: "amd64", URL: "w2", SHA256: strings.Repeat("a", 64)},
+		{Engine: "mysql", Version: "2.0.0", OS: "linux", Arch: "amd64", URL: "l", SHA256: strings.Repeat("a", 64)},
+		{Engine: "postgres", Version: "1.0.0", OS: "windows", Arch: "arm64", URL: "a", SHA256: strings.Repeat("a", 64)},
+	}
+	got := catalogForPlatform(entries, "windows", "amd64")
+	// mysql has two windows/amd64 builds: the newer 1.1.0 must win; the
+	// linux build and the arm64-only postgres are not offered here.
+	if len(got) != 1 || got[0].Engine != "mysql" || got[0].Version != "1.1.0" {
+		t.Fatalf("windows/amd64 = %+v", got)
+	}
+	got = catalogForPlatform(entries, "windows", "arm64")
+	if len(got) != 1 || got[0].Engine != "postgres" {
+		t.Fatalf("windows/arm64 = %+v", got)
+	}
+	// A platform-agnostic entry (OS/Arch empty) applies everywhere and the
+	// newest version wins.
+	any := []catalogEntry{
+		{Engine: "duckdb", Version: "1.0.0", URL: "d1", SHA256: strings.Repeat("a", 64)},
+		{Engine: "duckdb", Version: "1.2.0", URL: "d2", SHA256: strings.Repeat("a", 64)},
+	}
+	got = catalogForPlatform(any, "windows", "amd64")
+	if len(got) != 1 || got[0].Version != "1.2.0" {
+		t.Fatalf("agnostic newest = %+v", got)
+	}
+}
+
+func TestVersionFromPluginPath(t *testing.T) {
+	cases := map[string]string{
+		`viva-sqlplugin-mysql-1.2.0-windows-amd64.exe`: "1.2.0",
+		`viva-sqlplugin-postgres-2.0-linux-arm64`:      "2.0",
+		`C:\custom\myplugin.exe`:                       "",
+	}
+	for path, want := range cases {
+		if got := versionFromPluginPath(path); got != want {
+			t.Errorf("versionFromPluginPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
 // TestFetchPluginCatalog parses a catalog served over HTTP.
 func TestFetchPluginCatalog(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

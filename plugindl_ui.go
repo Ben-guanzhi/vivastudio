@@ -112,11 +112,19 @@ func (m *model) pluginManagerDialog(c ui.C) {
 					ui.Row(c.KeyInt(i)).FillWidth().Gap(8).Items(ui.Center).PadY(2).Children(func() {
 						ui.Text(c, engineLabel(e.Engine)).FontSize(12).Grow(1)
 						ui.Text(c, e.Version).FontSize(10).Mono().Muted().Width(70)
+						statusText := tr("未安装")
+						statusColor := theme.Muted
 						if path := m.installedPluginPath(e.Engine); path != "" {
-							ui.Text(c, tr("已注册")).FontSize(10).Color(theme.Success).Width(60)
-						} else {
-							ui.Text(c, tr("未安装")).FontSize(10).Muted().Width(60)
+							installed := versionFromPluginPath(path)
+							if installed != "" && isNewerVersion(installed, e.Version) {
+								statusText = tr("有更新")
+								statusColor = theme.Danger
+							} else {
+								statusText = tr("已注册")
+								statusColor = theme.Success
+							}
 						}
+						ui.Text(c, statusText).FontSize(10).Color(statusColor).Width(60)
 						if m.plugInstalling == e.Engine {
 							ui.Spinner(c)
 						} else if ui.Button(c, tr("下载并注册")).Ghost().XSmall().Clicked() {

@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"strconv"
@@ -1977,7 +1978,13 @@ func newModel() *model {
 	// The plugin manager: read the catalog, then download one verified build.
 	m.plugCat = ui.NewEffectKeyed(func(ctx context.Context, k plugCatKey) (out []catalogEntry, err error) {
 		defer guardEffect("plugincatalog", &err)
-		return fetchPluginCatalog(ctx, nil, k.url)
+		entries, err := fetchPluginCatalog(ctx, nil, k.url)
+		if err != nil {
+			return nil, err
+		}
+		// Offer only builds that can run here, newest per engine — a
+		// marketplace must not list a binary the user cannot install.
+		return catalogForPlatform(entries, runtime.GOOS, runtime.GOARCH), nil
 	})
 	m.plugDl = ui.NewEffectKeyed(func(ctx context.Context, k plugDlKey) (path string, err error) {
 		defer guardEffect("plugindownload", &err)
