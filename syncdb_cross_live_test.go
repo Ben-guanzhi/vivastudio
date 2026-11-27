@@ -9,19 +9,12 @@ package main
 // ones that look like SQL) cross engines byte-for-byte. Nothing is asserted
 // that the servers did not actually do.
 //
-// KNOWN BLOCKER (dbcore v0.20.0): this test currently FAILS at the bound
-// INSERT, and that failure is deliberately left visible - hiding it would be
-// dishonest. The cause is in the published kernel, not here:
-// plugindriver.Conn.ExecuteIn encodes bind values into CellPayloads but
-// ConnQueryParams has no Args field, and the plugin's connQuery handler calls
-// sqlD.Execute(ctx, p.SQL) without them. So EVERY parameterized statement on
-// a plugin connection loses its arguments. CREATE TABLE (fixed here to quote
-// backticks for MySQL), catalog read, paging and type read-back all pass;
-// only the bound INSERT fails. The fix belongs in dbcore and a new release;
-// client-side SQL-literal splicing would violate the no-splicing iron rule.
-//
-// 	VIVASTUDIO_LIVE_PG='postgres://postgres:dbcore@127.0.0.1:55432/dbcore'
+// Run with:
+//	VIVASTUDIO_LIVE_PG='postgres://postgres@127.0.0.1:5432/dbcore'
 //	VIVASTUDIO_LIVE_MYSQL='root:dbcore@tcp(127.0.0.1:53306)/dbcore'
+//	VIVASTUDIO_PLUGIN_POSTGRESQL='<plugin.exe>;postgresql'
+//	VIVASTUDIO_PLUGIN_MYSQL='<plugin.exe>;mysql'
+//	go test -run TestSyncCrossPostgresToMySQL -v .
 
 import (
 	"context"

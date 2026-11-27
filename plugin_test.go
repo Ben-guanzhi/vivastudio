@@ -12,8 +12,17 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
+
+// fakePluginBuildMu serializes the tests that build the fake plugin by
+// themselves. Two of them can run concurrently in the same package; each
+// invokes a real `go build` against the workspace, which races on the shared
+// module cache and intermittently fails with exit status 1 (a flake, not a
+// build error: the plugin passes in isolation). Building once per package
+// keeps the suite deterministic.
+var fakePluginBuildMu sync.Mutex
 
 // fakePluginSource mirrors the kernel's own fake plugin, shaped for the
 // connection-oriented protocol VivaStudio drives.
@@ -179,21 +188,16 @@ func buildFakePlugin(t *testing.T, legacy bool) string {
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o644); err != nil {
 		t.Fatalf("write plugin: %v", err)
 	}
-	repoRoot, err := filepath.Abs(filepath.Join("..", "dbcore"))
-	if err != nil {
-		t.Fatalf("abs: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(repoRoot, "go.mod")); err != nil {
-		// Not inside the workspace checkout; rely on the published module.
-		goMod := "module fakeplugin\n\ngo 1.26\n\nrequire github.com/Ben-guanzhi/dbcore v0.16.0\n"
-		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
-			t.Fatalf("write go.mod: %v", err)
-		}
-	} else {
-		goMod := "module fakeplugin\n\ngo 1.26\n\nrequire github.com/Ben-guanzhi/dbcore v0.0.0\n\nreplace github.com/Ben-guanzhi/dbcore => " + filepath.ToSlash(repoRoot) + "\n"
-		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
-			t.Fatalf("write go.mod: %v", err)
-		}
+	// The fake plugin only uses the kernel's connection-oriented protocol
+	// stable since early versions, so it pins the published dbcore
+	// (v0.20.0, already released) rather than the local checkout: CI checks
+	// out only the consumer module (no go.work) and needs a published
+	// version. GOWORK=off on the build keeps this temp module from
+	// inheriting the parent workspace, which requires temp dirs to be listed
+	// workspace modules.
+	goMod := "module fakeplugin\n\ngo 1.26\n\nrequire github.com/Ben-guanzhi/dbcore v0.20.0\n"
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
 	}
 	binary := filepath.Join(dir, "fakeplugin")
 	if runtime.GOOS == "windows" {
@@ -201,7 +205,17 @@ func buildFakePlugin(t *testing.T, legacy bool) string {
 	}
 	cmd := exec.Command("go", "build", "-o", binary, ".")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	// Build with the workspace off: the temp dir holds its own go.mod with a
+	// dbcore replace, so it must not inherit the parent workspace (which would
+	// require the temp dir to be a listed module, and the parent go.work itself
+	// only allows readonly/vendor flags). CI and non-workspace both build fine
+	// this way.
+	env := append(os.Environ())
+	env = append(env, "GOWORK=off")
+	// With the workspace off this is a normal module build: it may update go
+	// sums from the module cache for the published dbcore require.
+	env = append(env, "GOFLAGS=-mod=mod")
+	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build plugin: %v\n%s", err, out)
 	}

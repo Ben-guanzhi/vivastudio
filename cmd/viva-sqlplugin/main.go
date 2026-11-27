@@ -274,7 +274,19 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		}
 		var p plugindriver.ConnQueryParams
 		_ = json.Unmarshal(req.Params, &p)
-		res, err := sqlD.Execute(ctx, p.SQL)
+		// Bound values travel with the statement as tagged cells (dbcore
+		// v0.20.1+). Decode them before executing: passing p.SQL alone would
+		// leave placeholders with no values — a silent drop of user data.
+		args := make([]dbcore.Value, len(p.Args))
+		for i, cell := range p.Args {
+			v, err := plugindriver.DecodeValue(cell)
+			if err != nil {
+				fail(err)
+				return
+			}
+			args[i] = v
+		}
+		res, err := sqlD.Execute(ctx, p.SQL, args...)
 		if err != nil {
 			fail(err)
 			return

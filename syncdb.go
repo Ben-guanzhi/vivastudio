@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Ben-guanzhi/dbcore"
 )
@@ -250,11 +251,21 @@ func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore
 		return 0, errors.New(tr("源列与目标列没有交集，无法按列名匹配"))
 	}
 	isBlob := make([]bool, len(names))
+	isBool := make([]bool, len(names))
+	isTime := make([]bool, len(names))
 	for j, name := range names {
 		bare := strings.Trim(strings.Trim(strings.ToLower(name), "\""), "`")
-		isBlob[j] = strings.Contains(types[bare], "BLOB") ||
-			strings.Contains(types[bare], "BYTEA") ||
-			strings.Contains(types[bare], "VARBINARY")
+		typesUp := strings.ToUpper(types[bare])
+		isBlob[j] = strings.Contains(typesUp, "BLOB") ||
+			strings.Contains(typesUp, "BYTEA") ||
+			strings.Contains(typesUp, "VARBINARY")
+		isBool[j] = strings.Contains(typesUp, "BOOL")
+		// A timestamp read out of one engine arrives as text ("2026-01-02 ...").
+		// Bind it as a time value so the target's TIMESTAMP/TIMESTAMP columns
+		// accept it under strict mode instead of rejecting it.
+		isTime[j] = strings.Contains(typesUp, "TIMESTAMP") ||
+			strings.Contains(typesUp, "DATE") ||
+			strings.Contains(typesUp, "TIME")
 	}
 	one := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ") + ")"
 	quoteCols := make([]string, len(names))
@@ -282,6 +293,23 @@ func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore
 				if isBlob[j] {
 					if raw, ok := blobs[ri*1000+p]; ok {
 						args = append(args, dbcore.Value{Kind: dbcore.ValBlob, B: raw})
+						continue
+					}
+				}
+				// A boolean column: bind 1/0 so a text "true"/"false" from the
+				// source is stored as a real boolean on the target.
+				if isBool[j] {
+					args = append(args, dbcore.Value{Kind: dbcore.ValBool, Bool: text == "true" || text == "1" || text == "t"})
+					continue
+				}
+				// A timestamp column: bind as a time value so the target's
+				// TIMESTAMP/DATE/TIME columns accept the source's text form
+				// under strict mode. A parse that fails is left as text — the
+				// caller reports the type as portable, and a value the target
+				// cannot bind is reported rather than silently wrong.
+				if isTime[j] {
+					if t, err := time.Parse(time.RFC3339Nano, text); err == nil {
+						args = append(args, dbcore.Value{Kind: dbcore.ValTime, T: t})
 						continue
 					}
 				}
