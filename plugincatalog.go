@@ -36,6 +36,14 @@ type catalogEntry struct {
 	// Args are the arguments the host passes the plugin binary; empty means
 	// the engine name, which is what the generic SQL plugin expects.
 	Args []string `json:"args,omitempty"`
+	// Marketplace conformance metadata (workspace-spec/plugin-protocol/PROTOCOL-v1.md).
+	// Optional for backward compatibility with existing catalogs; when present
+	// the values are validated below so an entry cannot claim a protocol it
+	// does not implement. A missing value is treated as "unspecified", not as
+	// a silently asserted v1 claim.
+	ProtocolVersion  *int     `json:"protocolVersion,omitempty"`
+	DbcoreMinVersion string   `json:"dbcoreMinVersion,omitempty"`
+	Engines          []string `json:"engines,omitempty"`
 }
 
 // pluginCatalog is the catalog document.
@@ -74,9 +82,48 @@ func parsePluginCatalog(data []byte) ([]catalogEntry, error) {
 		if len(e.Args) == 0 {
 			e.Args = []string{e.Engine}
 		}
+		// Marketplace metadata: validate only when declared. v1 is additive
+		// only — a non-v1 protocol version is refused here so a plugin cannot
+		// enter the market claiming an unsupported protocol.
+		if e.ProtocolVersion != nil && *e.ProtocolVersion != 1 {
+			return nil, fmt.Errorf("插件目录 %s 声明了协议版本 %d，市场只接受 v1", e.Engine, *e.ProtocolVersion)
+		}
+		if e.DbcoreMinVersion != "" && !validSemver(e.DbcoreMinVersion) {
+			return nil, fmt.Errorf("插件目录 %s 的 dbcoreMinVersion %q 不是合法版本号", e.Engine, e.DbcoreMinVersion)
+		}
+		for _, eng := range e.Engines {
+			if strings.TrimSpace(eng) == "" {
+				return nil, fmt.Errorf("插件目录 %s 的 engines 含空引擎名", e.Engine)
+			}
+		}
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// validSemver accepts the "major.minor.patch" spelling used by dbcore tags
+// (an optional leading v is tolerated). It is deliberately strict: a malformed
+// minimum version would make the compatibility gate meaningless.
+func validSemver(s string) bool {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+	if s == "" {
+		return false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for _, c := range p {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // selectCatalogEntry picks the entry for one engine on one platform. The

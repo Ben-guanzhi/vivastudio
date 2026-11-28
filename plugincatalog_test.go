@@ -54,6 +54,31 @@ func TestParsePluginCatalogRefusesUnverifiable(t *testing.T) {
 	}
 }
 
+func TestParsePluginCatalogMetadataGate(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	good := `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `",
+		"protocolVersion":1,"dbcoreMinVersion":"v0.18.4","engines":["mysql","mariadb"]}]}`
+	e, err := parsePluginCatalog([]byte(good))
+	if err != nil {
+		t.Fatalf("v1 metadata must be accepted: %v", err)
+	}
+	if e[0].ProtocolVersion == nil || *e[0].ProtocolVersion != 1 || e[0].DbcoreMinVersion != "v0.18.4" {
+		t.Fatalf("metadata not retained: %+v", e[0])
+	}
+
+	// Negative cases: a plugin cannot claim an unsupported protocol, a
+	// malformed minimum version, or an empty engine name.
+	for name, doc := range map[string]string{
+		"protocol v2":  `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `","protocolVersion":2}]}`,
+		"bad min ver":  `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `","dbcoreMinVersion":"0.18"}]}`,
+		"empty engine": `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `","engines":[""]}]}`,
+	} {
+		if _, err := parsePluginCatalog([]byte(doc)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
 func TestSelectCatalogEntry(t *testing.T) {
 	entries := []catalogEntry{
 		{Engine: "mysql", OS: "linux", Arch: "amd64", URL: "l", SHA256: strings.Repeat("a", 64)},
