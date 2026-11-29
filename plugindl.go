@@ -14,7 +14,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
+
+	"github.com/Ben-guanzhi/plugin-runtime/conformance"
+	"github.com/Ben-guanzhi/plugin-runtime/driver"
 )
 
 // pluginDownloadTimeout bounds one download. A plugin is a few tens of
@@ -76,6 +81,22 @@ func downloadPlugin(ctx context.Context, client *http.Client, e catalogEntry, di
 			cleanup()
 			return "", fmt.Errorf("安装插件到 %s：%w", final, err)
 		}
+	}
+	// Marketplace gate (§3.5): a downloaded plugin must answer the v1 wire
+	// contract (valid banner, ping capability negotiation, ERR_NOT_SUPPORTED
+	// for unknown methods) before it is offered to the registry. A plugin that
+	// cannot speak v1 is removed — a hash only proves the bytes match the
+	// catalog, not that the binary behaves.
+	results, ok := conformance.CheckPluginBinary(ctx, final, driver.StartOpts{HideWindow: runtime.GOOS == "windows"})
+	if !ok {
+		_ = os.Remove(final)
+		var failed []string
+		for _, r := range results {
+			if !r.OK {
+				failed = append(failed, r.Name+": "+r.Err.Error())
+			}
+		}
+		return "", fmt.Errorf("插件 %s 未通过协议 v1 一致性检查：%s", e.Engine, strings.Join(failed, "；"))
 	}
 	return final, nil
 }

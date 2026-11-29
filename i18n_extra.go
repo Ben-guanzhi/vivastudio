@@ -343,6 +343,7 @@ func init() {
 	add("插件目录 %s 声明了协议版本 %d，市场只接受 v1", "Catalog entry %s declares protocol version %d; the market only accepts v1")
 	add("插件目录 %s 的 dbcoreMinVersion %q 不是合法版本号", "Catalog entry %s: dbcoreMinVersion %q is not a valid version")
 	add("插件目录 %s 的 engines 含空引擎名", "Catalog entry %s has an empty engine name in engines")
+	add("插件 %s 未通过协议 v1 一致性检查：%s", "Plugin %s failed the protocol v1 conformance checks: %s")
 	add("SHA-256 不匹配：期望 %s，实际 %s", "SHA-256 mismatch: expected %s, got %s")
 	add("创建插件目录：%w", "Creating the plugin directory: %w")
 	add("构造请求：%w", "Building the request: %w")

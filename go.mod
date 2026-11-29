@@ -4,6 +4,7 @@ go 1.27.3
 
 require (
 	github.com/Ben-guanzhi/dbcore v0.20.1
+	github.com/Ben-guanzhi/plugin-runtime v0.1.1
 	github.com/vivaui/viva v0.6.5
 	golang.org/x/crypto v0.59.0
 )

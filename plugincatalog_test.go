@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -163,10 +164,16 @@ func TestDownloadPluginVerifiesBeforeInstall(t *testing.T) {
 	}
 }
 
-// TestDownloadPluginInstallsVerifiedFile covers the happy path.
+// TestDownloadPluginInstallsVerifiedFile covers the happy path. The served
+// bytes must be a REAL v1-conforming binary: the download now runs the
+// marketplace gate (§3.5), so a hash-valid blob that cannot speak the wire
+// protocol is refused.
 func TestDownloadPluginInstallsVerifiedFile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the happy path builds a real plugin binary in -short")
+	}
 	dir := t.TempDir()
-	body := []byte("a plugin binary")
+	body := buildConformingPlugin(t)
 	sum := sha256.Sum256(body)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(body)
@@ -188,6 +195,59 @@ func TestDownloadPluginInstallsVerifiedFile(t *testing.T) {
 	if string(got) != string(body) {
 		t.Fatal("the installed bytes differ from the served bytes")
 	}
+}
+
+// TestDownloadPluginRefusesNonConformingBinary is the gate's reason to exist:
+// bytes that match their catalog hash but do not answer the v1 wire contract
+// are removed, not installed. A corrupted or counterfeit build with a stale
+// hash cannot become a trusted plugin.
+func TestDownloadPluginRefusesNonConformingBinary(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the refusal path builds a fake binary in -short")
+	}
+	dir := t.TempDir()
+	body := []byte("not a plugin, just bytes with a valid hash")
+	sum := sha256.Sum256(body)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	entry := catalogEntry{
+		Engine: "mysql", Version: "1.0.0", OS: "windows", Arch: "amd64",
+		URL: srv.URL, SHA256: hex.EncodeToString(sum[:]),
+	}
+	_, err := downloadPlugin(context.Background(), srv.Client(), entry, dir)
+	if err == nil {
+		t.Fatal("a hash-valid non-conforming binary was installed")
+	}
+	if !strings.Contains(err.Error(), "一致性检查") {
+		t.Fatalf("error should name the conformance gate: %v", err)
+	}
+	final := filepath.Join(dir, pluginFileName(entry))
+	if _, statErr := os.Stat(final); !os.IsNotExist(statErr) {
+		t.Fatalf("the refused binary kept the final name %s", final)
+	}
+}
+
+// buildConformingPlugin compiles plugin-runtime's conformance testplugin — the
+// same binary the suite's own gate tests use — so the happy path exercises the
+// real handshake, not a stub.
+func buildConformingPlugin(t *testing.T) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "testplugin.exe")
+	pkg := filepath.Join("..", "plugin-runtime", "conformance", "testplugin")
+	cmd := exec.Command("go", "build", "-o", bin, ".")
+	cmd.Dir = pkg
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build conforming plugin: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatalf("read built plugin: %v", err)
+	}
+	return raw
 }
 
 // TestDownloadPluginRefusesHTTPError pins the status check: a 404 is a
