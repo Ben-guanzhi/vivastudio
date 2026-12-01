@@ -54,6 +54,30 @@ go build -o viva-sqlplugin.exe .
 (Get-FileHash .\viva-sqlplugin.exe -Algorithm SHA256).Hash.ToLower()
 ```
 
+### Publish-time conformance gate (mandatory before filling in the hash)
+
+Computing the hash alone only proves that the bytes match the catalog entry; it does **not**
+prove that the binary actually speaks protocol v1. Before filling in `sha256`, run the
+release gate (L2 `plugin-runtime/cmd/plugin-publish-gate`):
+
+```powershell
+# Build the gate once: cd plugin-runtime && go build -o publish-gate.exe ./cmd/plugin-publish-gate
+.\publish-gate.exe -binary .\viva-sqlplugin.exe -manifest .\manifest.json
+if ($LASTEXITCODE -ne 0) { throw "plugin did not pass the v1 conformance gate" }
+
+# Only after exit code 0, take the hash from the gate output (or recompute it):
+(Get-FileHash .\viva-sqlplugin.exe -Algorithm SHA256).Hash.ToLower()
+```
+
+The gate checks, in order: manifest metadata (`protocolVersion` / `dbcoreMinVersion` /
+`engines`), the in-process protocol suite, and the real binary over stdio (banner, capability
+handshake, `ERR_NOT_SUPPORTED` for unknown methods). It emits the SHA-256 **only after** every
+check passes, so the hash recorded below is evidence of a v1-conforming build.
+
+Use `-json` to obtain `Verdict.SHA256` directly for scripting. A non-zero exit means the
+binary must not be published; fix it and re-run. The client-side gate in `plugindl.go`
+remains as defence in depth — the publish gate does not replace it.
+
 把哈希填进目录条目的 `sha256`，把文件上传到 `url` 指向的位置。
 
 ## 安全模型（不可绕过）

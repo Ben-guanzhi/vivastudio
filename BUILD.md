@@ -117,6 +117,23 @@ $env:VIVASTUDIO_PLUGIN_MYSQL = 'C:\path\to\plugin.exe[;arg;arg]'
 
 `VIVASTUDIO_PLUGIN_<TYPE>` 中 `<TYPE>` 大写（`VIVASTUDIO_PLUGIN_POSTGRESQL`）；值支持 `路径;参数;参数`，参数原样传给插件 argv。
 
+### 插件上架前的 conformance 门禁（2026-12-01）
+
+发布插件二进制、填目录条目 `sha256` **之前**，先跑 L2 发布门禁（流程详见 `docs/plugin-market.md`）：
+
+```powershell
+# 一次构建：cd plugin-runtime && go build -o publish-gate.exe ./cmd/plugin-publish-gate
+cd ..\plugin-runtime
+go build -o publish-gate.exe ./cmd/plugin-publish-gate
+cd ..\vivastudio
+.\..\plugin-runtime\publish-gate.exe -binary .\build\vivastudio-sqlplugin.exe -manifest .\manifest.json
+if ($LASTEXITCODE -ne 0) { throw "plugin did not pass the v1 conformance gate" }
+```
+
+门禁按顺序校验 manifest 元数据、进程内协议套件、真实二进制 v1 线协议；**全绿才输出 SHA-256**。
+哈希只证明字节一致，不证明行为合 v1——发布门禁与客户端安装门禁（`plugindl.go`）是两道独立防线，
+不可用其一替代其二。
+
 ## 验证
 
 ```powershell
