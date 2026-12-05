@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	"strings"
 
 	"github.com/vivaui/viva/ui"
 )
@@ -21,6 +22,39 @@ type plugCatKey struct {
 type plugDlKey struct {
 	engine, version, os, arch, url, sha string
 	gen                                 int
+}
+
+// pluginProvenanceText 格式化一条目录项的溯源/SBOM 信息，供"查看溯源"展示。
+// 纯函数、不碰 UI 状态；缺字段如实写"—"，不编造。
+func pluginProvenanceText(e catalogEntry) string {
+	a := e.Attestation
+	if a == nil {
+		return tr("该插件未附信任包（UNSIGNED，兼容窗口内）")
+	}
+	lines := []string{
+		tr("状态") + ": " + a.Status,
+		tr("构建者") + ": " + orDash(a.Provenance.BuilderID),
+		tr("源码仓库") + ": " + orDash(a.Provenance.SourceRepository),
+		tr("源码引用") + ": " + orDash(a.Provenance.SourceRef),
+		tr("构建指令") + ": " + orDash(a.Provenance.BuildInvocation),
+		tr("SBOM") + ": " + orDash(a.SBOM.Format) + " · " + orDash(a.SBOM.URI),
+		tr("SBOM 摘要") + ": " + orDash(a.SBOM.Digest),
+		tr("签名算法") + ": " + orDash(a.Signature.Algorithm),
+		tr("制品摘要") + ": " + orDash(a.Signature.ArtifactDigest),
+		tr("目录摘要") + ": " + orDash(a.DirectoryDigest),
+	}
+	if len(a.Provenance.MaterialDigests) > 0 {
+		lines = append(lines, tr("构建材料")+": "+strings.Join(a.Provenance.MaterialDigests, ", "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// orDash 把空值如实显示为"—"，而不是 0 或空串。
+func orDash(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return "—"
+	}
+	return v
 }
 
 // entry rebuilds the catalog entry the download key describes.
@@ -73,6 +107,7 @@ func (m *model) startPluginDownload(e catalogEntry) {
 		engine: e.Engine, version: e.Version, os: e.OS, arch: e.Arch,
 		url: e.URL, sha: e.SHA256, gen: m.gen,
 	}
+	m.plugAttestation = e.Attestation
 	m.plugInstalling = e.Engine
 	m.plugErr = ""
 	m.requestRepaint()
@@ -125,6 +160,10 @@ func (m *model) pluginManagerDialog(c ui.C) {
 							}
 						}
 						ui.Text(c, statusText).FontSize(10).Color(statusColor).Width(60)
+						// v4 #13：查看溯源——把信任包里的构建者/源码/SBOM 信息如实展示。
+						if ui.Button(c, tr("查看溯源")).Ghost().XSmall().Clicked() {
+							m.toast.Show(tr("插件溯源"), pluginProvenanceText(e), ui.ToastInfo)
+						}
 						if m.plugInstalling == e.Engine {
 							ui.Spinner(c)
 						} else if ui.Button(c, tr("下载并注册")).Ghost().XSmall().Clicked() {

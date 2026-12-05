@@ -562,6 +562,33 @@ var translations = map[string]map[string]string{
 	"没有列信息":          {"en": "No column information"},
 	"先在目录里展开这张表的列，或打开它的数据页": {"en": "Expand the table's columns in the tree, or open its data page first"},
 	"生成失败": {"en": "Generation failed"},
+	// 插件市场 2.5 供应链信任包
+	"查看溯源":    {"en": "View provenance"},
+	"插件溯源":    {"en": "Plugin provenance"},
+	"状态":      {"en": "Status"},
+	"构建者":     {"en": "Builder"},
+	"源码仓库":    {"en": "Source repository"},
+	"源码引用":    {"en": "Source ref"},
+	"构建指令":    {"en": "Build invocation"},
+	"SBOM":    {"en": "SBOM"},
+	"SBOM 摘要": {"en": "SBOM digest"},
+	"签名算法":    {"en": "Signature algorithm"},
+	"制品摘要":    {"en": "Artifact digest"},
+	"目录摘要":    {"en": "Directory digest"},
+	"构建材料":    {"en": "Build materials"},
+	"该插件未附信任包（UNSIGNED，兼容窗口内）": {"en": "No attestation bundle attached (UNSIGNED, within the compatibility window)"},
+	// 信任包结构校验的错误文案（用户可见，需进翻译表）。
+	"插件目录 %s 缺少 attestation（市场已要求签名验证）":                     {"en": "Plugin catalog %s is missing attestation (market requires signature verification)"},
+	"插件目录 %s 的 attestation 缺少 artifactName/artifactVersion": {"en": "Plugin catalog %s attestation is missing artifactName/artifactVersion"},
+	"插件目录 %s 的 attestation status %q 非法":                    {"en": "Plugin catalog %s attestation status %q is invalid"},
+	"插件目录 %s 的 attestation 签名类型/算法非法":                       {"en": "Plugin catalog %s attestation signature type/algorithm is invalid"},
+	"插件目录 %s 的 attestation 签名缺少必填字段":                        {"en": "Plugin catalog %s attestation signature is missing required fields"},
+	"插件目录 %s 的 attestation artifactDigest 格式非法":             {"en": "Plugin catalog %s attestation artifactDigest has invalid format"},
+	"插件目录 %s 的 attestation sbom 非法":                         {"en": "Plugin catalog %s attestation sbom is invalid"},
+	"插件目录 %s 的 attestation sbom.digest 格式非法":                {"en": "Plugin catalog %s attestation sbom.digest has invalid format"},
+	"插件目录 %s 的 attestation provenance 缺少必填字段":               {"en": "Plugin catalog %s attestation provenance is missing required fields"},
+	"插件目录 %s 的 attestation materialDigests 格式非法":            {"en": "Plugin catalog %s attestation materialDigests has invalid format"},
+	"插件目录 %s 的 attestation directoryDigest 格式非法":            {"en": "Plugin catalog %s attestation directoryDigest has invalid format"},
 }
 
 // tr translates one source (Chinese) string into the active language, falling

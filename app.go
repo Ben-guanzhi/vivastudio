@@ -1121,15 +1121,16 @@ type model struct {
 	dbListState   *ui.EffectState[[]databaseInfo, dbKey]
 
 	// The plugin manager: read a catalog, download a build, register it.
-	plugOpen       bool
-	plugLoading    bool
-	plugErr        string
-	plugEntries    []catalogEntry
-	plugInstalling string
-	plugCatKey     plugCatKey
-	plugCat        *ui.EffectState[[]catalogEntry, plugCatKey]
-	plugDlKey      plugDlKey
-	plugDl         *ui.EffectState[string, plugDlKey]
+	plugOpen        bool
+	plugLoading     bool
+	plugErr         string
+	plugEntries     []catalogEntry
+	plugInstalling  string
+	plugCatKey      plugCatKey
+	plugCat         *ui.EffectState[[]catalogEntry, plugCatKey]
+	plugDlKey       plugDlKey
+	plugAttestation *catalogAttestation // v4 #13：当前下载项的信任包，不进 effect key
+	plugDl          *ui.EffectState[string, plugDlKey]
 
 	// KV (Redis) browser: pattern-driven SCAN pages, one selected key's value,
 	// and the key admin ops (delete/rename/TTL).
@@ -1992,7 +1993,9 @@ func newModel() *model {
 		if err != nil {
 			return "", err
 		}
-		return downloadPlugin(ctx, nil, k.entry(), dir)
+		entry := k.entry()
+		entry.Attestation = m.plugAttestation
+		return downloadPlugin(ctx, nil, entry, dir)
 	})
 	// The row-level data comparison: read both sides (paged, capped), derive
 	// the key columns from the left table's primary key, and diff.

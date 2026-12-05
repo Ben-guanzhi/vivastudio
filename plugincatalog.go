@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +45,52 @@ type catalogEntry struct {
 	ProtocolVersion  *int     `json:"protocolVersion,omitempty"`
 	DbcoreMinVersion string   `json:"dbcoreMinVersion,omitempty"`
 	Engines          []string `json:"engines,omitempty"`
+	// v4 #13 市场 2.5：可选的供应链信任包（L0 契约
+	// workspace-spec/schema/supply-chain-attestation.schema.json 与
+	// workspace-spec/proto/attestation.proto）。下载键 plugDlKey 只保留可比较的
+	// 标量字段；信任包由 model 单独携带，不进 effect key。
+	//
+	// 兼容窗口：目录缺省 attestation 时按 UNSIGNED 处理；只有在
+	// parsePluginCatalog(..., requireAttestation) 为真时才拒收。一个周期后
+	// 调用方把开关打开，市场即默认要求签名。
+	Attestation *catalogAttestation `json:"attestation,omitempty"`
+}
+
+// catalogAttestation 是 AttestationBundle 在目录里的可见形状，字段与 L0 schema 同名。
+type catalogAttestation struct {
+	ArtifactName    string            `json:"artifactName"`
+	ArtifactVersion string            `json:"artifactVersion"`
+	Signature       attestSignature   `json:"signature"`
+	SBOM            catalogSBOM       `json:"sbom"`
+	Provenance      catalogProvenance `json:"provenance"`
+	DirectoryDigest string            `json:"directoryDigest"`
+	Status          string            `json:"status"`
+}
+
+// attestSignature 对应 SignatureEnvelope（不在此实现密码学，见 verifyAttestation）。
+type attestSignature struct {
+	PayloadType    string `json:"payloadType"`
+	Payload        string `json:"payload"`
+	Signature      string `json:"signature"`
+	KeyID          string `json:"keyId"`
+	Algorithm      string `json:"algorithm"`
+	ArtifactDigest string `json:"artifactDigest"`
+}
+
+// catalogSBOM 对应 SBOMReference；摘要把文档钉住，防止 SBOM 被掉包。
+type catalogSBOM struct {
+	Format string `json:"format"`
+	URI    string `json:"uri"`
+	Digest string `json:"digest"`
+}
+
+// catalogProvenance 对应 ProvenanceAssertion，字段与 L0 schema 同名。
+type catalogProvenance struct {
+	BuilderID        string   `json:"builderId"`
+	SourceRepository string   `json:"sourceRepository"`
+	SourceRef        string   `json:"sourceRef"`
+	BuildInvocation  string   `json:"buildInvocation"`
+	MaterialDigests  []string `json:"materialDigests,omitempty"`
 }
 
 // pluginCatalog is the catalog document.
@@ -55,7 +102,12 @@ type pluginCatalog struct {
 // engine, a URL and a SHA-256: an entry that cannot be verified is not
 // offered at all, because a download without a hash is a code-execution
 // path with no check on it.
-func parsePluginCatalog(data []byte) ([]catalogEntry, error) {
+//
+// v4 #13：requireAttestation 是可选的唯一兼容开关（一个周期窗口）。默认 false，
+// 让尚未携带信任包的既有目录继续可用；调用方传入 true 时，缺少 attestation 的
+// 条目被拒收。无论开关如何，一旦声明了 attestation，其结构都必须通过校验。
+func parsePluginCatalog(data []byte, requireAttestation ...bool) ([]catalogEntry, error) {
+	strict := len(requireAttestation) > 0 && requireAttestation[0]
 	var doc pluginCatalog
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("解析插件目录：%w", err)
@@ -96,9 +148,84 @@ func parsePluginCatalog(data []byte) ([]catalogEntry, error) {
 				return nil, fmt.Errorf("插件目录 %s 的 engines 含空引擎名", e.Engine)
 			}
 		}
+		// v4 #13：信任包结构校验。缺省时按 UNSIGNED 处理，只有在兼容窗口关闭后
+		// （strict=true）才拒收；一旦声明则字段必须齐全、摘要格式合法。
+		if err := validateCatalogAttestation(e.Attestation, strict, e.Engine); err != nil {
+			return nil, err
+		}
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// sha256DigestPattern 是 L0 契约中 sha256:<64 位小写十六进制> 的统一形状。
+var sha256DigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// attestationPayloadTypes / attestationAlgorithms / attestationSBOMFormats /
+// attestationStatuses 与 L0 schema 的 enum 一一对应；拒绝凭空发明的类型。
+var (
+	attestationPayloadTypes = map[string]bool{
+		"application/vnd.in-toto+json":             true,
+		"application/vnd.dev.sigstore.bundle+json": true,
+	}
+	attestationAlgorithms = map[string]bool{
+		"COSIGN_ECDSA_P256": true,
+		"COSIGN_RSA_PSS":    true,
+		"IN_TOTO_DSSE":      true,
+	}
+	attestationSBOMFormats = map[string]bool{
+		"cyclonedx-1.5": true,
+		"spdx-2.3":      true,
+	}
+	attestationStatuses = map[string]bool{
+		"VERIFIED": true, "UNSIGNED": true, "INVALID": true, "UNVERIFIED": true,
+	}
+)
+
+// validateCatalogAttestation 按 L0 schema 校验信任包的必填字段、枚举与摘要格式。
+// 注意：这里只做结构校验，不做签名数学（见 verifyAttestation 的说明）。
+func validateCatalogAttestation(a *catalogAttestation, strict bool, engine string) error {
+	if a == nil {
+		if strict {
+			return fmt.Errorf("插件目录 %s 缺少 attestation（市场已要求签名验证）", engine)
+		}
+		return nil // 兼容窗口：未声明的旧条目按 UNSIGNED 放行
+	}
+	if a.ArtifactName == "" || a.ArtifactVersion == "" {
+		return fmt.Errorf("插件目录 %s 的 attestation 缺少 artifactName/artifactVersion", engine)
+	}
+	if !attestationStatuses[a.Status] {
+		return fmt.Errorf("插件目录 %s 的 attestation status %q 非法", engine, a.Status)
+	}
+	s := a.Signature
+	if !attestationPayloadTypes[s.PayloadType] || !attestationAlgorithms[s.Algorithm] {
+		return fmt.Errorf("插件目录 %s 的 attestation 签名类型/算法非法", engine)
+	}
+	if s.Payload == "" || s.Signature == "" || s.KeyID == "" {
+		return fmt.Errorf("插件目录 %s 的 attestation 签名缺少必填字段", engine)
+	}
+	if !sha256DigestPattern.MatchString(s.ArtifactDigest) {
+		return fmt.Errorf("插件目录 %s 的 attestation artifactDigest 格式非法", engine)
+	}
+	if !attestationSBOMFormats[a.SBOM.Format] || a.SBOM.URI == "" {
+		return fmt.Errorf("插件目录 %s 的 attestation sbom 非法", engine)
+	}
+	if !sha256DigestPattern.MatchString(a.SBOM.Digest) {
+		return fmt.Errorf("插件目录 %s 的 attestation sbom.digest 格式非法", engine)
+	}
+	p := a.Provenance
+	if p.BuilderID == "" || p.SourceRepository == "" || p.SourceRef == "" || p.BuildInvocation == "" {
+		return fmt.Errorf("插件目录 %s 的 attestation provenance 缺少必填字段", engine)
+	}
+	for _, d := range p.MaterialDigests {
+		if !sha256DigestPattern.MatchString(strings.TrimSpace(d)) {
+			return fmt.Errorf("插件目录 %s 的 attestation materialDigests 格式非法", engine)
+		}
+	}
+	if !sha256DigestPattern.MatchString(a.DirectoryDigest) {
+		return fmt.Errorf("插件目录 %s 的 attestation directoryDigest 格式非法", engine)
+	}
+	return nil
 }
 
 // validSemver accepts the "major.minor.patch" spelling used by dbcore tags

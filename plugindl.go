@@ -73,6 +73,14 @@ func downloadPlugin(ctx context.Context, client *http.Client, e catalogEntry, di
 		cleanup()
 		return "", err
 	}
+	// v4 #13 市场 2.5：签名验证在哈希之后、一致性检查之前。信任包声明了就按
+	// fail-closed 校验（INVALID/UNVERIFIED 拒收，VERIFIED 核对 artifactDigest
+	// 并 blend 注入的签名验证器）；没有信任包时仅兼容窗口放行。失败沿用同一
+	// 清理路径，临时文件绝不改名落盘。
+	if err := verifyAttestation(ctx, e.Attestation, e.SHA256, e.Engine, true); err != nil {
+		cleanup()
+		return "", err
+	}
 	// Windows refuses a rename over an existing file; replacing the target
 	// is the intent (an upgrade).
 	if err := os.Rename(tmpName, final); err != nil {

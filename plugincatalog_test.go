@@ -310,6 +310,151 @@ func TestVersionFromPluginPath(t *testing.T) {
 	}
 }
 
+// ---- v4 #13 市场 2.5：信任包 ----
+
+// attestationJSON 生成一份合法信任包（VERIFIED，artifactDigest 与 d 一致）的 JSON 片段。
+func attestationJSON(digestHex string) string {
+	return `,"attestation":{
+		"artifactName":"viva-sqlplugin","artifactVersion":"1.0.0",
+		"signature":{"payloadType":"application/vnd.in-toto+json",
+			"payload":"eyJhIjoxfQ","signature":"c2ln","keyId":"key-1",
+			"algorithm":"COSIGN_ECDSA_P256","artifactDigest":"sha256:` + digestHex + `"},
+		"sbom":{"format":"cyclonedx-1.5","uri":"https://example.test/sbom.json",
+			"digest":"sha256:` + strings.Repeat("b", 64) + `"},
+		"provenance":{"builderId":"https://ci/build/1","sourceRepository":"https://example.test/repo",
+			"sourceRef":"refs/tags/v1.0.0","buildInvocation":"go build",
+			"materialDigests":["sha256:` + strings.Repeat("c", 64) + `"]},
+		"directoryDigest":"sha256:` + strings.Repeat("d", 64) + `",
+		"status":"VERIFIED"
+	}`
+}
+
+func TestParsePluginCatalogAttestationValid(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	doc := `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `"` + attestationJSON(hash) + `}]}`
+	entries, err := parsePluginCatalog([]byte(doc), true)
+	if err != nil {
+		t.Fatalf("valid attestation rejected: %v", err)
+	}
+	a := entries[0].Attestation
+	if a == nil || a.Status != "VERIFIED" || a.Signature.ArtifactDigest != "sha256:"+hash {
+		t.Fatalf("attestation not retained: %+v", a)
+	}
+	if a.Provenance.BuilderID == "" || a.SBOM.Format != "cyclonedx-1.5" {
+		t.Fatalf("provenance/sbom not retained: %+v", a)
+	}
+}
+
+func TestParsePluginCatalogAttestationRejectsMalformed(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	makeDoc := func(att string) string {
+		return `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `"` + att + `}]}`
+	}
+	badDigest := strings.Replace(attestationJSON(hash), "sha256:"+hash, "sha256:xyz", 1)
+	badStatus := strings.Replace(attestationJSON(hash), `"VERIFIED"`, `"BOGUS"`, 1)
+	badEnum := strings.Replace(attestationJSON(hash), `"COSIGN_ECDSA_P256"`, `"HOME_MADE"`, 1)
+	for name, doc := range map[string]string{
+		"bad artifactDigest": makeDoc(badDigest),
+		"bad status":         makeDoc(badStatus),
+		"bad algorithm":      makeDoc(badEnum),
+		"missing signature":  makeDoc(`, "attestation":{"artifactName":"x","artifactVersion":"1","status":"VERIFIED"}`),
+	} {
+		if _, err := parsePluginCatalog([]byte(doc)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+func TestVerifyAttestation(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	valid := func() *catalogAttestation {
+		return &catalogAttestation{
+			ArtifactName: "viva-sqlplugin", ArtifactVersion: "1.0.0", Status: "VERIFIED",
+			Signature: attestSignature{
+				PayloadType: "application/vnd.in-toto+json", Payload: "e30",
+				Signature: "c2ln", KeyID: "key-1", Algorithm: "COSIGN_ECDSA_P256",
+				ArtifactDigest: "sha256:" + hash,
+			},
+			SBOM:            catalogSBOM{Format: "cyclonedx-1.5", URI: "u", Digest: "sha256:" + strings.Repeat("b", 64)},
+			Provenance:      catalogProvenance{BuilderID: "b", SourceRepository: "r", SourceRef: "s", BuildInvocation: "i"},
+			DirectoryDigest: "sha256:" + strings.Repeat("d", 64),
+		}
+	}
+
+	// 合法 VERIFIED：验证通过（无注入验证器时只做结构校验）。
+	if err := verifyAttestation(nil, valid(), hash, "mysql", false); err != nil {
+		t.Fatalf("valid VERIFIED rejected: %v", err)
+	}
+
+	// 摘要被篡改：artifactDigest 与实际下载文件不一致 -> 拒收。
+	tampered := valid()
+	tampered.Signature.ArtifactDigest = "sha256:" + strings.Repeat("f", 64)
+	if err := verifyAttestation(nil, tampered, hash, "mysql", false); err == nil {
+		t.Fatal("tampered artifactDigest was accepted")
+	}
+
+	// INVALID / UNVERIFIED 一律拒收。
+	for _, status := range []string{"INVALID", "UNVERIFIED"} {
+		bad := valid()
+		bad.Status = status
+		if err := verifyAttestation(nil, bad, hash, "mysql", true); err == nil {
+			t.Errorf("status %s was accepted", status)
+		}
+	}
+
+	// UNSIGNED：兼容窗口内放行，窗口关闭后拒收。
+	unsigned := valid()
+	unsigned.Status = "UNSIGNED"
+	if err := verifyAttestation(nil, unsigned, hash, "mysql", true); err != nil {
+		t.Fatalf("UNSIGNED rejected inside compat window: %v", err)
+	}
+	if err := verifyAttestation(nil, unsigned, hash, "mysql", false); err == nil {
+		t.Fatal("UNSIGNED accepted after compat window closed")
+	}
+
+	// 没有信任包：同样遵守 compat 开关。
+	if err := verifyAttestation(nil, nil, hash, "mysql", true); err != nil {
+		t.Fatalf("absent bundle rejected inside compat window: %v", err)
+	}
+	if err := verifyAttestation(nil, nil, hash, "mysql", false); err == nil {
+		t.Fatal("absent bundle accepted after compat window closed")
+	}
+}
+
+// countingVerifier 记录 Verify 是否被调用，用于钉住"注入验证器"契约。
+type countingVerifier struct{ calls int }
+
+func (v *countingVerifier) Verify(_ context.Context, _ *catalogAttestation, _ string) error {
+	v.calls++
+	return nil
+}
+
+// TestVerifyAttestationInjectedVerifier 钉住：VERIFIED 时注入的实现必须被调用。
+func TestVerifyAttestationInjectedVerifier(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	bundle := &catalogAttestation{
+		ArtifactName: "viva-sqlplugin", ArtifactVersion: "1.0.0", Status: "VERIFIED",
+		Signature: attestSignature{
+			PayloadType: "application/vnd.in-toto+json", Payload: "e30", Signature: "c2ln",
+			KeyID: "key-1", Algorithm: "COSIGN_ECDSA_P256", ArtifactDigest: "sha256:" + hash,
+		},
+		SBOM:            catalogSBOM{Format: "cyclonedx-1.5", URI: "u", Digest: "sha256:" + strings.Repeat("b", 64)},
+		Provenance:      catalogProvenance{BuilderID: "b", SourceRepository: "r", SourceRef: "s", BuildInvocation: "i"},
+		DirectoryDigest: "sha256:" + strings.Repeat("d", 64),
+	}
+	// 用真实的 context 类型定义一个验证器，检查是否被调用。
+	v := &countingVerifier{}
+	old := activeSignatureVerifier
+	activeSignatureVerifier = v
+	defer func() { activeSignatureVerifier = old }()
+	if err := verifyAttestation(nil, bundle, hash, "mysql", false); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if v.calls != 1 {
+		t.Fatalf("injected verifier called %d times, want 1", v.calls)
+	}
+}
+
 // TestFetchPluginCatalog parses a catalog served over HTTP.
 func TestFetchPluginCatalog(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
