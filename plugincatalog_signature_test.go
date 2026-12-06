@@ -92,7 +92,7 @@ func TestEd25519VerifierRefusesUnknownKey(t *testing.T) {
 	allow, _ := signature.NewAllowList([]signature.KeyEntry{key})
 	withVerifier(t, ed25519Verifier{allow: allow})
 
-	env := signer.Sign([]byte("x"), nil)
+	env := signer.Sign([]byte("x"), []byte("{}"))
 	env.KeyID = "intruder"
 	entries, err := parsePluginCatalog([]byte(signedCatalog(t, []byte("x"), env)), true)
 	if err != nil {

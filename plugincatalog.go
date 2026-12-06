@@ -172,6 +172,8 @@ var (
 		"COSIGN_ECDSA_P256": true,
 		"COSIGN_RSA_PSS":    true,
 		"IN_TOTO_DSSE":      true,
+		// P5 T5.2：L0 契约为离线分发增补的算法，目录结构校验同步放行。
+		"ED25519": true,
 	}
 	attestationSBOMFormats = map[string]bool{
 		"cyclonedx-1.5": true,
