@@ -23,7 +23,7 @@ func TestParsePluginCatalog(t *testing.T) {
 		{"engine":"MYSQL","version":"1.2.0","os":"windows","arch":"amd64",
 		 "url":"https://example.test/p.exe","sha256":"` + strings.Repeat("a", 64) + `"}
 	]}`
-	entries, err := parsePluginCatalog([]byte(good))
+	entries, _, err := parsePluginCatalog([]byte(good))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestParsePluginCatalogRefusesUnverifiable(t *testing.T) {
 		"non-hex":    `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + strings.Repeat("z", 64) + `"}]}`,
 	}
 	for name, doc := range cases {
-		if _, err := parsePluginCatalog([]byte(doc)); err == nil {
+		if _, _, err := parsePluginCatalog([]byte(doc)); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
@@ -59,7 +59,7 @@ func TestParsePluginCatalogMetadataGate(t *testing.T) {
 	hash := strings.Repeat("a", 64)
 	good := `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `",
 		"protocolVersion":1,"dbcoreMinVersion":"v0.18.4","engines":["mysql","mariadb"]}]}`
-	e, err := parsePluginCatalog([]byte(good))
+	e, _, err := parsePluginCatalog([]byte(good))
 	if err != nil {
 		t.Fatalf("v1 metadata must be accepted: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestParsePluginCatalogMetadataGate(t *testing.T) {
 		"bad min ver":  `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `","dbcoreMinVersion":"0.18"}]}`,
 		"empty engine": `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `","engines":[""]}]}`,
 	} {
-		if _, err := parsePluginCatalog([]byte(doc)); err == nil {
+		if _, _, err := parsePluginCatalog([]byte(doc)); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
@@ -332,7 +332,7 @@ func attestationJSON(digestHex string) string {
 func TestParsePluginCatalogAttestationValid(t *testing.T) {
 	hash := strings.Repeat("a", 64)
 	doc := `{"plugins":[{"engine":"mysql","url":"u","sha256":"` + hash + `"` + attestationJSON(hash) + `}]}`
-	entries, err := parsePluginCatalog([]byte(doc), true)
+	entries, _, err := parsePluginCatalog([]byte(doc), true)
 	if err != nil {
 		t.Fatalf("valid attestation rejected: %v", err)
 	}
@@ -359,7 +359,7 @@ func TestParsePluginCatalogAttestationRejectsMalformed(t *testing.T) {
 		"bad algorithm":      makeDoc(badEnum),
 		"missing signature":  makeDoc(`, "attestation":{"artifactName":"x","artifactVersion":"1","status":"VERIFIED"}`),
 	} {
-		if _, err := parsePluginCatalog([]byte(doc)); err == nil {
+		if _, _, err := parsePluginCatalog([]byte(doc)); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
@@ -464,11 +464,116 @@ func TestFetchPluginCatalog(t *testing.T) {
 		]}`))
 	}))
 	defer srv.Close()
-	entries, err := fetchPluginCatalog(context.Background(), srv.Client(), srv.URL)
+	entries, _, err := fetchPluginCatalog(context.Background(), srv.Client(), srv.URL)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
 	if len(entries) != 1 || entries[0].Engine != "postgres" {
 		t.Fatalf("entries = %+v", entries)
+	}
+}
+
+// ---- T5.1：market 目录（components[]，kind 判别 plugin|extension） ----
+
+func TestParseMarketCatalogMixedKinds(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	doc := `{"components":[
+		{"kind":"plugin","engine":"mysql","version":"1.4.2",
+		 "url":"https://example.test/p.exe","sha256":"` + hash + `"},
+		{"kind":"extension","metadata":{"id":"com.bengz.ext.ddl-viewer","name":"DDL Viewer","version":"1.2.0","vendor":"bengz","license":"Apache-2.0"},
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension",
+		   "metadata":{"id":"com.bengz.ext.ddl-viewer","name":"DDL Viewer","version":"1.2.0","vendor":"bengz","license":"Apache-2.0"},
+		   "spec":{"host":">=3.2.0 <5.0.0","runtime":"inproc",
+		     "entrypoints":[{"type":"catalog-object-provider","id":"ddl-viewer","impl":"inproc:github.com/Ben-guanzhi/TableProGo/extensions/ddlviewer#New"}],
+		     "permissions":["net:db","fs:read-config"],
+		     "uninstall":{"dataPolicy":"export-then-preserve","requiresNoActiveConnection":false}}}}
+	]}`
+	entries, comps, err := parsePluginCatalog([]byte(doc))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Engine != "mysql" {
+		t.Fatalf("plugin entries = %+v", entries)
+	}
+	// 扩展条目进 marketComponents 而不是下载列表。
+	if len(comps) != 2 {
+		t.Fatalf("components = %d, want 2 (plugin + extension)", len(comps))
+	}
+	ext := comps[1]
+	if ext.Kind != marketKindExtension {
+		t.Fatalf("kind = %q", ext.Kind)
+	}
+	if ext.Manifest == nil || ext.Manifest.Spec.Runtime != "inproc" {
+		t.Fatalf("extension manifest missing or wrong runtime: %+v", ext.Manifest)
+	}
+}
+
+func TestParseMarketCatalogRefusesBadExtension(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	cases := map[string]string{
+		// extension 不得携带下载字段——它不是下载件。
+		"extension with url": `{"components":[{"kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		 "url":"https://x.test/a.zip","sha256":"` + hash + `",
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		   "spec":{"runtime":"inproc","entrypoints":[{"type":"sql-action","id":"x","impl":"inproc:p#F"}],"uninstall":{"dataPolicy":"no-user-data","requiresNoActiveConnection":false}}}}]}`,
+		// manifest runtime 必须是 inproc（扩展随宿主编译）。
+		"extension runtime process": `{"components":[{"kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		   "spec":{"runtime":"process","entrypoints":[{"type":"sql-action","id":"x","impl":"process:bin"}],"uninstall":{"dataPolicy":"no-user-data","requiresNoActiveConnection":false}}}}]}`,
+		// impl 前缀必须与 runtime 一致。
+		"extension impl mismatch": `{"components":[{"kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		   "spec":{"runtime":"inproc","entrypoints":[{"type":"sql-action","id":"x","impl":"process:bin"}],"uninstall":{"dataPolicy":"no-user-data","requiresNoActiveConnection":false}}}}]}`,
+		// 权限必须落在封闭词表内。
+		"extension bad permission": `{"components":[{"kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		   "spec":{"runtime":"inproc","entrypoints":[{"type":"sql-action","id":"x","impl":"inproc:p#F"}],"permissions":["net:evil"],"uninstall":{"dataPolicy":"no-user-data","requiresNoActiveConnection":false}}}}]}`,
+		// plugin 缺 sha256。
+		"plugin without sha256": `{"components":[{"kind":"plugin","engine":"mysql","url":"https://x.test/p.exe"}]}`,
+		// plugin 不得携带 manifest。
+		"plugin with manifest": `{"components":[{"kind":"plugin","engine":"mysql","url":"https://x.test/p.exe","sha256":"` + hash + `",
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},"spec":{"runtime":"inproc","entrypoints":[{"type":"sql-action","id":"x","impl":"inproc:p#F"}],"uninstall":{"dataPolicy":"no-user-data","requiresNoActiveConnection":false}}}}]}`,
+		// 未知 kind。
+		"unknown kind": `{"components":[{"kind":"wasm","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"}}]}`,
+	}
+	for name, doc := range cases {
+		if _, _, err := parsePluginCatalog([]byte(doc)); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}
+
+func TestExtensionDetailTextShowsHistoryAndPermissions(t *testing.T) {
+	_ = strings.Repeat("a", 64)
+	doc := `{"components":[
+		{"kind":"extension","metadata":{"id":"com.bengz.ext.foo","name":"Foo","version":"1.2.0","vendor":"v","license":"MIT"},
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension","metadata":{"id":"com.bengz.ext.foo","name":"Foo","version":"1.2.0","vendor":"v","license":"MIT"},
+		   "spec":{"runtime":"inproc","entrypoints":[{"type":"sql-action","id":"x","impl":"inproc:p#F"}],"permissions":["net:db"],"uninstall":{"dataPolicy":"no-user-data","requiresNoActiveConnection":false}}}},
+		{"kind":"extension","metadata":{"id":"com.bengz.ext.foo","name":"Foo","version":"1.1.0","vendor":"v","license":"MIT"},
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension","metadata":{"id":"com.bengz.ext.foo","name":"Foo","version":"1.1.0","vendor":"v","license":"MIT"},
+		   "spec":{"runtime":"inproc","entrypoints":[{"type":"sql-action","id":"x","impl":"inproc:p#F"}],"permissions":["net:db","fs:read-config"],"uninstall":{"dataPolicy":"no-user-data","requiresNoActiveConnection":false}}}}
+	]}`
+	_, comps, err := parsePluginCatalog([]byte(doc))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(comps) != 2 {
+		t.Fatalf("components = %d", len(comps))
+	}
+	got := extensionDetailText(comps[0], comps)
+	if !strings.Contains(got, "1.2.0") || !strings.Contains(got, "1.1.0") {
+		t.Errorf("detail missing version history: %q", got)
+	}
+	// newest first：1.2.0 应排在 1.1.0 之前。
+	if strings.Index(got, "1.2.0") > strings.Index(got, "1.1.0") {
+		t.Errorf("version history not newest first: %q", got)
+	}
+	if !strings.Contains(got, "net:db") {
+		t.Errorf("detail missing newest version permissions: %q", got)
+	}
+	// 详情展示的是 newest（1.2.0）的权限；fs:read-config 属于 1.1.0，
+	// 如实不冒充。
+	if strings.Contains(got, "fs:read-config") {
+		t.Errorf("detail must not show older version permissions: %q", got)
 	}
 }

@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/vivaui/viva/ui"
@@ -134,9 +135,35 @@ func (m *model) pluginManagerDialog(c ui.C) {
 			if m.plugErr != "" {
 				ui.Text(c, m.plugErr).FontSize(11).Color(theme.Danger)
 			}
+			// T5.1：扩展条目（kind=extension）——不可下载，随宿主编译；
+			// 展开看版本历史与权限。显示在可下载插件列表之前：扩展是
+			// 目录文档的一部分，先看有什么扩展再看可装什么。
+			if len(m.plugExts) > 0 {
+				ui.Text(c, tr("扩展（随宿主编译，不可单独下载）")).FontSize(12).Bold()
+				ui.Scroll(c).Height(150).FillWidth().Gap(4).Children(func() {
+					for i := range m.plugExts {
+						i := i
+						ext := m.plugExts[i]
+						ui.Row(c.KeyInt(1000+i)).FillWidth().Gap(8).Items(ui.Center).PadY(2).Children(func() {
+							ui.Text(c, ext.Manifest.Metadata.Name).FontSize(12).Grow(1)
+							ui.Text(c, ext.Manifest.Metadata.Version).FontSize(10).Mono().Muted().Width(70)
+							// 版本历史：同一 id 的多个条目归为一个组件的历史，
+							// 详情里 newest first 列出。
+							ui.Text(c, tr("扩展")).FontSize(10).Color(theme.Accent).Width(50)
+							if ui.Button(c, tr("详情")).Ghost().XSmall().Clicked() {
+								m.plugExtDetail = i
+							}
+							if m.plugExtDetail == i {
+								ui.Text(c, extensionDetailText(ext, m.plugExts)).FontSize(10).
+									Color(theme.Muted).Width(320)
+							}
+						})
+					}
+				})
+			}
 			if len(m.plugEntries) == 0 {
-				if !m.plugLoading && m.plugErr == "" {
-					ui.Text(c, tr("目录里没有可用的插件。")).FontSize(12).Muted()
+				if !m.plugLoading && m.plugErr == "" && len(m.plugExts) == 0 {
+					ui.Text(c, tr("目录里没有可用的组件。")).FontSize(12).Muted()
 				}
 				return
 			}
@@ -181,6 +208,36 @@ func (m *model) pluginManagerDialog(c ui.C) {
 			}
 		})
 	})
+}
+
+// extensionDetailText 把一个扩展条目的详情格式化成 UI 行：版本历史
+// （同一 metadata.id 的全部条目 newest first）+ 权限（封闭词表，如实列出，
+// 未声明即无——ADR-001 R8）。纯函数，不碰 UI 状态；缺字段如实写「—」，
+// 不编造。
+func extensionDetailText(ext catalogComponent, all []catalogComponent) string {
+	var lines []string
+	// 版本历史：同一 id 的条目按 semver 降序。
+	hist := make([]string, 0)
+	for _, c := range all {
+		if c.Manifest != nil && c.Manifest.Metadata.ID == ext.Manifest.Metadata.ID {
+			hist = append(hist, c.Manifest.Metadata.Version)
+		}
+	}
+	sort.Slice(hist, func(i, j int) bool { return isNewerVersion(hist[j], hist[i]) })
+	lines = append(lines, tr("版本历史")+": "+strings.Join(hist, " · "))
+	// 权限：manifest 声明的权限如实列出；一个都没有就写「无（默认拒绝）」，
+	// 不冒充有权限。
+	perms := ext.Manifest.Spec.Permissions
+	if len(perms) == 0 {
+		lines = append(lines, tr("权限")+": "+tr("无（默认拒绝）"))
+	} else {
+		lines = append(lines, tr("权限")+": "+strings.Join(perms, ", "))
+	}
+	// 入口点：扩展挂在哪些宿主扩展点上。
+	for _, ep := range ext.Manifest.Spec.Entrypoints {
+		lines = append(lines, tr("入口")+": "+ep.Type+" · "+ep.ID)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // installedPluginPath reports the plugin path already registered for an

@@ -1132,6 +1132,16 @@ type model struct {
 	plugAttestation *catalogAttestation // v4 #13：当前下载项的信任包，不进 effect key
 	plugDl          *ui.EffectState[string, plugDlKey]
 
+	// T5.1：market 目录里的扩展（kind=extension）条目——不下载，随宿主编译，
+	// 市场界面对它们做展示：版本历史 + 权限。它们与 plugEntries（可下载的
+	// plugin 条目）来自同一份目录文档，走各自的 effect（插件列表要按平台过滤，
+	// 扩展列表不过滤——扩展在哪跑取决于宿主构建）。
+	plugExtKey       plugCatKey
+	plugExt          *ui.EffectState[[]catalogComponent, plugCatKey]
+	plugExts         []catalogComponent
+	plugExtDetail    int // 展开查看详情的扩展下标；-1 = 无
+	plugExtLoading   bool
+
 	// KV (Redis) browser: pattern-driven SCAN pages, one selected key's value,
 	// and the key admin ops (delete/rename/TTL).
 	kvPattern       string
@@ -1979,13 +1989,30 @@ func newModel() *model {
 	// The plugin manager: read the catalog, then download one verified build.
 	m.plugCat = ui.NewEffectKeyed(func(ctx context.Context, k plugCatKey) (out []catalogEntry, err error) {
 		defer guardEffect("plugincatalog", &err)
-		entries, err := fetchPluginCatalog(ctx, nil, k.url)
+		entries, _, err := fetchPluginCatalog(ctx, nil, k.url)
 		if err != nil {
 			return nil, err
 		}
 		// Offer only builds that can run here, newest per engine — a
 		// marketplace must not list a binary the user cannot install.
 		return catalogForPlatform(entries, runtime.GOOS, runtime.GOARCH), nil
+	})
+	// T5.1：同一份目录文档里的扩展条目（kind=extension）。与 plugCat 共用
+	// 生成键（同一 URL 的两次读取合并成一个 effect 请求），但结果分开携带：
+	// 插件按平台过滤，扩展全量列出（它们随宿主编译，不挑平台）。
+	m.plugExt = ui.NewEffectKeyed(func(ctx context.Context, k plugCatKey) (out []catalogComponent, err error) {
+		defer guardEffect("plugincatalog", &err)
+		_, comps, err := fetchPluginCatalog(ctx, nil, k.url)
+		if err != nil {
+			return nil, err
+		}
+		out = make([]catalogComponent, 0, len(comps))
+		for _, c := range comps {
+			if c.Kind == marketKindExtension {
+				out = append(out, c)
+			}
+		}
+		return out, nil
 	})
 	m.plugDl = ui.NewEffectKeyed(func(ctx context.Context, k plugDlKey) (path string, err error) {
 		defer guardEffect("plugindownload", &err)
@@ -2469,6 +2496,17 @@ func (m *model) adopt() {
 			m.plugErr = firstLine(err.Error())
 		} else {
 			m.plugEntries, m.plugErr = entries, ""
+		}
+		m.requestRepaint()
+	}
+	// T5.1：扩展条目落地（同一份目录文档的另一半）。目录读失败时两者
+	// 都报同一个错——用户看到的是一份目录读不出来，不是两个面板各自坏掉。
+	if comps, err, ok := m.plugExt.Take(); ok {
+		if err != nil && m.plugErr == "" {
+			m.plugErr = firstLine(err.Error())
+		}
+		if err == nil {
+			m.plugExts = comps
 		}
 		m.requestRepaint()
 	}

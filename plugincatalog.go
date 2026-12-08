@@ -40,8 +40,8 @@ type catalogEntry struct {
 	// Marketplace conformance metadata (workspace-spec/plugin-protocol/PROTOCOL-v1.md).
 	// Optional for backward compatibility with existing catalogs; when present
 	// the values are validated below so an entry cannot claim a protocol it
-	// does not implement. A missing value is treated as "unspecified", not as
-	// a silently asserted v1 claim.
+	// does not implement. A missing value is treated as "unspecified", not as a
+	// silently asserted v1 claim.
 	ProtocolVersion  *int     `json:"protocolVersion,omitempty"`
 	DbcoreMinVersion string   `json:"dbcoreMinVersion,omitempty"`
 	Engines          []string `json:"engines,omitempty"`
@@ -54,6 +54,125 @@ type catalogEntry struct {
 	// parsePluginCatalog(..., requireAttestation) 为真时才拒收。一个周期后
 	// 调用方把开关打开，市场即默认要求签名。
 	Attestation *catalogAttestation `json:"attestation,omitempty"`
+}
+
+// marketComponentKind 是目录条目的分发类型（T5.1 / L0 market-catalog.schema.json）：
+// plugin = 进程外 sidecar 二进制（url+sha256）；extension = 进程内，随宿主编译，
+// 携带 ExtensionManifest，不下载。
+type marketComponentKind string
+
+const (
+	marketKindPlugin    marketComponentKind = "plugin"
+	marketKindExtension marketComponentKind = "extension"
+)
+
+// catalogComponent 是 market 目录（L0 market-catalog.schema.json）里的一个条目。
+// plugin 条目填下载字段；extension 条目填 Manifest。
+type catalogComponent struct {
+	Kind     marketComponentKind `json:"kind"`
+	Engine   string             `json:"engine,omitempty"` // plugin：引擎名（兼容旧字段）
+	Version  string             `json:"version,omitempty"`
+	OS       string             `json:"os,omitempty"`
+	Arch     string             `json:"arch,omitempty"`
+	URL      string             `json:"url,omitempty"`
+	SHA256   string             `json:"sha256,omitempty"`
+	Args     []string           `json:"args,omitempty"`
+	Channel  string             `json:"channel,omitempty"` // stable（默认）| beta
+	Manifest *extManifest       `json:"manifest,omitempty"` // extension：L0 ExtensionManifest
+	// plugin 的市场元数据（protocolVersion/dbcoreMinVersion/engines）+ 信任包。
+	ProtocolVersion  *int                `json:"protocolVersion,omitempty"`
+	DbcoreMinVersion string             `json:"dbcoreMinVersion,omitempty"`
+	Engines          []string           `json:"engines,omitempty"`
+	Attestation      *catalogAttestation `json:"attestation,omitempty"`
+}
+
+// extManifest 是目录里携带的 ExtensionManifest 的可见形状（L0
+// extension-manifest.schema.json）。字段名与 schema 一一对应；语义校验
+// （impl 前缀与 runtime 一致、requires.optional 必须为 true 等）由
+// validateExtManifest 做，不信任目录里写的声明。
+type extManifest struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Metadata   struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Version string `json:"version"`
+		Vendor  string `json:"vendor"`
+		License string `json:"license"`
+	} `json:"metadata"`
+	Spec struct {
+		Host        string `json:"host"`
+		Runtime     string `json:"runtime"`
+		Entrypoints []struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+			Impl string `json:"impl"`
+		} `json:"entrypoints"`
+		Permissions []string `json:"permissions"`
+		Requires    []struct {
+			ID      string `json:"id"`
+			Version string `json:"version"`
+			Optional bool  `json:"optional"`
+		} `json:"requires"`
+		Uninstall struct {
+			DataPolicy                 string `json:"dataPolicy"`
+			RequiresNoActiveConnection bool   `json:"requiresNoActiveConnection"`
+		} `json:"uninstall"`
+	} `json:"spec"`
+}
+
+// validateExtManifest 校验目录携带的 ExtensionManifest（T5.1）：
+//   - kind 必须为 extension、runtime 必须为 inproc（扩展随宿主编译）；
+//   - entrypoints 至少一个，impl 前缀必须与 runtime 一致（inproc:…#符号）；
+//   - permissions 必须落在封闭词表内（未声明即无，ADR-001 R8）；
+//   - requires[].optional 必须为 true（R9：可选件之间只有软依赖）。
+// 任何一条不满足即拒绝——目录不得把一个不是扩展的东西当扩展分发。
+func validateExtManifest(m *extManifest, where string) error {
+	if m == nil {
+		return fmt.Errorf("%s：扩展条目没有 manifest", where)
+	}
+	if m.APIVersion != "extension/v1alpha1" {
+		return fmt.Errorf("%s：manifest apiVersion %q 不是 extension/v1alpha1", where, m.APIVersion)
+	}
+	if m.Kind != "extension" {
+		return fmt.Errorf("%s：manifest kind %q 不是 extension", where, m.Kind)
+	}
+	if m.Spec.Runtime != "inproc" {
+		return fmt.Errorf("%s：manifest runtime %q 不是 inproc（扩展随宿主编译）", where, m.Spec.Runtime)
+	}
+	if len(m.Spec.Entrypoints) == 0 {
+		return fmt.Errorf("%s：manifest 没有 entrypoints", where)
+	}
+	for i, ep := range m.Spec.Entrypoints {
+		impl := strings.TrimSpace(ep.Impl)
+		if !strings.HasPrefix(impl, "inproc:") || !strings.Contains(impl, "#") {
+			return fmt.Errorf("%s：entrypoint[%d] impl %q 不符合 inproc:<包路径>#<符号>", where, i, ep.Impl)
+		}
+	}
+	for _, p := range m.Spec.Permissions {
+		if !validExtPermission(p) {
+			return fmt.Errorf("%s：manifest 权限 %q 不在封闭词表内", where, p)
+		}
+	}
+	for _, r := range m.Spec.Requires {
+		if !r.Optional {
+			return fmt.Errorf("%s：manifest 依赖 %s 的 optional 不是 true（可选件之间只有软依赖）", where, r.ID)
+		}
+	}
+	if m.Spec.Uninstall.DataPolicy == "" {
+		return fmt.Errorf("%s：manifest uninstall.dataPolicy 缺失（用户数据必须可导出，ADR-001 R10）", where)
+	}
+	return nil
+}
+
+// validExtPermission 是 L0 封闭权限词表（extension-manifest.schema.json）。
+func validExtPermission(p string) bool {
+	switch p {
+	case "net:db", "net:mcp", "net:general", "fs:read-config",
+		"fs:write-data", "process:spawn", "env:read", "ui:clipboard", "ui:notify":
+		return true
+	}
+	return false
 }
 
 // catalogAttestation 是 AttestationBundle 在目录里的可见形状，字段与 L0 schema 同名。
@@ -93,9 +212,14 @@ type catalogProvenance struct {
 	MaterialDigests  []string `json:"materialDigests,omitempty"`
 }
 
-// pluginCatalog is the catalog document.
+// pluginCatalog 是市场目录文档。T5.1 起支持两种形状：
+//   - legacy：{"plugins":[catalogEntry…]}（既有目录，字段名 engine 等）；
+//   - market：{"components":[catalogComponent…]}（L0 market-catalog.schema.json，
+//     kind 判别 plugin|extension，extension 携带 ExtensionManifest）。
+// 两者都接受；market 形状里 kind=plugin 的条目归一化回 catalogEntry 走下载路径。
 type pluginCatalog struct {
-	Plugins []catalogEntry `json:"plugins"`
+	Plugins   []catalogEntry    `json:"plugins,omitempty"`
+	Components []catalogComponent `json:"components,omitempty"`
 }
 
 // parsePluginCatalog reads and validates a catalog. Every entry must name an
@@ -106,13 +230,58 @@ type pluginCatalog struct {
 // v4 #13：requireAttestation 是可选的唯一兼容开关（一个周期窗口）。默认 false，
 // 让尚未携带信任包的既有目录继续可用；调用方传入 true 时，缺少 attestation 的
 // 条目被拒收。无论开关如何，一旦声明了 attestation，其结构都必须通过校验。
-func parsePluginCatalog(data []byte, requireAttestation ...bool) ([]catalogEntry, error) {
+//
+// T5.1：market 形状（components[]）里 kind=extension 的条目不进下载列表，
+// 它们进 marketComponents（供市场界面展示版本历史与权限）；kind=plugin 的条目
+// 归一化成 catalogEntry。解析失败（kind 未知、字段互斥破坏、manifest 非法）
+// 一律整目录拒绝——一个坏条目不该悄悄混进市场。
+func parsePluginCatalog(data []byte, requireAttestation ...bool) ([]catalogEntry, []catalogComponent, error) {
 	strict := len(requireAttestation) > 0 && requireAttestation[0]
 	var doc pluginCatalog
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("解析插件目录：%w", err)
+		return nil, nil, fmt.Errorf("解析插件目录：%w", err)
 	}
-	out := make([]catalogEntry, 0, len(doc.Plugins))
+	out := make([]catalogEntry, 0, len(doc.Plugins)+len(doc.Components))
+	marketComps := make([]catalogComponent, 0, len(doc.Components))
+	if len(doc.Components) > 0 {
+		for i, c := range doc.Components {
+			c.Kind = marketComponentKind(strings.ToLower(strings.TrimSpace(string(c.Kind))))
+			c.Version = strings.TrimSpace(c.Version)
+			c.OS = strings.ToLower(strings.TrimSpace(c.OS))
+			c.Arch = strings.ToLower(strings.TrimSpace(c.Arch))
+			c.URL = strings.TrimSpace(c.URL)
+			c.SHA256 = strings.ToLower(strings.TrimSpace(c.SHA256))
+			if c.Channel == "" {
+				c.Channel = "stable"
+			}
+			where := fmt.Sprintf("目录第 %d 项（%s）", i+1, c.Kind)
+			switch c.Kind {
+			case marketKindPlugin:
+				if err := validatePluginComponent(c, strict, where); err != nil {
+					return nil, nil, err
+				}
+				out = append(out, catalogEntry{
+					Engine: c.Engine, Version: c.Version, OS: c.OS, Arch: c.Arch,
+					URL: c.URL, SHA256: c.SHA256, Args: c.Args,
+					ProtocolVersion: c.ProtocolVersion, DbcoreMinVersion: c.DbcoreMinVersion,
+					Engines: c.Engines, Attestation: c.Attestation,
+				})
+				marketComps = append(marketComps, c)
+			case marketKindExtension:
+				if err := validateExtManifest(c.Manifest, where); err != nil {
+					return nil, nil, err
+				}
+				if c.URL != "" || c.SHA256 != "" {
+					return nil, nil, fmt.Errorf("%s：扩展不得携带下载字段（url/sha256）", where)
+				}
+				marketComps = append(marketComps, c)
+			default:
+				return nil, nil, fmt.Errorf("%s：未知分发类型 %q（只接受 plugin|extension）", where, c.Kind)
+			}
+		}
+		return out, marketComps, nil
+	}
+	// legacy 形状：既有 {"plugins":[…]} 目录。
 	for i, e := range doc.Plugins {
 		e.Engine = strings.ToLower(strings.TrimSpace(e.Engine))
 		e.OS = strings.ToLower(strings.TrimSpace(e.OS))
@@ -120,16 +289,16 @@ func parsePluginCatalog(data []byte, requireAttestation ...bool) ([]catalogEntry
 		e.URL = strings.TrimSpace(e.URL)
 		e.SHA256 = strings.ToLower(strings.TrimSpace(e.SHA256))
 		if e.Engine == "" {
-			return nil, fmt.Errorf("插件目录第 %d 项没有 engine", i+1)
+			return nil, nil, fmt.Errorf("插件目录第 %d 项没有 engine", i+1)
 		}
 		if e.URL == "" {
-			return nil, fmt.Errorf("插件目录 %s 没有下载地址", e.Engine)
+			return nil, nil, fmt.Errorf("插件目录 %s 没有下载地址", e.Engine)
 		}
 		if len(e.SHA256) != 64 {
-			return nil, fmt.Errorf("插件目录 %s 的 sha256 不是 64 位十六进制", e.Engine)
+			return nil, nil, fmt.Errorf("插件目录 %s 的 sha256 不是 64 位十六进制", e.Engine)
 		}
 		if _, err := hex.DecodeString(e.SHA256); err != nil {
-			return nil, fmt.Errorf("插件目录 %s 的 sha256 非法：%w", e.Engine, err)
+			return nil, nil, fmt.Errorf("插件目录 %s 的 sha256 非法：%w", e.Engine, err)
 		}
 		if len(e.Args) == 0 {
 			e.Args = []string{e.Engine}
@@ -138,24 +307,56 @@ func parsePluginCatalog(data []byte, requireAttestation ...bool) ([]catalogEntry
 		// only — a non-v1 protocol version is refused here so a plugin cannot
 		// enter the market claiming an unsupported protocol.
 		if e.ProtocolVersion != nil && *e.ProtocolVersion != 1 {
-			return nil, fmt.Errorf("插件目录 %s 声明了协议版本 %d，市场只接受 v1", e.Engine, *e.ProtocolVersion)
+			return nil, nil, fmt.Errorf("插件目录 %s 声明了协议版本 %d，市场只接受 v1", e.Engine, *e.ProtocolVersion)
 		}
 		if e.DbcoreMinVersion != "" && !validSemver(e.DbcoreMinVersion) {
-			return nil, fmt.Errorf("插件目录 %s 的 dbcoreMinVersion %q 不是合法版本号", e.Engine, e.DbcoreMinVersion)
+			return nil, nil, fmt.Errorf("插件目录 %s 的 dbcoreMinVersion %q 不是合法版本号", e.Engine, e.DbcoreMinVersion)
 		}
 		for _, eng := range e.Engines {
 			if strings.TrimSpace(eng) == "" {
-				return nil, fmt.Errorf("插件目录 %s 的 engines 含空引擎名", e.Engine)
+				return nil, nil, fmt.Errorf("插件目录 %s 的 engines 含空引擎名", e.Engine)
 			}
 		}
 		// v4 #13：信任包结构校验。缺省时按 UNSIGNED 处理，只有在兼容窗口关闭后
 		// （strict=true）才拒收；一旦声明则字段必须齐全、摘要格式合法。
 		if err := validateCatalogAttestation(e.Attestation, strict, e.Engine); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out = append(out, e)
 	}
-	return out, nil
+	return out, marketComps, nil
+}
+
+// validatePluginComponent 校验 market 形状里的 plugin 条目（engine/url/sha256
+// 必填，manifest 不得出现）。
+func validatePluginComponent(c catalogComponent, strict bool, where string) error {
+	if strings.TrimSpace(c.Engine) == "" {
+		return fmt.Errorf("%s：plugin 条目没有 engine（兼容旧目录的必填字段）", where)
+	}
+	if c.URL == "" {
+		return fmt.Errorf("%s：没有下载地址", where)
+	}
+	if len(c.SHA256) != 64 {
+		return fmt.Errorf("%s：sha256 不是 64 位十六进制", where)
+	}
+	if _, err := hex.DecodeString(c.SHA256); err != nil {
+		return fmt.Errorf("%s：sha256 非法：%w", where, err)
+	}
+	if c.Manifest != nil {
+		return fmt.Errorf("%s：plugin 条目不得携带 manifest（manifest 随二进制走，不随目录）", where)
+	}
+	if c.ProtocolVersion != nil && *c.ProtocolVersion != 1 {
+		return fmt.Errorf("%s：声明了协议版本 %d，市场只接受 v1", where, *c.ProtocolVersion)
+	}
+	if c.DbcoreMinVersion != "" && !validSemver(c.DbcoreMinVersion) {
+		return fmt.Errorf("%s：dbcoreMinVersion %q 不是合法版本号", where, c.DbcoreMinVersion)
+	}
+	for _, eng := range c.Engines {
+		if strings.TrimSpace(eng) == "" {
+			return fmt.Errorf("%s：engines 含空引擎名", where)
+		}
+	}
+	return validateCatalogAttestation(c.Attestation, strict, where)
 }
 
 // sha256DigestPattern 是 L0 契约中 sha256:<64 位小写十六进制> 的统一形状。

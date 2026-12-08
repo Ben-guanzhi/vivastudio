@@ -14,8 +14,8 @@ github.com/AzureAD/microsoft-authentication-library-for-go v1.8.0 h1:Nljr4q1GRA/
 github.com/AzureAD/microsoft-authentication-library-for-go v1.8.0/go.mod h1:Y33QHnf0FfdVewFFISOGe20mkZbxX4H839o955/PoeI=
 github.com/Ben-guanzhi/dbcore v0.20.1 h1:DM8oyGgOnOTdTJ9GlrcRk0BPFDWPCZTB+vM6W/QBBkM=
 github.com/Ben-guanzhi/dbcore v0.20.1/go.mod h1:3rDtY6UcrNsNBUzwXAwnm9dBqUvcJUzaGmKDfhwyK7U=
-github.com/Ben-guanzhi/host-sdk v1.4.0 h1:n5QnszMLY0wdlOxf1Cu670YNyKphx+rMSRYQpws2xGQ=
-github.com/Ben-guanzhi/host-sdk v1.4.0/go.mod h1:vRNiki4d5gEQ+e/7RUqt8p7toUQTNtSpSlANQUQmxwQ=
+github.com/Ben-guanzhi/host-sdk v1.4.0 h1:vDHtu087cSSOo13qDgW8jXYw9tw87iRI4ic+cWXKnkw=
+github.com/Ben-guanzhi/host-sdk v1.4.0/go.mod h1:OfFXhCJFlZom3i01warasqHCIhG3r70ISLyM6uAHYAI=
 github.com/Ben-guanzhi/plugin-runtime v0.1.1 h1:K1kLFlZ5UM7VOjTXYFa1pGSUzUyk1lwMuwQhCG8Ddp4=
 github.com/Ben-guanzhi/plugin-runtime v0.1.1/go.mod h1:PZX5UMz+KLtYcDv8AoJ4sQKqtheTAoJw3HQ5jlsrXFk=
 github.com/Ben-guanzhi/workspace-spec/gen/go/spec v0.10.0 h1:NCLBUW5fvZhSs5p652dCiD8YGGFvVunJ6XmYu8ko8m0=

@@ -4,10 +4,13 @@ VivaStudio 不使用 Eclipse 插件市场（架构不同、投入产出比低）
 
 ## 目录格式
 
+（T5.1 起支持 market 形状：`components[]` 按 `kind` 判别分发类型。旧的 `plugins[]` 形状继续可用。）
+
 ```json
 {
-  "plugins": [
+  "components": [
     {
+      "kind": "plugin",
       "engine": "postgres",
       "version": "1.0.0",
       "os": "windows",
@@ -16,13 +19,9 @@ VivaStudio 不使用 Eclipse 插件市场（架构不同、投入产出比低）
       "sha256": "<64 位十六进制>"
     },
     {
-      "engine": "mysql",
-      "version": "1.0.0",
-      "os": "",
-      "arch": "",
-      "url": "https://your-host.example/plugins/viva-sqlplugin-mysql-1.0.0",
-      "sha256": "<64 位十六进制>",
-      "args": ["mysql"]
+      "kind": "extension",
+      "metadata": { "id": "com.bengz.ext.ddl-viewer", "name": "DDL Viewer", "version": "1.2.0", "vendor": "bengz", "license": "Apache-2.0" },
+      "manifest": { "apiVersion": "extension/v1alpha1", "kind": "extension", "...": "见 L0 extension-manifest.schema.json" }
     }
   ]
 }
@@ -32,12 +31,24 @@ VivaStudio 不使用 Eclipse 插件市场（架构不同、投入产出比低）
 
 | 字段 | 必填 | 含义 |
 |---|---|---|
-| `engine` | 是 | 引擎标识（小写；如 `postgres` / `mysql` / `dm`） |
-| `version` | 否 | 版本；同引擎多版本时取最大的一个 |
-| `os` / `arch` | 否 | 目标平台；留空表示任意平台。客户端只显示与本机匹配且版本最新的构建 |
-| `url` | 是 | 构建下载地址（HTTP/HTTPS） |
-| `sha256` | 是 | 下载文件的 SHA-256（**64 位十六进制**）；不匹配即拒绝安装 |
+| `kind` | 是 | 分发类型：`plugin`（进程外二进制，可下载）或 `extension`（进程内，随宿主编译，不可下载） |
+| `engine` | 是（plugin） | 引擎标识（小写；如 `postgres` / `mysql` / `dm`） |
+| `metadata` | 是（extension） | `{id, name, version, vendor, license}`；同一 `id` 的多个条目归为一个版本历史 |
+| `manifest` | 是（extension） | L0 契约 `extension-manifest.schema.json` 的 ExtensionManifest：入口点、权限（封闭词表）、卸载策略 |
+| `version` | 否（plugin）/ 是（extension，在 metadata 里） | 版本；同引擎多版本时取最大的一个 |
+| `os` / `arch` | 否 | 目标平台；留空表示任意平台。客户端只显示与本机匹配且版本最新的构建（仅 plugin） |
+| `url` | 是（plugin） | 构建下载地址（HTTP/HTTPS） |
+| `sha256` | 是（plugin） | 下载文件的 SHA-256（**64 位十六进制**）；不匹配即拒绝安装 |
 | `args` | 否 | 传给插件的 argv；留空默认 `[engine]`，即通用 SQL 插件的约定 |
+| `channel` | 否 | `stable`（默认）/ `beta`；beta 仅开发者预览，校验标准不降低 |
+
+**两种类型的硬约束**（违反即整目录拒绝）：
+
+- plugin 条目必须带 `url` + `sha256`，不得带 `manifest`（manifest 随二进制走，不随目录）；
+- extension 条目必须带 `manifest`（runtime=inproc、impl 前缀一致、requires.optional=true、权限在封闭词表内），不得带 `url`/`sha256`——扩展随宿主编译，不是下载件；
+- extension 不按平台过滤（它在哪跑取决于宿主构建），plugin 按平台过滤只列本机可运行的最新构建。
+
+扩展条目在市场界面里不可下载：列表展示名称/版本/类型徽章，点「详情」看版本历史（newest first）与权限（如实列出，未声明即无——ADR-001 R8）。
 
 ## 构建插件
 

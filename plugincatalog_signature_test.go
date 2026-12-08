@@ -72,7 +72,7 @@ func TestEd25519VerifierAcceptsAndRefuses(t *testing.T) {
 
 	artifact := []byte("plugin bytes")
 	env := signer.Sign(artifact, []byte(`{"builder":"ci"}`))
-	entries, err := parsePluginCatalog([]byte(signedCatalog(t, artifact, env)), true)
+	entries, _, err := parsePluginCatalog([]byte(signedCatalog(t, artifact, env)), true)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestEd25519VerifierRefusesUnknownKey(t *testing.T) {
 
 	env := signer.Sign([]byte("x"), []byte("{}"))
 	env.KeyID = "intruder"
-	entries, err := parsePluginCatalog([]byte(signedCatalog(t, []byte("x"), env)), true)
+	entries, _, err := parsePluginCatalog([]byte(signedCatalog(t, []byte("x"), env)), true)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

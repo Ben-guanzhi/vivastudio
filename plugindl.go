@@ -110,26 +110,27 @@ func downloadPlugin(ctx context.Context, client *http.Client, e catalogEntry, di
 }
 
 // fetchPluginCatalog downloads and parses the catalog document.
-func fetchPluginCatalog(ctx context.Context, client *http.Client, url string) ([]catalogEntry, error) {
+// T5.1：返回 (可下载的 plugin 条目, market 形状的全部组件含 extension)。
+func fetchPluginCatalog(ctx context.Context, client *http.Client, url string) ([]catalogEntry, []catalogComponent, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("构造请求：%w", err)
+		return nil, nil, fmt.Errorf("构造请求：%w", err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("读取插件目录 %s：%w", url, err)
+		return nil, nil, fmt.Errorf("读取插件目录 %s：%w", url, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("读取插件目录 %s：服务器返回 %s", url, resp.Status)
+		return nil, nil, fmt.Errorf("读取插件目录 %s：服务器返回 %s", url, resp.Status)
 	}
 	// Cap the document: a catalog is a list, not a payload.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, fmt.Errorf("读取插件目录：%w", err)
+		return nil, nil, fmt.Errorf("读取插件目录：%w", err)
 	}
 	return parsePluginCatalog(data)
 }

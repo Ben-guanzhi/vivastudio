@@ -67,3 +67,42 @@ func TestPluginProvenanceTextMissingFieldsShowDash(t *testing.T) {
 		t.Fatalf("missing fields must show a dash: %q", got)
 	}
 }
+
+// ---- T5.1：扩展条目详情（版本历史 + 权限） ----
+
+func TestExtensionDetailTextNoPermissionsHonest(t *testing.T) {
+	// 权限未声明即无——ADR-001 R8：如实写「无（默认拒绝）」，不冒充有权限。
+	_, comps, err := parsePluginCatalog([]byte(`{"components":[
+		{"kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		   "spec":{"runtime":"inproc","entrypoints":[{"type":"sql-action","id":"x","impl":"inproc:p#F"}],"uninstall":{"dataPolicy":"no-user-data","requiresNoActiveConnection":false}}}}
+	]}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got := extensionDetailText(comps[0], comps)
+	if !strings.Contains(got, "无（默认拒绝）") {
+		t.Errorf("undeclared permissions must be honest: %q", got)
+	}
+	if strings.Contains(got, "net:") {
+		t.Errorf("undeclared permission must not be invented: %q", got)
+	}
+}
+
+func TestExtensionDetailTextShowsEntrypoints(t *testing.T) {
+	_, comps, err := parsePluginCatalog([]byte(`{"components":[
+		{"kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		 "manifest":{"apiVersion":"extension/v1alpha1","kind":"extension","metadata":{"id":"com.bengz.ext.a","name":"A","version":"1.0.0","vendor":"v","license":"MIT"},
+		   "spec":{"runtime":"inproc","entrypoints":[{"type":"sql-action","id":"x","impl":"inproc:p#F"},{"type":"log-sink","id":"y","impl":"inproc:q#G"}],"permissions":["ui:notify"],"uninstall":{"dataPolicy":"no-user-data","requiresNoActiveConnection":false}}}}
+	]}`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got := extensionDetailText(comps[0], comps)
+	if !strings.Contains(got, "sql-action") || !strings.Contains(got, "log-sink") {
+		t.Errorf("entrypoints missing:\n%s", got)
+	}
+	if !strings.Contains(got, "ui:notify") {
+		t.Errorf("declared permission missing:\n%s", got)
+	}
+}
