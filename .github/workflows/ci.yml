@@ -44,7 +44,13 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: '1.27.x'
+
+      - name: Viva local parity
+        # AGENTS.md 规则 1 的白名单是有条件的：viva-local/ 须与上游逐文件哈希
+        # 一致，只有改动清单列出的文件可以不同。这一步把那句话变成可执行检查，
+        # 否则有人夹带一句无关改动，例外就悄悄不再「最小」而无人察觉。
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File check-viva-parity.ps1
 
       - name: Build
         run: go build ./...
@@ -63,6 +69,10 @@ jobs:
         run: go test -race -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder" ./...
 
       - name: Viva vet
+        # 跑的是**上游** viva CLI 而非 ./viva-local：分叉按规则 1 保持最小，
+        # 不含 cmd/，供不出这个工具。分叉的 7 处改动都是渲染钩子（PaintLine /
+        # TableRowTinter / HeaderTooltips 等），vet 与 package 不走渲染路径，
+        # 用上游工具不影响判定；上面的 parity 步骤另行守住分叉本身。
         run: go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 
       - name: Build bundled SQL plugin
