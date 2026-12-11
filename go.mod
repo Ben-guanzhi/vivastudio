@@ -2,6 +2,8 @@ module github.com/Ben-guanzhi/vivastudio
 
 go 1.27.3
 
+toolchain go1.27.4
+
 require (
 	github.com/Ben-guanzhi/dbcore v0.21.0
 	github.com/Ben-guanzhi/host-sdk v1.4.0
