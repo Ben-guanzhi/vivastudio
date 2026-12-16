@@ -17,7 +17,7 @@ VivaStudio 是一个用 Go + Viva（GPU 桌面 UI 框架）编写的通用数据
 
 ## 依赖
 
-- `github.com/Ben-guanzhi/dbcore`（versioned require；本地联调靠工作区 `go.work`）
+- `github.com/Ben-guanzhi/dbcore`（versioned require；本地联调靠模块缓存 / CI 凭证）
 - `vivaui/viva`（本地 UI 框架）
 
 ## 远程
