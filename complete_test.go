@@ -156,7 +156,10 @@ func TestCurrentStatement(t *testing.T) {
 }
 
 func TestHistoryFilterRecentByConn(t *testing.T) {
-	h := newHistory("")
+	// A temp dir, not "": append() persists, and an empty path resolves to
+	// history.jsonl in the process's working directory — the test used to
+	// write SELECT 1/2/3 into the repo root.
+	h := newHistory(filepath.Join(t.TempDir(), "history.jsonl"))
 	h.append(historyEntry{At: time.Now(), Conn: "a", SQL: "SELECT 1"})
 	h.append(historyEntry{At: time.Now(), Conn: "b", SQL: "SELECT 2"})
 	h.append(historyEntry{At: time.Now(), Conn: "a", SQL: "SELECT 3"})

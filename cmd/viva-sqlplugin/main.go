@@ -67,7 +67,7 @@ func main() {
 	fmt.Fprintln(out, string(banner))
 	_ = out.Flush()
 
-	srv := &server{kind: kind, engine: engine, conns: map[string]*dbcore.Driver{}}
+	srv := &server{kind: kind, engine: engine, conns: map[string]*dbcore.Driver{}, scopes: map[string]string{}}
 	in := bufio.NewReader(os.Stdin)
 	var wmu sync.Mutex
 	for {
@@ -116,6 +116,9 @@ type server struct {
 	kind   dbcore.DatabaseKind
 	engine string
 	conns  map[string]*dbcore.Driver
+	// scopes is the catalog scope each connection's list queries must name.
+	// See catalogScope for why the wire's empty schema is not enough.
+	scopes map[string]string
 }
 
 func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
@@ -179,6 +182,7 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		id := fmt.Sprintf("c%d", time.Now().UnixNano())
 		s.mu.Lock()
 		s.conns[id] = &drv
+		s.scopes[id] = catalogScope(spec)
 		s.mu.Unlock()
 		send(plugindriver.OpenResult{ConnID: id, Server: "Viva SQL Plugin (" + s.engine + ")"}, "", "")
 
@@ -188,6 +192,7 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 			_ = (*d).Close()
 		}
 		s.conns = map[string]*dbcore.Driver{}
+		s.scopes = map[string]string{}
 		s.mu.Unlock()
 		send(nil, "", "")
 		os.Exit(0)
@@ -216,11 +221,14 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		}
 		// The tables of the connection's default scope: the database MySQL
 		// connected to, the schema PG's current_schema resolves, the MSSQL
-		// default. The kernel resolves an empty schema name to that scope,
-		// and its bare names are exactly what the browse and query paths can
-		// address — a cross-schema flattening would return names the
+		// default. Its bare names are exactly what the browse and query paths
+		// can address — a cross-schema flattening would return names the
 		// protocol has no way to qualify.
-		tables, err := sqlD.ListTables(ctx, "")
+		//
+		// The kernel's wire carries no schema, and "" is only a valid spelling of
+		// "the default scope" for some drivers; catalogScope substitutes it for the
+		// ones where it silently matches nothing (DuckDB, ClickHouse, Trino).
+		tables, err := sqlD.ListTables(ctx, s.scopeOf(req))
 		if err != nil {
 			fail(err)
 			return
@@ -245,7 +253,7 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		}
 		var ref plugindriver.ConnTableRef
 		_ = json.Unmarshal(req.Params, &ref)
-		cols, err := sqlD.ListColumns(ctx, "", ref.Table)
+		cols, err := sqlD.ListColumns(ctx, s.scopeOf(req), ref.Table)
 		if err != nil {
 			fail(err)
 			return
@@ -675,6 +683,70 @@ func (s *server) closeConn(id string) {
 		_ = (*d).Close()
 		delete(s.conns, id)
 	}
+	delete(s.scopes, id)
+}
+
+// scopeOf reads the connection id out of a request and returns that
+// connection's catalog scope ("" for the engines that resolve it themselves).
+func (s *server) scopeOf(req plugindriver.Request) string {
+	var p plugindriver.ConnRef
+	_ = json.Unmarshal(req.Params, &p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.scopes[p.ConnID]
+}
+
+// catalogScope is the scope a connection's catalog queries must name explicitly.
+//
+// The kernel's connection-oriented wire sends NO schema for ListTables and a
+// table name only for ListColumns (plugindriver/conndriver.go:387 and :395 —
+// ConnRef has just an id, ConnTableRef just table+id). Passing "" down to the
+// driver works for the engines whose ListX resolves an empty name to the
+// connection's default (PostgreSQL's current_schema, MySQL's current database,
+// MSSQL's dbo, Oracle's login schema, DM8's login schema). It does NOT work for
+// three engines, measured on live servers 2026-12-16:
+//
+//   - DuckDB: information_schema.tables filtered on an EMPTY table_schema returns
+//     no rows. Its default scope is "main".
+//   - ClickHouse: system.tables filtered on an EMPTY database returns no rows. Its
+//     scope is the connection's database ("default" here).
+//   - Trino: ListTables REQUIRES a catalog ("trino: 需要一个 catalog 名") and
+//     builds `catalog.information_schema.columns`, so "" cannot even run.
+//
+// All three then reported an empty catalog — structure panel, designer draft and
+// grid editing all dead — while the same live server plainly had the table. This
+// plugin is where the scope is still known (it opened the connection), so it
+// substitutes it instead of forwarding the empty name.
+//
+// Engines not listed here keep "" — changing what they receive would be an
+// unmeasured change to paths that already work.
+func catalogScope(spec dbcore.ConnSpec) string {
+	switch spec.Kind {
+	case dbcore.KindDuckDB:
+		// DuckDB's default schema. Its catalog has no per-connection schema to
+		// resolve, and "main" is where an unqualified CREATE lands.
+		return "main"
+	case dbcore.KindClickHouse:
+		// The database the connection opened (the kernel reads it from the DSN's
+		// path); "default" is ClickHouse's own default when the DSN omits it.
+		if db := strings.TrimSpace(spec.Database); db != "" {
+			return db
+		}
+		return "default"
+	case dbcore.KindTrino:
+		// Trino addresses "catalog" or "catalog.schema"; the kernel puts the
+		// catalog in Database and the schema in Params["schema"].
+		cat := strings.TrimSpace(spec.Database)
+		sch := strings.TrimSpace(spec.Params["schema"])
+		if cat == "" {
+			return "" // nothing to name: let the driver report its own error
+		}
+		if sch != "" {
+			return cat + "." + sch
+		}
+		return cat
+	}
+	return ""
 }
 
 // connSpec translates the host's connection params into the kernel's spec.

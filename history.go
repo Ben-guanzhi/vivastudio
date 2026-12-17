@@ -315,41 +315,6 @@ func filterRows(rows [][]string, columns int, query string) [][]string {
 	return out
 }
 
-// sqlOf renders a result as INSERT statements (round-trippable data export).
-// NULL becomes NULL; everything else is a quoted literal — SQLite (the one
-// built-in dialect) coerces text back into numeric columns on insert.
-func sqlOf(res *resultView, table string) []byte {
-	var sb strings.Builder
-	t := table
-	if t == "" {
-		t = "exported"
-	}
-	for _, row := range res.Rows {
-		sb.WriteString("INSERT INTO " + t + " (")
-		for i, col := range res.Columns {
-			if i > 0 {
-				sb.WriteString(", ")
-			}
-			sb.WriteString(col)
-		}
-		sb.WriteString(") VALUES (")
-		for i, cell := range row {
-			if i > 0 {
-				sb.WriteString(", ")
-			}
-			if cell == NULLMark {
-				sb.WriteString("NULL")
-			} else {
-				sb.WriteString("'")
-				sb.WriteString(strings.ReplaceAll(cell, "'", "''"))
-				sb.WriteString("'")
-			}
-		}
-		sb.WriteString(");\n")
-	}
-	return []byte(sb.String())
-}
-
 // markdownOf renders the result as a GitHub-flavored Markdown table: the
 // columns as the header row, every cell escaped for pipes so a value cannot
 // break the table's shape.

@@ -119,17 +119,17 @@ func generateMigrationSQL(diff schemaDiff, dialect string) migrationScript {
 			// The column exists only on the right (the target): the source
 			// does not have it, so the migration drops it.
 			out.Statements = append(out.Statements, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;",
-				designerTableName("", c.Table), designerIdent(c.Column)))
+				designerTableName("", c.Table, dialect), designerIdent(c.Column, dialect)))
 			out.Columns++
 		case "only-left":
 			// The column exists only on the left (the source): add it to
 			// the target.
-			def := designerIdent(c.Column)
+			def := designerIdent(c.Column, dialect)
 			if c.LeftType != "" {
 				def += " " + c.LeftType
 			}
 			out.Statements = append(out.Statements, fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s;",
-				designerTableName("", c.Table), def))
+				designerTableName("", c.Table, dialect), def))
 			out.Columns++
 		case "type-changed":
 			if isSQLite {
@@ -139,10 +139,10 @@ func generateMigrationSQL(diff schemaDiff, dialect string) migrationScript {
 			}
 			if isMySQL {
 				out.Statements = append(out.Statements, fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s;",
-					designerTableName("", c.Table), designerIdent(c.Column), c.LeftType))
+					designerTableName("", c.Table, dialect), designerIdent(c.Column, dialect), c.LeftType))
 			} else {
 				out.Statements = append(out.Statements, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE %s;",
-					designerTableName("", c.Table), designerIdent(c.Column), c.LeftType))
+					designerTableName("", c.Table, dialect), designerIdent(c.Column, dialect), c.LeftType))
 			}
 			out.Columns++
 		}
@@ -152,7 +152,7 @@ func generateMigrationSQL(diff schemaDiff, dialect string) migrationScript {
 		case "only-left":
 			// Only in the source: the target must drop it.
 			out.Statements = append(out.Statements, fmt.Sprintf("DROP TABLE %s;",
-				designerTableName("", t.Name)))
+				designerTableName("", t.Name, dialect)))
 			out.Added++
 		case "only-right":
 			// Only in the target: the source has no such table. Creating it
@@ -228,7 +228,7 @@ func addForeignKeyDDL(kind, table, name string, _ string, columns []string, targ
 		return tr("-- 目标库多出的外键 ") + name + " → " + target + tr("：需用结构页的「外键」标签重建")
 	}
 	return fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s;",
-		designerTableName("", table), designerIdent(name), strings.Join(columns, ", "), target)
+		designerTableName("", table, kind), designerIdent(name, kind), strings.Join(columns, ", "), target)
 }
 
 // renderMigrationSQL renders the migration script as SQL text with a header

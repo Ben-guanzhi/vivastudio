@@ -30,6 +30,11 @@ import (
 	"github.com/Ben-guanzhi/dbcore/dberror"
 	"github.com/Ben-guanzhi/dbcore/plugindriver"
 	_ "github.com/Ben-guanzhi/dbcore/sqlite"
+	// Redis is the second built-in engine (CLAUDE.md §2: 宿主进程直连): the
+	// factory registration lives in this package's init, so without the
+	// blank import openConnection(kind=redis) fails with "no factory for
+	// redis" — the engine was declared built-in but never linked.
+	_ "github.com/Ben-guanzhi/dbcore/redis"
 	"github.com/Ben-guanzhi/dbcore/sqltext"
 )
 
@@ -117,6 +122,17 @@ type resultView struct {
 	// kernel's TotalFound): the pager shows "共约 N 页" instead of guessing
 	// by page fullness. Zero when the count was skipped or refused.
 	TotalEst int64
+	// Dialect names the engine this result came from, in the kernel's spelling
+	// ("" when no connection was involved). The SQL exporter needs it: whether
+	// a literal's backslash is an escape, and how an identifier is quoted, are
+	// dialect facts — see sqlexport.go.
+	Dialect string
+	// NoBackslashEscapes is the one engine setting that overrides its dialect's
+	// own answer: MySQL's NO_BACKSLASH_ESCAPES makes \ a plain character for that
+	// session. It can only ever turn the behaviour OFF, so a view can never claim
+	// to escape on an engine that does not. It rides the view rather than the
+	// connection because an export task runs after the user may have closed it.
+	NoBackslashEscapes bool
 }
 
 // rowCap bounds a materialized result so a stray SELECT * cannot exhaust
@@ -158,6 +174,11 @@ type dbConn struct {
 	// exportCap is how many rows a streamed result may hold (0 = the
 	// default). It comes from the settings when the connection opens.
 	exportCap int
+	// noBackslashEscapes is MySQL's NO_BACKSLASH_ESCAPES for this session, read
+	// at connect time and stamped onto every view this connection produces. Only
+	// MySQL can flip its dialect's default, so only MySQL is asked; the rest are
+	// constants of their dialect (sqlexport.go).
+	noBackslashEscapes bool
 
 	mu   sync.Mutex
 	ctx  context.Context
@@ -208,6 +229,19 @@ func openConnection(ctx context.Context, p connProfile, password, sshPassword, p
 	if stmt := isolationSetSQL(p.Isolation, p.Kind); stmt != "" {
 		if _, serr := c.execOne(ctx, stmt); serr != nil {
 			log.Printf("[connect] isolation level not applied: %v", serr)
+		}
+	}
+	// MySQL is the one engine whose session can override its dialect's answer:
+	// NO_BACKSLASH_ESCAPES makes \ a plain character. So it is the one engine
+	// asked. A wrong guess here silently changes the bytes an exported file
+	// stores (sqlexport.go), which is why the setting is read rather than
+	// assumed. If the read fails the field stays false, leaving MySQL on its
+	// dialect default — escaping on, verified on a default 8.4 instance.
+	if kernelKind(p.Kind) == string(dbcore.KindMySQL) {
+		if v, merr := c.execOne(ctx, "SELECT @@sql_mode"); merr == nil && len(v.Rows) > 0 && len(v.Rows[0]) > 0 {
+			c.noBackslashEscapes = strings.Contains(strings.ToUpper(v.Rows[0][0]), "NO_BACKSLASH_ESCAPES")
+		} else if merr != nil {
+			log.Printf("[connect] sql_mode not read, export escaping uses the MySQL default: %v", merr)
 		}
 	}
 	return c, nil
@@ -433,6 +467,53 @@ func (c *dbConn) runScriptWith(ctx context.Context, sqlText string, exec func(co
 // connection, so no statement that writes may reach the server.
 var errReadOnly = errors.New(tr("此连接是只读的，写语句被拒绝"))
 
+// runScriptBound runs a list of pre-built statements, each with its own bound
+// values — the grid's row-level DML (add/delete/batch/cell/paste). Unlike the
+// editor's :name path, the statements are already shaped (the caller built the
+// SQL and the args together), so no splitting or scanning happens here: a
+// value like ":x" or ";" is data, never structure. execOneArgs binds each and
+// rewrites its `?` to the target dialect's marker.
+func (c *dbConn) runScriptBound(ctx context.Context, stmts []boundStmt) ([]*resultView, []messageLine, error) {
+	var messages []messageLine
+	var views []*resultView
+	if len(stmts) == 0 {
+		return nil, nil, errors.New("没有可执行的语句")
+	}
+	start := time.Now()
+	for i, s := range stmts {
+		if ctx.Err() != nil {
+			messages = append(messages, messageLine{Kind: "error", Text: "已取消", Elapsed: time.Since(start)})
+			return views, messages, ctx.Err()
+		}
+		oneStart := time.Now()
+		res, err := c.execOneArgs(ctx, s.SQL, s.Args...)
+		switch {
+		case err != nil:
+			messages = append(messages, messageLine{
+				Kind: "error", Text: fmt.Sprintf("#%d %v", i+1, err), Elapsed: time.Since(oneStart),
+				StmtIndex: i,
+			})
+			return views, messages, err
+		case len(res.Columns) == 0:
+			messages = append(messages, messageLine{
+				Kind:      "ok",
+				Text:      fmt.Sprintf("#%d OK，%d 行受影响", i+1, res.Affected),
+				Elapsed:   time.Since(oneStart),
+				StmtIndex: i,
+			})
+		default:
+			messages = append(messages, messageLine{
+				Kind:      "ok",
+				Text:      fmt.Sprintf("#%d %d 行", i+1, len(res.Rows)),
+				Elapsed:   time.Since(oneStart),
+				StmtIndex: i,
+			})
+			views = append(views, res)
+		}
+	}
+	return views, messages, nil
+}
+
 // refuseWriteOnReadOnly returns errReadOnly when this connection is
 // read-only and the statement is a write. Read statements pass unchanged.
 func (c *dbConn) refuseWriteOnReadOnly(sql string) error {
@@ -573,6 +654,14 @@ func (c *dbConn) execOneArgs(ctx context.Context, sql string, args ...dbcore.Val
 			return c.streamQuery(ctx, sql, nil)
 		}
 	}
+	// The kernel's Execute does NOT translate placeholder markers: a `?`
+	// reaches PostgreSQL as a literal question mark (pgx wants `$n`), SQL
+	// Server and Oracle/DM likewise reject it. The host owns this one dialect
+	// fact so EVERY bound path — grid DML, CSV import, database sync, search —
+	// speaks the target's native marker instead of assuming SQLite/MySQL's `?`.
+	if len(args) > 0 {
+		sql = bindPlaceholders(sql, c.dialectName())
+	}
 	var res *dbcore.QueryResult
 	var err error
 	if tx != nil {
@@ -592,7 +681,27 @@ func (c *dbConn) execOneArgs(ctx context.Context, sql string, args ...dbcore.Val
 		}
 		return nil, err
 	}
-	return viewOf(res), nil
+	return c.stampDialect(viewOf(res)), nil
+}
+
+// bindPlaceholders rewrites a statement's `?` markers into the target
+// dialect's native placeholder, for a statement that carries bound values.
+//
+// The kernel's Execute passes the text to the driver unchanged, and the
+// drivers disagree: SQLite and MySQL bind `?`, PostgreSQL wants `$n`, SQL
+// Server wants `@pn`, Oracle/DM want `:n`. Building every statement with `?`
+// and rewriting here keeps one shape at the call sites while each engine gets
+// the marker it accepts — otherwise a bound write silently fails on the
+// non-`?` engines (the host's own syncdb path had exactly this hole).
+//
+// A dialect whose marker already is `?` returns the text untouched, so the
+// common case pays nothing. Quoted text and comments are not rewritten: the
+// kernel's extractor skips them, so a `?` inside a string literal stays data.
+func bindPlaceholders(sql, dialect string) string {
+	if sqltext.Placeholder(dialect, 1) == "?" {
+		return sql
+	}
+	return sqltext.RewritePlaceholders(sql, sqltext.ExtractParams(sql), dialect)
 }
 
 // execOne runs one unparameterized statement (the editor path's default).
@@ -670,6 +779,10 @@ func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultV
 	}
 	v := &resultView{}
 	start := time.Now()
+	// The engine's own facts ride the view from the first batch: an export may
+	// run after this connection is closed, and the literal form depends on them.
+	v.Dialect = c.dialectName()
+	v.NoBackslashEscapes = c.noBackslashEscapes
 	// Only a plugin can fail before the first batch: its process predates
 	// the wire protocol's streaming method and answers "unknown method".
 	// The kernel's fallback retries one spelling, but an old enough plugin
@@ -707,6 +820,16 @@ func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultV
 				// from the four letters N-U-L-L. The plain String would
 				// render both the same way.
 				cells[j], _ = cellText(cell)
+				// The bytes behind a BLOB cell are kept exactly as viewOf does:
+				// without this a streamed result shows the grid its label but
+				// hands the exporter nothing to write, and a SQL export of a
+				// BLOB column would then carry a sentence instead of data.
+				if b, ok := dbcore.TryGetBlob(cell); ok {
+					if v.Blobs == nil {
+						v.Blobs = map[int][]byte{}
+					}
+					v.Blobs[len(v.Rows)*1000+j] = append([]byte(nil), b...)
+				}
 			}
 			v.Rows = append(v.Rows, cells)
 		}
@@ -730,7 +853,7 @@ func (c *dbConn) streamQuery(ctx context.Context, sql string, emit func(*resultV
 			if execErr != nil {
 				return v, execErr
 			}
-			return viewOf(res), nil
+			return c.stampDialect(viewOf(res)), nil
 		}
 		return v, err
 	}
@@ -929,11 +1052,18 @@ func textColumnsOf(headers []string) []dbcore.ColumnInfo {
 // header names are sanitized into identifiers (a CSV header like "金额（元）"
 // still becomes a legal, quoted column name).
 func (c *dbConn) createTableForImport(ctx context.Context, table string, headers []string) error {
+	dialect := c.dialectName()
+	// The generic TEXT becomes the target's own text type: on SQL Server TEXT is
+	// the deprecated NON-Unicode LOB that stored 中文 as "?? ?" (measured), and on
+	// Oracle TEXT is not a type at all (ORA-00902). syncTargetType carries the
+	// measured mapping; using it here keeps the import path from creating a table
+	// that corrupts or cannot exist.
+	textType := syncTargetType("TEXT", dialect)
 	cols := make([]string, len(headers))
 	for i, h := range headers {
-		cols[i] = dbcore.QuoteDoubleIdent(importColumnName(h, i)) + " TEXT"
+		cols[i] = sqlIdent(importColumnName(h, i), dialect) + " " + textType
 	}
-	stmt := "CREATE TABLE " + dbcore.QuoteDoubleIdent(table) + " (" + strings.Join(cols, ", ") + ")"
+	stmt := "CREATE TABLE " + sqlIdent(table, dialect) + " (" + strings.Join(cols, ", ") + ")"
 	_, err := c.execOne(ctx, stmt)
 	return err
 }
@@ -966,13 +1096,17 @@ const importChunkRows = 200
 // are a subset or a permutation of the table's still lands correctly).
 // headers is the CSV's own column-name row (positional names when the file
 // had no header).
+//
+// The VALUES bind as parameters (铁律二): a CSV cell is entirely untrusted
+// text, and the old literal path broke on a value ending in a backslash (MySQL
+// default sql_mode treats \ as an escape, so the closing quote was swallowed
+// and the next statement merged into the value). Column names come from
+// importColumnName's sanitized output, never from a cell.
 func (c *dbConn) insertCSVRows(ctx context.Context, table string, cols []dbcore.ColumnInfo, headers []string, rows [][]string) (int, error) {
 	colIndex := map[string]int{}
+	colTypes := map[string]string{}
 	for i, col := range cols {
 		colIndex[strings.ToLower(col.Name)] = i
-	}
-	colTypes := map[string]string{}
-	for _, col := range cols {
 		colTypes[strings.ToLower(col.Name)] = col.Type
 	}
 	// The CSV's usable columns: those the table actually has.
@@ -988,43 +1122,41 @@ func (c *dbConn) insertCSVRows(ctx context.Context, table string, cols []dbcore.
 	if len(names) == 0 {
 		return 0, errors.New("CSV 列与表列没有交集，无法按列名匹配")
 	}
+	// One row template: (?,?, …) for the matched columns.
+	holders := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ") + ")"
 	inserted := 0
 	for start := 0; start < len(rows); start += importChunkRows {
 		end := start + importChunkRows
 		if end > len(rows) {
 			end = len(rows)
 		}
-		var values []string
+		var tuple []string
+		var args []dbcore.Value
 		for _, row := range rows[start:end] {
-			cells := make([]string, len(positions))
+			tuple = append(tuple, holders)
 			for j, p := range positions {
 				text := ""
 				if p < len(row) {
 					text = row[p]
 				}
-				cells[j] = csvCellLiteral(text, colTypes[strings.ToLower(names[j])])
+				// An empty CSV field is NULL (a CSV cannot distinguish empty
+				// from null, and NULL is the useful reading) — the same rule
+				// the literal path had, now as a bound NULL.
+				if text == "" || text == NULLMark {
+					args = append(args, dbcore.Value{Kind: dbcore.ValNull})
+					continue
+				}
+				args = append(args, bindValue(text, colTypes[strings.ToLower(names[j])]))
 			}
-			values = append(values, "("+strings.Join(cells, ", ")+")")
 		}
-		stmt := "INSERT INTO " + dbcore.QuoteDoubleIdent(table) +
-			" (" + strings.Join(names, ", ") + ") VALUES " + strings.Join(values, ", ")
-		if _, err := c.execOne(ctx, stmt); err != nil {
+		stmt := "INSERT INTO " + sqlIdent(table, c.dialectName()) +
+			" (" + strings.Join(names, ", ") + ") VALUES " + strings.Join(tuple, ", ")
+		if _, err := c.execOneArgs(ctx, stmt, args...); err != nil {
 			return inserted, fmt.Errorf("第 %d 行附近：%w", start+1, err)
 		}
 		inserted += end - start
 	}
 	return inserted, nil
-}
-
-// csvCellLiteral renders one CSV cell as a SQL literal: an empty field is
-// NULL (a CSV cannot distinguish empty from null, and NULL is the useful
-// reading), a numeric text on a numeric column stays bare, the rest are
-// quoted strings.
-func csvCellLiteral(text, colType string) string {
-	if text == "" || text == NULLMark {
-		return "NULL"
-	}
-	return sqlLiteral(text, colType)
 }
 
 // ---- table-to-table transfer ----
@@ -1037,19 +1169,35 @@ func csvCellLiteral(text, colType string) string {
 // readTableRows reads up to limit rows of one table through the browse path,
 // flattening pages — the source half of a table-to-table transfer.
 func (c *dbConn) readTableRows(ctx context.Context, schema, table string, limit int) ([][]string, []string, error) {
+	rows, headers, _, err := c.readTableRowsView(ctx, schema, table, limit, false)
+	return rows, headers, err
+}
+
+// readTableRowsView is the same read, optionally keeping the result views so a
+// caller can reach the raw BLOB bytes. The SQL export needs them: the grid's
+// text form of a BLOB is "<blob N bytes>", and writing that sentence into an
+// export file would replace the value with a description of it.
+//
+// keepViews costs one view per page, so a transfer that only wants strings does
+// not pay it.
+func (c *dbConn) readTableRowsView(ctx context.Context, schema, table string, limit int, keepViews bool) ([][]string, []string, []*resultView, error) {
 	if limit <= 0 {
 		limit = 10000
 	}
 	const pageSize = 1000
 	var rows [][]string
 	var headers []string
+	var views []*resultView
 	for page := 1; len(rows) < limit; page++ {
 		res, err := c.browseRows(ctx, schema, table, page, pageSize, nil, nil, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if headers == nil {
 			headers = res.Columns
+		}
+		if keepViews {
+			views = append(views, res)
 		}
 		rows = append(rows, res.Rows...)
 		if len(res.Rows) < pageSize {
@@ -1059,7 +1207,7 @@ func (c *dbConn) readTableRows(ctx context.Context, schema, table string, limit 
 	if len(rows) > limit {
 		rows = rows[:limit]
 	}
-	return rows, headers, nil
+	return rows, headers, views, nil
 }
 
 // transferRows writes rows/headers into one target table inside ONE
@@ -1591,7 +1739,7 @@ func (c *dbConn) browseRows(ctx context.Context, schema, table string, page, pag
 	if err != nil {
 		return nil, err
 	}
-	v := viewOf(&dbcore.QueryResult{Columns: res.Columns, Rows: res.Rows})
+	v := c.stampDialect(viewOf(&dbcore.QueryResult{Columns: res.Columns, Rows: res.Rows}))
 	v.Note = fmt.Sprintf("page %d", page)
 	if res.TotalFound {
 		v.Note = fmt.Sprintf("page %d · %d rows total", page, res.Total)
@@ -1708,6 +1856,18 @@ func viewOf(res *dbcore.QueryResult) *resultView {
 	}
 	if v.Trunc {
 		v.Note = fmt.Sprintf("first %d rows shown", rowCap)
+	}
+	return v
+}
+
+// stampDialect records which engine a result came from so the SQL exporter can
+// render literals that engine reads back unchanged (sqlexport.go). It is a
+// separate step rather than part of viewOf because viewOf is the kernel-result
+// converter and has callers with no connection to ask.
+func (c *dbConn) stampDialect(v *resultView) *resultView {
+	if v != nil {
+		v.Dialect = c.dialectName()
+		v.NoBackslashEscapes = c.noBackslashEscapes
 	}
 	return v
 }

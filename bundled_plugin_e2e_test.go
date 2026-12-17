@@ -21,15 +21,26 @@ func TestBundledPluginLaunchesAndBanners(t *testing.T) {
 	if _, err := os.Stat(bin); err != nil {
 		t.Skipf("bundled plugin not built yet: %v", t.Name())
 	}
+	// An artifact older than the plugin sources proves nothing about this
+	// checkout — testing a stale binary is a false comfort (铁律三). CI builds
+	// the plugin before the tests; locally, rebuild it with build-release.ps1
+	// (or by hand in cmd/viva-sqlplugin) to make this test run.
+	if stale, name := pluginArtifactStale(); stale {
+		t.Skipf("bundled plugin is older than %s; rebuild before running this e2e", name)
+	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// The banner wait must survive a loaded machine: this 109MB binary is
+	// cold-started while the rest of the suite runs in parallel, and Windows
+	// Defender scans it on first exec. 5s passed alone and failed in the
+	// full run — a timing assumption, not a protocol gap (铁律三).
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// StartWithOpts verifies the banner (proto/version/kind) before returning —
 	// a wrong engine or protocol fails here, exactly as the host would see.
 	proc, err := plugindriver.StartWithOpts(ctx, bin, []string{"mysql"}, plugindriver.StartOpts{
 		HideWindow:    true,
-		BannerTimeout: 5 * time.Second,
+		BannerTimeout: 20 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("plugin did not launch: %v", err)
@@ -80,4 +91,33 @@ func contains(s string, parts ...string) bool {
 		}
 	}
 	return false
+}
+
+// pluginArtifactStale reports whether the built plugin predates any file in
+// the plugin module (source, go.mod, go.sum) — and which one, so the skip
+// names the reason instead of silently skipping.
+func pluginArtifactStale() (bool, string) {
+	bin, err := os.Stat(filepath.Join("build", "vivastudio-sqlplugin.exe"))
+	if err != nil {
+		return false, ""
+	}
+	var newest time.Time
+	var name string
+	entries, err := os.ReadDir(filepath.Join("cmd", "viva-sqlplugin"))
+	if err != nil {
+		return false, ""
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(newest) {
+			newest, name = info.ModTime(), e.Name()
+		}
+	}
+	return newest.After(bin.ModTime()), name
 }

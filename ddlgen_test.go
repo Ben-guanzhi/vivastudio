@@ -123,7 +123,9 @@ func TestGenerateMigrationSQLDialects(t *testing.T) {
 	diff := diffSchemas(left, right)
 
 	my := strings.Join(generateMigrationSQL(diff, "mysql").Statements, "\n")
-	if !strings.Contains(my, `ALTER TABLE "users" MODIFY COLUMN "id" INTEGER;`) {
+	// Backticks: a live MySQL 8.4 reads "users" as a string (ERROR 1064), so the
+	// script the user replays there must quote names the server's own way.
+	if !strings.Contains(my, "ALTER TABLE `users` MODIFY COLUMN `id` INTEGER;") {
 		t.Fatalf("MySQL spelling missing:\n%s", my)
 	}
 	// SQLite cannot alter a column in place: the statement becomes a note.

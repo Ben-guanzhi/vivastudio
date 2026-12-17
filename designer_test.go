@@ -75,16 +75,31 @@ func TestDesignerDDLChangeType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, `ALTER TABLE "public"."users" ALTER COLUMN "name" TYPE VARCHAR(200);`) {
+	// The nullable draft rides a second action on the same ALTER: PostgreSQL
+	// preserves nullability through a bare TYPE change (live-measured), so the
+	// statement must say DROP NOT NULL or the preview would silently not mean
+	// what the draft says.
+	// No nullability FLIP here (basicColumns keeps name nullable), so the
+	// statement is the bare type change: PostgreSQL preserves the flag, and the
+	// flip-only rule (see designerModifyStmt) emits no redundant clause. A real
+	// flip is exercised by TestDesignerModifyStmt and the live designer test.
+	if !strings.Contains(got,
+		`ALTER TABLE "public"."users" ALTER COLUMN "name" TYPE VARCHAR(200);`) {
 		t.Fatalf("missing ALTER COLUMN TYPE:\n%s", got)
 	}
-	// Unknown dialect falls back to PG style too.
+	// Unknown dialect falls back to the bare PG-style TYPE change: the PG
+	// nullability action is measured for PostgreSQL, not for whatever engine this
+	// is, so it is not emitted there (a wrong clause would break an otherwise
+	// working statement).
 	got2, err := designerDDL("public", "users", orig, draft, "some-unknown-engine")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got2 != got {
-		t.Errorf("unknown dialect should use PG style:\n%s\n---\n%s", got, got2)
+	if !strings.Contains(got2, `ALTER COLUMN "name" TYPE VARCHAR(200);`) {
+		t.Errorf("unknown dialect lost the PG-style fallback:\n%s", got2)
+	}
+	if strings.Contains(got2, "NOT NULL") {
+		t.Errorf("unknown dialect got an unmeasured nullability action:\n%s", got2)
 	}
 }
 
@@ -157,7 +172,7 @@ func TestDesignerDDLMySQLModify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, `ALTER TABLE "app"."users" MODIFY COLUMN "name" VARCHAR(255)`) {
+	if !strings.Contains(got, "ALTER TABLE `app`.`users` MODIFY COLUMN `name` VARCHAR(255)") {
 		t.Fatalf("missing MODIFY COLUMN:\n%s", got)
 	}
 	if strings.Contains(got, "ALTER COLUMN") {

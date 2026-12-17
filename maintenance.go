@@ -33,7 +33,7 @@ type maintenanceAction struct {
 func maintenanceActions(kind string) []maintenanceAction {
 	k := kernelKind(kind)
 	var out []maintenanceAction
-	for _, a := range allMaintenanceActions() {
+	for _, a := range allMaintenanceActions(k) {
 		if a.Engines[k] {
 			out = append(out, a)
 		}
@@ -49,12 +49,16 @@ func maintenanceSupported(kind string) bool {
 // allMaintenanceActions lists every action with its engine evidence. The
 // DM8 row was settled by a live 20241022 container: SP_TAB_STAT_INIT works,
 // and ANALYZE/VACUUM/OPTIMIZE/REINDEX/CHECK are not DM syntax.
-func allMaintenanceActions() []maintenanceAction {
+// allMaintenanceActions lists every action with its engine evidence. It takes the
+// engine because the statement it builds has to quote identifiers that engine's
+// way: a live MySQL 8.4 reads a double-quoted name as a string, so
+// TRUNCATE TABLE "orders" there is a syntax error rather than a truncation.
+func allMaintenanceActions(kind string) []maintenanceAction {
 	return []maintenanceAction{
 		{
 			Label: tr("收集统计信息"),
 			Build: func(schema, table string) (string, bool) {
-				return "ANALYZE " + designerTableName(schema, table), true
+				return "ANALYZE " + designerTableName(schema, table, kind), true
 			},
 			Engines: map[string]bool{"postgres": true, "mysql": true},
 		},
@@ -73,7 +77,7 @@ func allMaintenanceActions() []maintenanceAction {
 		{
 			Label: tr("优化表"),
 			Build: func(schema, table string) (string, bool) {
-				return "OPTIMIZE TABLE " + designerTableName(schema, table), true
+				return "OPTIMIZE TABLE " + designerTableName(schema, table, kind), true
 			},
 			Engines: map[string]bool{"mysql": true},
 		},
@@ -83,7 +87,7 @@ func allMaintenanceActions() []maintenanceAction {
 				if table == "" {
 					return "REINDEX", true
 				}
-				return "REINDEX " + designerTableName(schema, table), true
+				return "REINDEX " + designerTableName(schema, table, kind), true
 			},
 			Engines: map[string]bool{"sqlite": true},
 		},
@@ -97,7 +101,7 @@ func allMaintenanceActions() []maintenanceAction {
 		{
 			Label: tr("清空表 (TRUNCATE)"),
 			Build: func(schema, table string) (string, bool) {
-				return "TRUNCATE TABLE " + designerTableName(schema, table), true
+				return "TRUNCATE TABLE " + designerTableName(schema, table, kind), true
 			},
 			Destructive: true,
 			Engines: map[string]bool{"postgresql": true, "mysql": true,

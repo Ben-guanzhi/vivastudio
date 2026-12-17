@@ -52,7 +52,7 @@ func (m *model) monitorSection(c ui.C) {
 	})
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
 		for i := 0; i < len(metrics); i += 3 {
-			row := metrics[i : minInt(i+3, len(metrics))]
+			row := metrics[i:minInt(i+3, len(metrics))]
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				for _, metric := range row {
 					value, found := monitorMetricValue(metric, m.monVars)
@@ -63,7 +63,9 @@ func (m *model) monitorSection(c ui.C) {
 						color = theme.Foreground
 					}
 					ui.Column(c).Grow(1).Gap(2).Pad(8).Radius(6).Background(theme.Card).Children(func() {
-						ui.Text(c, metric.Label).FontSize(10).Muted()
+						// M12 遗留③：标签此前直接上屏，没过 tr()——词典里
+						// 有词条也永远不生效。这里补上，否则「已翻译」是假的。
+						ui.Text(c, tr(metric.Label)).FontSize(10).Muted()
 						ui.Text(c, text).FontSize(14).Bold().Mono().Color(color)
 					})
 				}

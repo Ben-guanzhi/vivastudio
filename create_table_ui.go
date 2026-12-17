@@ -43,8 +43,14 @@ func (m *model) createTableDialog(c ui.C) {
 						ui.TextField(c, &col.Type, tr("类型"), "TEXT").Width(130)
 						ui.TextField(c, &col.Default, tr("默认值"), "").Width(120)
 						ui.Checkbox(c, &col.Nullable, tr("可空")).Clicked()
-						if ui.Checkbox(c, &col.IsPrimaryKey, tr("主键")).Clicked() {
-							col.Nullable = false // a key is never nullable
+						// The key checkbox exists only where the engine can express
+						// one: Trino's grammar has no PRIMARY KEY clause (a live 476
+						// answers `Unknown type 'KEY("id")'`), so offering it would
+						// collect input the generated statement cannot honour.
+						if keyClauseSupported(m.activeEngineKind()) {
+							if ui.Checkbox(c, &col.IsPrimaryKey, tr("主键")).Clicked() {
+								col.Nullable = false // a key is never nullable
+							}
 						}
 						if ui.Button(c, "✕").Ghost().XSmall().Tooltip(tr("移除此列")).Clicked() {
 							m.createTableCols = append(

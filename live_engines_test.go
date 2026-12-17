@@ -80,6 +80,43 @@ func liveProfile(name, kind, dsn string) (connProfile, string) {
 		p.Host, p.User, p.Database = host, user, "SYSDBA"
 		p.Port, _ = strconv.Atoi(port)
 		return p, pass
+	case "clickhouse":
+		// clickhouse://user[:pass]@host:port/db — the kernel's own live-test
+		// format (clickhouse_live_test.go's documented example).
+		u := strings.TrimPrefix(dsn, "clickhouse://")
+		cred, rest, _ := strings.Cut(u, "@")
+		user, pass, _ := strings.Cut(cred, ":")
+		hostPort, db, _ := strings.Cut(rest, "/")
+		host, port, _ := strings.Cut(hostPort, ":")
+		p.Host, p.User, p.Database = host, user, db
+		p.Port, _ = strconv.Atoi(port)
+		return p, pass
+	case "trino":
+		// http://user@host:port?catalog=C&schema=S — the kernel puts the catalog
+		// in ConnSpec.Database and the schema in Params["schema"] (trino/spec.go
+		// assembles the query parameters from exactly those two).
+		secure := strings.HasPrefix(dsn, "https://")
+		u := strings.TrimPrefix(strings.TrimPrefix(dsn, "http://"), "https://")
+		user, rest, _ := strings.Cut(u, "@")
+		hostPort, query, _ := strings.Cut(rest, "?")
+		host, port, _ := strings.Cut(hostPort, ":")
+		p.Host, p.User = host, user
+		p.Port, _ = strconv.Atoi(port)
+		if vals, err := url.ParseQuery(query); err == nil {
+			p.Database = vals.Get("catalog")
+			if s := vals.Get("schema"); s != "" {
+				p.Params = "schema=" + s
+			}
+		}
+		if secure {
+			p.SSLMode = "require"
+		}
+		return p, ""
+	case "duckdb":
+		// The address IS a file path; the plugin lifts Options["file"] back
+		// into ConnSpec.File (engines.go's plugindriverConnectParams).
+		p.File = dsn
+		return p, ""
 	}
 	return p, ""
 }

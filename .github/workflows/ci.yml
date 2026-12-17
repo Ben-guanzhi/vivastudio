@@ -58,12 +58,43 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # The plugin build moved ABOVE the tests: with it only built afterwards,
+      # build\vivastudio-sqlplugin.exe never existed while Test ran, so the
+      # bundled-plugin e2e always skipped — a green suite that never launched
+      # the real child process. Building first makes that path actually run.
+      - name: Build bundled SQL plugin
+        shell: pwsh
+        run: |
+          $env:GOWORK = 'off'
+          Push-Location cmd\viva-sqlplugin
+          go build -o ..\..\build\vivastudio-sqlplugin.exe .
+          Pop-Location
+          Remove-Item Env:GOWORK
+
       - name: Test
         # Four clipboard tests read/write the OS clipboard and are flaky on
         # headless CI runners (a race between write and read: a test reads the
         # previous test's value); they are skipped so the suite is
         # deterministic here. Run them locally.
         run: go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder" ./...
+
+      - name: Test the SQL plugin module
+        # cmd/viva-sqlplugin is a SEPARATE Go module (its own go.mod), so the
+        # root `go test ./...` never descends into it — every test in that
+        # package (catalog list dedupe, the catalog-scope substitution that makes
+        # DuckDB/ClickHouse/Trino catalogs readable) was silently never run here.
+        # A green suite that skips a whole module is the same class of false green
+        # as a plugin that was never built.
+        shell: pwsh
+        run: |
+          $env:GOWORK = 'off'
+          Push-Location cmd\viva-sqlplugin
+          go vet ./...
+          if ($LASTEXITCODE) { throw "plugin vet failed" }
+          go test -count=1 ./...
+          if ($LASTEXITCODE) { throw "plugin tests failed" }
+          Pop-Location
+          Remove-Item Env:GOWORK
 
       - name: Race
         run: go test -race -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder" ./...
@@ -74,15 +105,6 @@ jobs:
         # TableRowTinter / HeaderTooltips 等），vet 与 package 不走渲染路径，
         # 用上游工具不影响判定；上面的 parity 步骤另行守住分叉本身。
         run: go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
-
-      - name: Build bundled SQL plugin
-        shell: pwsh
-        run: |
-          $env:GOWORK = 'off'
-          Push-Location cmd\viva-sqlplugin
-          go build -o ..\..\build\vivastudio-sqlplugin.exe .
-          Pop-Location
-          Remove-Item Env:GOWORK
 
       - name: Package a release zip
         shell: pwsh

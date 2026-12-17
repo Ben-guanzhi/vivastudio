@@ -9,7 +9,7 @@ package main
 // 重要边界：本文件不做密码学。payloadType/payload/signature 仅做结构校验，
 // 真正的签名验证（cosign / in-toto）由注入的 SignatureVerifier 完成；本机
 // 实现不内置验证器。注入的验证器为 nil 时只做结构一致性检查（兼容窗口），
-// 这一点在日志/注释中明示，绝不把它宣传成"已验证签名"。
+// 这一点在日志/注释中明示，绝不把它宣传成「已验证签名」。
 
 import (
 	"context"
@@ -38,7 +38,7 @@ func (structuralSignatureVerifier) Verify(_ context.Context, bundle *catalogAtte
 		return fmt.Errorf("信任包 signature.artifactDigest %q 与下载文件 %q 不一致",
 			bundle.Signature.ArtifactDigest, artifactDigest)
 	}
-	// 结构校验在 parsePluginCatalog 已完成；这里只保证不把"未验签"说成"已验签"。
+	// 结构校验在 parsePluginCatalog 已完成；这里只保证不把「未验签」说成「已验签」。
 	return nil
 }
 
@@ -51,10 +51,15 @@ var activeSignatureVerifier SignatureVerifier
 //   - status INVALID / UNVERIFIED：一律拒绝；
 //   - status UNSIGNED：仅当 compat 允许时放行；
 //   - status VERIFIED：artifactDigest 必须等于下载文件的 sha256:<hex>，
-//     sbom / provenance 字段齐全，并交给注入的签名验证器（若有）。
+//     sbom / provenance 字段齐全，并交给传进来的签名验证器。
+//
+// verifier 为 nil 时退回进程级注入的 activeSignatureVerifier，仍为 nil 才只做
+// 结构一致性。安装路径不再走这条退路：市场专项起验证器随策略快照显式传入，
+// effect worker 不在工作线程读包级变量（plugAttestation 的同一份 race 教训，
+// 见 BUILD.md 2026-12-15）。
 //
 // artifactHash 接受 64 位 hex 或 sha256:<hex> 两种写法，统一成后者比较。
-func verifyAttestation(ctx context.Context, bundle *catalogAttestation, artifactHash, engine string, compat bool) error {
+func verifyAttestation(ctx context.Context, bundle *catalogAttestation, artifactHash, engine string, compat bool, verifier SignatureVerifier) error {
 	digest := normalizeDigest(artifactHash)
 	switch {
 	case bundle == nil || bundle.Status == "UNSIGNED":
@@ -76,7 +81,9 @@ func verifyAttestation(ctx context.Context, bundle *catalogAttestation, artifact
 		return fmt.Errorf("插件 %s 的信任包 artifactDigest %q 与下载文件 %q 不一致",
 			engine, bundle.Signature.ArtifactDigest, digest)
 	}
-	verifier := activeSignatureVerifier
+	if verifier == nil {
+		verifier = activeSignatureVerifier
+	}
 	if verifier == nil {
 		verifier = structuralSignatureVerifier{}
 	}

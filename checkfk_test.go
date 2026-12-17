@@ -20,14 +20,20 @@ func TestCreateCheckDDL(t *testing.T) {
 	if stmt != want {
 		t.Fatalf("stmt = %q", stmt)
 	}
-	// The other engines agree on the shape.
-	for _, kind := range []string{"mysql", "mssql", "oracle"} {
-		stmt, err = createCheckDDL("app", "users", d, kind)
+	// The other engines agree on the shape — each with its own identifier
+	// quoting (MySQL backticks, SQL Server brackets, Oracle ANSI): the live
+	// servers reject any other spelling (MySQL: ERROR 1064 on doubles).
+	for _, c := range []struct{ kind, want string }{
+		{"mysql", "ADD CONSTRAINT `chk_age` CHECK (age > 0)"},
+		{"mssql", "ADD CONSTRAINT [chk_age] CHECK (age > 0)"},
+		{"oracle", `ADD CONSTRAINT "chk_age" CHECK (age > 0)`},
+	} {
+		stmt, err = createCheckDDL("app", "users", d, c.kind)
 		if err != nil {
-			t.Fatalf("%s: %v", kind, err)
+			t.Fatalf("%s: %v", c.kind, err)
 		}
-		if !strings.Contains(stmt, `ADD CONSTRAINT "chk_age" CHECK (age > 0)`) {
-			t.Fatalf("%s: %q", kind, stmt)
+		if !strings.Contains(stmt, c.want) {
+			t.Fatalf("%s: %q, want %q", c.kind, stmt, c.want)
 		}
 	}
 }

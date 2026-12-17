@@ -40,8 +40,26 @@ func crossSyncPair(t *testing.T) (*dbConn, *dbConn, string) {
 	}
 	// The windowed Go toolchain drops inherited env into its test subprocess
 	// in this environment, so the DSNs and plugin paths are set here.
-	t.Setenv("VIVASTUDIO_LIVE_PG", "postgres://postgres@127.0.0.1:5432/dbcore")
-	t.Setenv("VIVASTUDIO_LIVE_MYSQL", "root:dbcore@tcp(127.0.0.1:53306)/dbcore")
+	// 2026-12-17：端口改为「环境变量优先、缺省对齐本机真机容器」。
+	// 原来把 PG 写死在 5432，而本机容器发布在 55432，这条跨引擎同步因此长期
+	// 连不上源库、只能算没跑过。VIVASTUDIO_LIVE_PG / VIVASTUDIO_LIVE_MYSQL
+	// 可整体覆盖 DSN；VIVASTUDIO_LIVE_HOST 只换主机名。
+	host := strings.TrimSpace(os.Getenv("VIVASTUDIO_LIVE_HOST"))
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if v := strings.TrimSpace(os.Getenv("VIVASTUDIO_LIVE_PG")); v != "" {
+		t.Setenv("VIVASTUDIO_LIVE_PG", v)
+	} else {
+		// 本机 dbcore-pg 的 postgres 口令是 dbcore（ddl_live_test.go 同一份凭据）；
+		// 原来这里既没端口也没口令，即使端口对上也会 SASL 认证失败。
+		t.Setenv("VIVASTUDIO_LIVE_PG", "postgres://postgres:dbcore@"+host+":55432/dbcore")
+	}
+	if v := strings.TrimSpace(os.Getenv("VIVASTUDIO_LIVE_MYSQL")); v != "" {
+		t.Setenv("VIVASTUDIO_LIVE_MYSQL", v)
+	} else {
+		t.Setenv("VIVASTUDIO_LIVE_MYSQL", "root:dbcore@tcp("+host+":53306)/dbcore")
+	}
 	plugin := `D:\tools\db\vivastudio\build\vivastudio-sqlplugin.exe`
 	t.Setenv("VIVASTUDIO_PLUGIN_POSTGRESQL", plugin+";postgresql")
 	t.Setenv("VIVASTUDIO_PLUGIN_MYSQL", plugin+";mysql")

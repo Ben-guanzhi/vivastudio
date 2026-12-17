@@ -99,8 +99,14 @@ func TestExportQueueReportsFailure(t *testing.T) {
 // TestExportQueueCancelQueuedTask cancels a task before it starts.
 func TestExportQueueCancelQueuedTask(t *testing.T) {
 	dir := t.TempDir()
-	q := newExportQueue()
-	defer q.stop()
+	// A queue WITHOUT its worker: this test pins the state transition
+	// "cancel a queued task → cancelled". With the worker running, a tiny
+	// fixture export can finish (queued → running → done) before cancelTask
+	// acquires the lock, and cancelling an already-done task is correctly a
+	// no-op — so the assertion would race the worker. The worker's own path
+	// (running → cancelled via ctx) is exercised by TestExportQueueRunsInOrder
+	// and the panel's cancel-all; this one is about the queued branch alone.
+	q := &exportQueue{done: make(chan struct{}), wake: make(chan struct{}, 1), historyLimit: 20}
 
 	id := q.add("csv", filepath.Join(dir, "a.csv"), queueFixture(), "")
 	q.cancelTask(id)
@@ -109,7 +115,7 @@ func TestExportQueueCancelQueuedTask(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("the task was not cancelled: %+v", q.snapshot())
+	t.Fatalf("the queued task was not cancelled: %+v", q.snapshot())
 }
 
 // TestExportQueueCancelAll clears the queued ones.

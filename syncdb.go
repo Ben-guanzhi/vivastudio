@@ -99,9 +99,107 @@ func pkIndexes(cols []dbcore.ColumnInfo) []int {
 	return out
 }
 
+// syncTargetType rewrites the few type names a target engine cannot store the
+// source's way. It is deliberately narrow: a declared type the target accepts is
+// passed through unchanged, because rewriting a name the server was happy with
+// loses the width and semantics the source declared (VARCHAR(50) must not become
+// an unbounded column just to be safe).
+//
+// What it does rewrite, and why, was measured on live servers (SQL Server 2022
+// CU27, Oracle Free 23, DM8 20241022) by creating the column, writing a bound
+// value and reading it back:
+//
+//   - SQL Server TEXT is the deprecated NON-Unicode large type: 中文 came back as
+//     "?? ?" — accepted, then corrupted, the worst possible failure. NVARCHAR is
+//     the fix, and nvarchar(max)/nvarchar(50) both round-tripped the value.
+//   - SQL Server has no BOOLEAN ("Cannot find data type BOOLEAN") and its
+//     TIMESTAMP is a rowversion that refuses an explicit insert, so bit and
+//     datetime2 are the spellings that work.
+//   - Oracle rejects TEXT outright (ORA-00902), and its text types are
+//     VARCHAR2/CLOB; CLOB round-tripped the hostile value. Oracle has no BOOLEAN
+//     either, so NUMBER(1) stands in (a bound bool stores as 1).
+//   - DM8 rejects BOOLEAN (Error -6119) but stores Unicode in TEXT correctly, so
+//     only the boolean spelling changes there.
+//
+// PostgreSQL, MySQL and SQLite need none of this and are left alone: they were
+// already verified to take the names the app emits, and guessing on their behalf
+// would be a change without evidence.
+func syncTargetType(t, dialect string) string {
+	upper := strings.ToUpper(strings.TrimSpace(t))
+	// The declared width, when the name carries one: "VARCHAR(50)" -> "(50)".
+	width := ""
+	if i := strings.IndexByte(upper, '('); i >= 0 && strings.HasSuffix(upper, ")") {
+		width = strings.TrimSpace(t[i:])
+	}
+	// bare is the type name without its width: "VARCHAR(50)" -> "VARCHAR".
+	bare := upper
+	if i := strings.IndexByte(upper, '('); i >= 0 {
+		bare = strings.TrimSpace(upper[:i])
+	}
+	switch kernelKind(dialect) {
+	case string(dbcore.KindMSSQL):
+		switch {
+		case strings.Contains(bare, "BOOL"):
+			return "bit"
+		case bare == "TEXT", bare == "NTEXT", bare == "CLOB":
+			return "nvarchar(max)"
+		case bare == "VARCHAR":
+			// Keep the width, change the character set: VARCHAR corrupts
+			// non-ASCII, NVARCHAR does not (both measured).
+			if width == "" {
+				return "nvarchar(max)"
+			}
+			return "nvarchar" + width
+		case bare == "CHAR", bare == "NCHAR":
+			// The fixed-width pair: NCHAR keeps the padding semantics.
+			if width == "" {
+				return "nchar(1)"
+			}
+			return "nchar" + width
+		case bare == "TIMESTAMP":
+			// SQL Server's TIMESTAMP is a rowversion, not a point in time.
+			return "datetime2"
+		}
+	case string(dbcore.KindOracle):
+		switch {
+		case strings.Contains(bare, "BOOL"):
+			return "NUMBER(1)"
+		case bare == "TEXT", bare == "LONGTEXT", bare == "MEDIUMTEXT":
+			return "CLOB"
+		case bare == "DOUBLE", bare == "DOUBLE PRECISION":
+			// Oracle has DOUBLE PRECISION; a bare DOUBLE is not its name.
+			if strings.HasPrefix(bare, "DOUBLE") && !strings.Contains(bare, "PRECISION") {
+				return "BINARY_DOUBLE"
+			}
+		}
+	case string(dbcore.KindDM):
+		if strings.Contains(bare, "BOOL") {
+			return "NUMBER(1)"
+		}
+	case string(dbcore.KindTrino):
+		// Trino has no TEXT type at all: a live 476 answered a SQLite source's
+		// TEXT column with `Unknown type 'TEXT' for column "name"`. Its text type
+		// is VARCHAR (unbounded when no width is given), and its boolean is a real
+		// BOOLEAN, so only the text family is rewritten.
+		switch {
+		// A WIDTHED text type keeps its width: varchar(80) means 80 characters in
+		// Trino just as it does elsewhere.
+		case (bare == "NVARCHAR" || bare == "NVARCHAR2" || bare == "CHARACTER VARYING") && width != "":
+			return "varchar" + width
+		case bare == "TEXT", bare == "NTEXT", bare == "CLOB", bare == "LONGTEXT",
+			bare == "MEDIUMTEXT", bare == "TINYTEXT", bare == "STRING",
+			bare == "NVARCHAR", bare == "NVARCHAR2", bare == "LONGVARCHAR",
+			bare == "CHARACTER VARYING":
+			return "varchar"
+		}
+	}
+	return t
+}
+
 // portableColumnType maps a source type onto one every supported engine
 // accepts. Used only when the target rejects the declared type — the first
-// attempt always uses the real type so precision and semantics survive.
+// attempt always uses the real type so precision and semantics survive. The
+// engine-specific corrections live in syncTargetType, which runs first.
 func portableColumnType(t string) string {
 	upper := strings.ToUpper(t)
 	switch {
@@ -135,9 +233,26 @@ func portableColumnType(t string) string {
 }
 
 // syncCreateDDL builds the target's CREATE TABLE from the source's columns.
-// The dialect decides identifier quoting; the column list keeps the source's
-// types, nullability, defaults and primary key.
+// The dialect decides identifier quoting and the type spelling; the column list
+// keeps the source's nullability, defaults and primary key.
+//
+// syncTargetType runs on BOTH paths. The portable one matters just as much:
+// portableColumnType emits generic names (TEXT, BOOLEAN) that Oracle rejects
+// outright, so a sync that fell back and then still failed would report the
+// ORIGINAL error and hide why.
 func syncCreateDDL(table string, cols []dbcore.ColumnInfo, dialect string, portable bool) (string, error) {
+	return syncCreateDDLIn("", table, cols, dialect, portable)
+}
+
+// syncCreateDDLIn is syncCreateDDL with the target schema named.
+//
+// The schema matters on engines whose CREATE TABLE cannot fall back to the
+// connection's default scope — measured on Trino, which needs catalog.schema
+// ("memory.default.zs") and reports a bare name as a missing table. Every other
+// engine in the matrix resolves "" to its default scope, so the caller passes the
+// schema only where the engine requires it (trinoCreateSchema below) and the
+// already-verified engines keep byte-identical statements.
+func syncCreateDDLIn(schema, table string, cols []dbcore.ColumnInfo, dialect string, portable bool) (string, error) {
 	if len(cols) == 0 {
 		return "", errors.New(tr("没有列可建表"))
 	}
@@ -147,6 +262,7 @@ func syncCreateDDL(table string, cols []dbcore.ColumnInfo, dialect string, porta
 		if portable || typ == "" {
 			typ = portableColumnType(c.Type)
 		}
+		typ = syncTargetType(typ, dialect)
 		def := ""
 		if c.Default != nil {
 			def = *c.Default
@@ -159,7 +275,7 @@ func syncCreateDDL(table string, cols []dbcore.ColumnInfo, dialect string, porta
 			IsPrimaryKey: c.IsPrimaryKey,
 		}
 	}
-	return createTableDDL("", table, draft, dialect)
+	return createTableDDL(schema, table, draft, dialect)
 }
 
 // syncKeyOf renders one row's primary-key identity, so source and target rows
@@ -193,20 +309,42 @@ func syncFilterRows(rows [][]string, pk []int, existing map[string]bool) (keep [
 	return
 }
 
-// syncIdent quotes an identifier for the target dialect. MySQL/MariaDB need
-// backticks (double quotes are string literals there); the rest use ANSI
-// double quotes. Every statement the sync builds goes through this, so a
-// cross-engine copy does not fail on the target's quoting rules.
-func syncIdent(s, dialect string) string {
-	if k := kernelKind(dialect); k == string(dbcore.KindMySQL) {
-		return "`" + strings.ReplaceAll(s, "`", "``") + "`"
+// syncIdent quotes an identifier for the target dialect. It is the app's one
+// identifier rule (ident.go), shared with the exporter and the DDL generators so
+// a cross-engine copy, an exported script and a generated ALTER cannot drift
+// apart on quoting. SQL Server is included there for a reason measured on a live
+// 2022: its brackets work whether or not the session has QUOTED_IDENTIFIER on.
+func syncIdent(s, dialect string) string { return sqlIdent(s, dialect) }
+
+// syncTableName qualifies a table for a sync statement. An empty schema keeps the
+// bare quoted name — the spelling every already-verified engine uses — while a
+// schema is applied per PART so "memory.default" becomes "memory"."default": Trino
+// identifies the catalog by a dotted prefix that is itself two identifiers.
+func syncTableName(schema, table, dialect string) string {
+	if strings.TrimSpace(schema) == "" {
+		return syncIdent(table, dialect)
 	}
-	return dbcore.QuoteDoubleIdent(s)
+	// The schema is a dotted PATH, not one identifier: Trino's "memory.default" is
+	// catalog + schema, and quoting the whole string would ask for a table named
+	// "memory.default" inside the current catalog. Each part is quoted on its own,
+	// which is also correct for an ordinary single-part schema.
+	parts := strings.Split(schema, ".")
+	for i, p := range parts {
+		parts[i] = syncIdent(strings.TrimSpace(p), dialect)
+	}
+	return strings.Join(parts, ".") + "." + syncIdent(table, dialect)
 }
 
 // syncSelectKeysSQL reads the target's existing primary keys, so a re-run
 // writes only what is genuinely new.
 func syncSelectKeysSQL(table string, cols []dbcore.ColumnInfo, pk []int, dialect string) string {
+	return syncSelectKeysSQLIn("", table, cols, pk, dialect)
+}
+
+// syncSelectKeysSQLIn is syncSelectKeysSQL with the target's schema named, for the
+// engines whose statements cannot fall back to a default scope (see
+// targetCreateSchema). Every other engine keeps the bare name it had.
+func syncSelectKeysSQLIn(schema, table string, cols []dbcore.ColumnInfo, pk []int, dialect string) string {
 	if len(pk) == 0 {
 		return ""
 	}
@@ -214,7 +352,7 @@ func syncSelectKeysSQL(table string, cols []dbcore.ColumnInfo, pk []int, dialect
 	for i, idx := range pk {
 		names[i] = syncIdent(cols[idx].Name, dialect)
 	}
-	return "SELECT " + strings.Join(names, ", ") + " FROM " + syncIdent(table, dialect)
+	return "SELECT " + strings.Join(names, ", ") + " FROM " + syncTableName(schema, table, dialect)
 }
 
 // syncInsertChunk is how many rows one bound INSERT carries. 200 rows of a
@@ -253,9 +391,11 @@ func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore
 	isBlob := make([]bool, len(names))
 	isBool := make([]bool, len(names))
 	isTime := make([]bool, len(names))
+	colType := make([]string, len(names))
 	for j, name := range names {
 		bare := strings.Trim(strings.Trim(strings.ToLower(name), "\""), "`")
 		typesUp := strings.ToUpper(types[bare])
+		colType[j] = typesUp
 		isBlob[j] = strings.Contains(typesUp, "BLOB") ||
 			strings.Contains(typesUp, "BYTEA") ||
 			strings.Contains(typesUp, "VARBINARY")
@@ -313,10 +453,25 @@ func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore
 						continue
 					}
 				}
+				// A NUMERIC column binds a number, not its text form. Strict engines
+				// refuse the implicit conversion outright — a live Trino 476 answered
+				// an integer column bound as varchar with "Insert query has
+				// mismatched column types: Table: [integer, …], Query: [varchar(1),
+				// …]" — while the lenient ones accept either, so binding the declared
+				// type is what works everywhere. bindValue is the same converter the
+				// grid's writes use; text that is not a number falls back to text,
+				// which the server then reports rather than the value being dropped.
+				if v := bindValue(text, colType[j]); v.Kind != dbcore.ValText {
+					args = append(args, v)
+					continue
+				}
 				args = append(args, dbcore.Value{Kind: dbcore.ValText, S: text})
 			}
 		}
-		stmt := "INSERT INTO " + syncIdent(table, dialect) + " (" +
+		// The schema is resolved here rather than threaded through: this method
+		// runs on the TARGET connection, so it already knows the engine and profile
+		// that decide whether a schema must be named (targetCreateSchema).
+		stmt := "INSERT INTO " + syncTableName(targetCreateSchema(c), table, dialect) + " (" +
 			strings.Join(quoteCols, ", ") + ") VALUES " + strings.Join(tuple, ", ")
 		if _, err := c.execOneArgs(ctx, stmt, args...); err != nil {
 			return inserted, fmt.Errorf("第 %d 行附近：%w", start+1, err)
@@ -350,6 +505,34 @@ func (c *dbConn) tableForeignKeys(ctx context.Context, schema, table string) ([]
 	return fks, nil
 }
 
+// targetCreateSchema is the schema a CREATE TABLE must name on the target
+// connection, or "" when the engine resolves its own default.
+//
+// Only Trino needs it: its CREATE TABLE must be catalog.schema-qualified ("memory.
+// default.zs"), and a bare name is reported as a missing table (measured on a live
+// 476 while proving a real sync end to end). The catalog rides the connection's
+// profile (Database), the schema in Params["schema"] — the same two fields the
+// kernel's DSN builder reads. Every other engine resolves "" to its default scope
+// and keeps the statement it already had.
+func targetCreateSchema(c *dbConn) string {
+	if c == nil || kernelKind(c.dialectName()) != string(dbcore.KindTrino) {
+		return ""
+	}
+	cat := strings.TrimSpace(c.Profile.Database)
+	sch := strings.TrimSpace(c.Profile.paramsMap()["schema"])
+	switch {
+	case cat != "" && sch != "":
+		return cat + "." + sch
+	case cat != "":
+		return cat
+	}
+	// No catalog on the profile: let the server report its own error rather than
+	// inventing one (the kernel refuses with its own Chinese message about a
+	// missing catalog; that text is the kernel's, not this client's UI copy, so
+	// it is not quoted here or added to the translation dictionary).
+	return ""
+}
+
 // syncTable copies one table from src to dst. The target is created with the
 // source's real types when missing, and rows whose primary key already
 // exists there are skipped — so a re-run converges instead of duplicating.
@@ -368,9 +551,11 @@ func syncTable(ctx context.Context, src, dst *dbConn, schema, table string) sync
 	pk := pkIndexes(cols)
 	res.Dedupable = len(pk) > 0
 
-	dstCols, exists := dst.tableColumns(ctx, "", table)
+	// The target's schema, for the engines that must name one (targetCreateSchema).
+	dstSchema := targetCreateSchema(dst)
+	dstCols, exists := dst.tableColumns(ctx, dstSchema, table)
 	if !exists {
-		ddl, err := syncCreateDDL(table, cols, dst.dialectName(), false)
+		ddl, err := syncCreateDDLIn(dstSchema, table, cols, dst.dialectName(), false)
 		if err != nil {
 			res.Err = err.Error()
 			return res
@@ -378,7 +563,7 @@ func syncTable(ctx context.Context, src, dst *dbConn, schema, table string) sync
 		if _, err := dst.execOne(ctx, ddl); err != nil {
 			// The declared type was rejected: retry once with portable ones
 			// and say so, rather than failing the table outright.
-			ddl2, err2 := syncCreateDDL(table, cols, dst.dialectName(), true)
+			ddl2, err2 := syncCreateDDLIn(dstSchema, table, cols, dst.dialectName(), true)
 			if err2 != nil {
 				res.Err = err.Error()
 				return res
@@ -458,7 +643,9 @@ func syncTable(ctx context.Context, src, dst *dbConn, schema, table string) sync
 // It pages the same way the copy does, so a large target cannot exhaust
 // memory; keys are short strings, so the set is the cheap part of the run.
 func collectTargetKeys(ctx context.Context, dst *dbConn, table string, cols []dbcore.ColumnInfo, pk []int, set map[string]bool) error {
-	stmt := syncSelectKeysSQL(table, cols, pk, dst.dialectName())
+	// dst knows the engine and profile that decide whether a schema must be named
+	// (targetCreateSchema), so it is resolved here rather than threaded in.
+	stmt := syncSelectKeysSQLIn(targetCreateSchema(dst), table, cols, pk, dst.dialectName())
 	if stmt == "" {
 		return nil
 	}
@@ -480,7 +667,7 @@ func collectTargetKeys(ctx context.Context, dst *dbConn, table string, cols []db
 // countTableRows answers whether a target table already holds rows, which is
 // the condition for skipping a keyless copy.
 func countTableRows(ctx context.Context, dst *dbConn, table string) (int, error) {
-	view, err := dst.browseRows(ctx, "", table, 1, 1, nil, nil, nil)
+	view, err := dst.browseRows(ctx, targetCreateSchema(dst), table, 1, 1, nil, nil, nil)
 	if err != nil {
 		return 0, err
 	}

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Ben-guanzhi/dbcore"
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
 )
@@ -36,33 +37,32 @@ func parsePasteBlock(text string) [][]string {
 	return out
 }
 
-// pasteUpdate builds one parameterized-style UPDATE for a pasted cell: the
-// table and column names come from the live catalog (not the clipboard), and
-// every value is escaped as a SQL literal. A row without a primary key cannot
-// be addressed and is refused rather than writing a whole table.
-func pasteUpdate(table, column, keyColumn, newValue, keyValue string) (string, bool) {
+// pasteUpdate builds one BOUND UPDATE for a pasted cell: the table, column and
+// key names come from the live catalog (never the clipboard), and both values
+// ride parameters (铁律二). Clipboard bytes are the least trustworthy input in
+// the app — a pasted value must never be able to change the statement's shape,
+// which literal escaping cannot guarantee on every engine (MySQL treats \ as
+// an escape by default). A row without a primary key cannot be addressed and
+// is refused rather than writing a whole table.
+//
+// The identifiers are quoted FOR THE ENGINE (exportIdent), because this
+// statement is executed, not reviewed: a live MySQL 8.4 rejected
+// UPDATE "t" SET "c" = ? WHERE "id" = ? with ERROR 1064, since without
+// ANSI_QUOTES a double-quoted name is read as a string. An empty dialect means
+// the ANSI spelling, which is what the built-in engine wants.
+//
+// Values bind as text, exactly as the old literal renderer emitted them
+// (everything quoted); the engine's own affinity rules apply.
+func pasteUpdate(table, column, keyColumn, newValue, keyValue, dialect string) (boundStmt, bool) {
 	if table == "" || column == "" || keyColumn == "" {
-		return "", false
+		return boundStmt{}, false
 	}
-	return "UPDATE " + quoteIdent(table) +
-		" SET " + quoteIdent(column) + " = " + pasteLiteral(newValue) +
-		"\nWHERE " + quoteIdent(keyColumn) + " = " + pasteLiteral(keyValue) + ";", true
-}
-
-// pasteLiteral renders a value as a SQL string literal. An embedded quote is
-// doubled; a NULL marker stays NULL rather than becoming a string.
-func pasteLiteral(v string) string {
-	if v == NULLMark {
-		return "NULL"
-	}
-	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
-}
-
-// quoteIdent quotes an identifier with doubled inner quotes. Identifiers come
-// from the catalog, not the clipboard, but quoting them is still correct: a
-// column named "order" must not become a syntax error.
-func quoteIdent(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	sql := "UPDATE " + exportIdent(table, dialect) +
+		" SET " + exportIdent(column, dialect) + " = ?" +
+		"\nWHERE " + exportIdent(keyColumn, dialect) + " = ?"
+	return boundStmt{SQL: sql, Args: []dbcore.Value{
+		bindValue(newValue, ""), bindValue(keyValue, ""),
+	}}, true
 }
 
 // pasteCellCount is how many non-empty changes a block carries from a given
@@ -147,7 +147,7 @@ func (m *model) pasteIntoGrid() {
 			truncated = true
 		}
 	}
-	var stmts []string
+	var stmts []boundStmt
 	changed, rows := 0, 0
 	for r, cells := range block {
 		if row+r >= len(m.browseData.Rows) {
@@ -162,8 +162,12 @@ func (m *model) pasteIntoGrid() {
 			if value == old {
 				continue
 			}
+			// The dialect is the one the browsed result came from (stamped onto
+			// the view when the page was read): the statement is executed as
+			// written, so its identifier style has to be the one this engine
+			// parses.
 			stmt, ok := pasteUpdate(m.browseTable, m.browseData.Columns[m.editCol+c],
-				keyName, value, m.browseData.Rows[row+r][keyIdx])
+				keyName, value, m.browseData.Rows[row+r][keyIdx], m.browseData.Dialect)
 			if !ok {
 				continue
 			}
@@ -175,6 +179,8 @@ func (m *model) pasteIntoGrid() {
 		m.toast.Show(tr("没有可粘贴的更改"), "", ui.ToastSuccess)
 		return
 	}
-	m.executeNow(strings.Join(stmts, "\n"))
+	// The paste writes immediately, so it rides the bound path: clipboard
+	// bytes are parameters, never part of the executed text.
+	m.runGuardedBound(stmts)
 	m.toast.Show(tr("已粘贴"), formatPasteSummary(changed, rows, truncated), ui.ToastSuccess)
 }

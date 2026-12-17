@@ -149,7 +149,7 @@ func TestDownloadPluginVerifiesBeforeInstall(t *testing.T) {
 		Engine: "mysql", Version: "1.0.0", OS: "windows", Arch: "amd64",
 		URL: srv.URL, SHA256: strings.Repeat("0", 64), // wrong on purpose
 	}
-	_, err := downloadPlugin(context.Background(), srv.Client(), entry, dir)
+	_, err := downloadPlugin(context.Background(), srv.Client(), entry, dir, nil)
 	if err == nil {
 		t.Fatal("a hash mismatch was accepted")
 	}
@@ -184,7 +184,7 @@ func TestDownloadPluginInstallsVerifiedFile(t *testing.T) {
 		Engine: "mysql", Version: "1.0.0", OS: "windows", Arch: "amd64",
 		URL: srv.URL, SHA256: hex.EncodeToString(sum[:]),
 	}
-	path, err := downloadPlugin(context.Background(), srv.Client(), entry, dir)
+	path, err := downloadPlugin(context.Background(), srv.Client(), entry, dir, nil)
 	if err != nil {
 		t.Fatalf("download: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestDownloadPluginRefusesNonConformingBinary(t *testing.T) {
 		Engine: "mysql", Version: "1.0.0", OS: "windows", Arch: "amd64",
 		URL: srv.URL, SHA256: hex.EncodeToString(sum[:]),
 	}
-	_, err := downloadPlugin(context.Background(), srv.Client(), entry, dir)
+	_, err := downloadPlugin(context.Background(), srv.Client(), entry, dir, nil)
 	if err == nil {
 		t.Fatal("a hash-valid non-conforming binary was installed")
 	}
@@ -260,7 +260,7 @@ func TestDownloadPluginRefusesHTTPError(t *testing.T) {
 	defer srv.Close()
 	_, err := downloadPlugin(context.Background(), srv.Client(), catalogEntry{
 		Engine: "mysql", Version: "1", URL: srv.URL, SHA256: strings.Repeat("0", 64),
-	}, dir)
+	}, dir, nil)
 	if err == nil {
 		t.Fatal("a 404 was accepted")
 	}
@@ -382,14 +382,14 @@ func TestVerifyAttestation(t *testing.T) {
 	}
 
 	// 合法 VERIFIED：验证通过（无注入验证器时只做结构校验）。
-	if err := verifyAttestation(nil, valid(), hash, "mysql", false); err != nil {
+	if err := verifyAttestation(nil, valid(), hash, "mysql", false, nil); err != nil {
 		t.Fatalf("valid VERIFIED rejected: %v", err)
 	}
 
 	// 摘要被篡改：artifactDigest 与实际下载文件不一致 -> 拒收。
 	tampered := valid()
 	tampered.Signature.ArtifactDigest = "sha256:" + strings.Repeat("f", 64)
-	if err := verifyAttestation(nil, tampered, hash, "mysql", false); err == nil {
+	if err := verifyAttestation(nil, tampered, hash, "mysql", false, nil); err == nil {
 		t.Fatal("tampered artifactDigest was accepted")
 	}
 
@@ -397,7 +397,7 @@ func TestVerifyAttestation(t *testing.T) {
 	for _, status := range []string{"INVALID", "UNVERIFIED"} {
 		bad := valid()
 		bad.Status = status
-		if err := verifyAttestation(nil, bad, hash, "mysql", true); err == nil {
+		if err := verifyAttestation(nil, bad, hash, "mysql", true, nil); err == nil {
 			t.Errorf("status %s was accepted", status)
 		}
 	}
@@ -405,18 +405,18 @@ func TestVerifyAttestation(t *testing.T) {
 	// UNSIGNED：兼容窗口内放行，窗口关闭后拒收。
 	unsigned := valid()
 	unsigned.Status = "UNSIGNED"
-	if err := verifyAttestation(nil, unsigned, hash, "mysql", true); err != nil {
+	if err := verifyAttestation(nil, unsigned, hash, "mysql", true, nil); err != nil {
 		t.Fatalf("UNSIGNED rejected inside compat window: %v", err)
 	}
-	if err := verifyAttestation(nil, unsigned, hash, "mysql", false); err == nil {
+	if err := verifyAttestation(nil, unsigned, hash, "mysql", false, nil); err == nil {
 		t.Fatal("UNSIGNED accepted after compat window closed")
 	}
 
 	// 没有信任包：同样遵守 compat 开关。
-	if err := verifyAttestation(nil, nil, hash, "mysql", true); err != nil {
+	if err := verifyAttestation(nil, nil, hash, "mysql", true, nil); err != nil {
 		t.Fatalf("absent bundle rejected inside compat window: %v", err)
 	}
-	if err := verifyAttestation(nil, nil, hash, "mysql", false); err == nil {
+	if err := verifyAttestation(nil, nil, hash, "mysql", false, nil); err == nil {
 		t.Fatal("absent bundle accepted after compat window closed")
 	}
 }
@@ -447,7 +447,7 @@ func TestVerifyAttestationInjectedVerifier(t *testing.T) {
 	old := activeSignatureVerifier
 	activeSignatureVerifier = v
 	defer func() { activeSignatureVerifier = old }()
-	if err := verifyAttestation(nil, bundle, hash, "mysql", false); err != nil {
+	if err := verifyAttestation(nil, bundle, hash, "mysql", false, nil); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
 	if v.calls != 1 {
@@ -464,7 +464,7 @@ func TestFetchPluginCatalog(t *testing.T) {
 		]}`))
 	}))
 	defer srv.Close()
-	entries, _, err := fetchPluginCatalog(context.Background(), srv.Client(), srv.URL)
+	entries, _, err := fetchPluginCatalog(context.Background(), srv.Client(), srv.URL, false)
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}

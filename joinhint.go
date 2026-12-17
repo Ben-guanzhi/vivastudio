@@ -47,7 +47,7 @@ type fkDecl struct {
 // expanded (an unexpanded table has none to offer — the suggestion list is
 // then empty, and the user types the condition as before). Virtual foreign
 // keys participate on equal terms, marked as such.
-func joinSuggestionsFor(main, join string, catalog []schemaNode, vfks []virtualFK) []joinSuggestion {
+func joinSuggestionsFor(main, join string, catalog []schemaNode, vfks []virtualFK, dialect string) []joinSuggestion {
 	main = strings.TrimSpace(main)
 	join = strings.TrimSpace(join)
 	if main == "" || join == "" || strings.EqualFold(main, join) {
@@ -62,7 +62,7 @@ func joinSuggestionsFor(main, join string, catalog []schemaNode, vfks []virtualF
 		if len(fk.Columns) == 0 || len(fk.Columns) != len(fk.RefColumns) {
 			continue // a malformed key cannot be turned into a condition
 		}
-		cond := conditionBetween(main, join, decl)
+		cond := conditionBetween(main, join, decl, dialect)
 		if cond == "" {
 			continue
 		}
@@ -75,17 +75,17 @@ func joinSuggestionsFor(main, join string, catalog []schemaNode, vfks []virtualF
 // table decides the direction: a key declared on main points at join (its
 // columns are main's, RefColumns are join's), and a key declared on join is
 // the reverse.
-func conditionBetween(main, join string, decl fkDecl) string {
-	mainQ := vqbQualified(main)
-	joinQ := vqbQualified(join)
+func conditionBetween(main, join string, decl fkDecl, dialect string) string {
+	mainQ := vqbQualified(main, dialect)
+	joinQ := vqbQualified(join, dialect)
 
 	onMain := refTableBareMatches(decl.Declared, main)
 	onJoin := refTableBareMatches(decl.Declared, join)
 	switch {
 	case onMain:
-		return pairedCondition(mainQ, joinQ, decl.FK.Columns, decl.FK.RefColumns)
+		return pairedCondition(mainQ, joinQ, decl.FK.Columns, decl.FK.RefColumns, dialect)
 	case onJoin:
-		return pairedCondition(mainQ, joinQ, decl.FK.RefColumns, decl.FK.Columns)
+		return pairedCondition(mainQ, joinQ, decl.FK.RefColumns, decl.FK.Columns, dialect)
 	}
 	return ""
 }
@@ -93,15 +93,15 @@ func conditionBetween(main, join string, decl fkDecl) string {
 // pairedCondition renders "a.c1 = b.d1" pairs for one or many columns. The
 // tables arrive already quoted by vqbQualified; the columns are quoted once
 // here.
-func pairedCondition(aTable, bTable string, aCols, bCols []string) string {
+func pairedCondition(aTable, bTable string, aCols, bCols []string, dialect string) string {
 	if len(aCols) != len(bCols) || len(aCols) == 0 {
 		return ""
 	}
 	var parts []string
 	for i := range aCols {
 		parts = append(parts, fmt.Sprintf("%s.%s = %s.%s",
-			aTable, dbcore.QuoteDoubleIdent(aCols[i]),
-			bTable, dbcore.QuoteDoubleIdent(bCols[i])))
+			aTable, sqlIdent(aCols[i], dialect),
+			bTable, sqlIdent(bCols[i], dialect)))
 	}
 	return strings.Join(parts, " AND ")
 }
@@ -216,7 +216,7 @@ func (m *model) joinHintForTable(joinTable string) (source, condition string, er
 	if joinTable == "" {
 		return "", "", fmt.Errorf("先为此 JOIN 选一张表")
 	}
-	suggestions := joinSuggestionsFor(m.vqb.MainTable, joinTable, m.schemas, m.vFks)
+	suggestions := joinSuggestionsFor(m.vqb.MainTable, joinTable, m.schemas, m.vFks, m.dialectOfDetail())
 	if len(suggestions) == 0 {
 		return "", "", fmt.Errorf("目录里没有这两张表之间的外键（展开两表可加载）；请手写 JOIN 条件")
 	}

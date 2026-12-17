@@ -50,7 +50,7 @@ func (m *model) vqbDragHints(from, to string) []vqbDragHint {
 	}
 	var out []vqbDragHint
 	for _, decl := range decls {
-		cond := conditionBetween(main, join, decl)
+		cond := conditionBetween(main, join, decl, m.dialectOfDetail())
 		if cond == "" {
 			continue
 		}

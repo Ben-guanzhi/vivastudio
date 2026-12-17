@@ -29,9 +29,9 @@ func enumTypeDDL(schema string, e dbcore.EnumTypeInfo) string {
 	}
 	name := e.Name
 	if strings.TrimSpace(schema) != "" {
-		name = designerIdent(schema) + "." + designerIdent(e.Name)
+		name = dbcore.QuoteDoubleIdent(schema) + "." + dbcore.QuoteDoubleIdent(e.Name)
 	} else {
-		name = designerIdent(e.Name)
+		name = dbcore.QuoteDoubleIdent(e.Name)
 	}
 	return fmt.Sprintf("CREATE TYPE %s AS ENUM (\n  %s\n);", name, strings.Join(labels, ",\n  "))
 }

@@ -334,3 +334,645 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 - **枚举类型源码查看**：树中枚举类型节点右键「查看源码」→ 新控制台打开 `CREATE TYPE … AS ENUM (…)`。定义由内核报告的标签（按声明顺序）合成，标签中的单引号按字面量规则转义；无标签的类型只给出说明而不写出半截语句（`enumsrc.go`）。视图源码此前已具备（内核 `ViewDefinition`，含物化视图）。
 
 - **分区级数据浏览**：树中分区节点右键「浏览数据」。**分区在各引擎不是同一回事**，因此按引擎决定读法：**PostgreSQL** 的分区是子表 → 走完整浏览路径（排序/过滤/分页俱全）；**MySQL** 的分区是表的一部分 → 用分区子句 `SELECT … PARTITION (p)` 读取；**Oracle / SQL Server** 无法单独读出一个分区 → 明确提示，不把父表的行冒充成分区的行（`partition_ui.go`）。
+
+## 修复日志（2026-12-15）：孤儿 effect 接线、Redis 链接、测试污染
+
+深度复查发现三组"构造了但从未接通"的缺陷，共同点是**单测全绿也拦不住**——纯逻辑测试从不走 arm→声明→Take 闭环，而这恰是功能可达性的唯一证明。
+
+- **十个 effect 从未在页面声明，对应功能全是死路径**：`app.go` 构造 39 个 `EffectState`，`page.go` 只声明 29 个。框架里只有 `ui.Effect` → `use` 会启动 worker，未声明的 `Take()` 永远 `ok=false`——于是插件管理器点「读取目录」后 spinner 永久转圈、监控刷新永不返回、CHECK/注释/索引 DDL 执行后结果不落、查看源码无响应、计划对比与库列表死路。`plugExtKey` 更是声明了字段却无任何赋值点（扩展通道整条断线）。修复：`page.go` 按既有约定补齐 10 条声明（`gen>0` + conn/url 守卫），`startPluginCatalog` 同步 arm `plugExtKey`（同一 URL 共用生成键）。新增 `effects_wired_test.go`：8 个闭环测试全部经**真实入口**（`viewObjectSource`/`applyCheckDDL`/`startMonitor`/`runPlanCompare`/`openPluginManager`/`startPluginDownload`）arm→pump→断言落地，含两个反例——未 arm 时守卫必须不启动任何 effect、下载失败必须清掉 installing 且**不得**注册插件。验证：8/8 PASS（SQLite 进程内真连接 + httptest 目录源）。
+  接通 effect 后暴露一个**真实数据竞争**（此前 effect 从不运行所以无人踩到）：`plugDl` worker 读 `m.plugAttestation`，而窗口线程在每次 arm 时写它——连续两次下载即竞争。修复：信任包指针收进 `plugDlKey`（指针可比较），worker 只读自己的 key 快照，删除 `plugAttestation` 模型字段。其余 9 个新接通的 worker 经核查只读 key 字段，无同类问题。
+  另修两个既有脆弱测试（非本次改动引入，但被新增负载放大，属同类时序问题）：`TestPluginEngineEndToEnd` / `TestPluginWithoutStreamingFallsBack` 用 3s `settle` 等子进程冷启动 + fake plugin 首次编译，负载下顶穿——统一改 `settleLong`；`TestTransposedViewCostsOnlyVisibleRows` 的比率阈值 2.5x 比其兄弟测试 `TestLazySourceCostsOnlyVisibleRows` 的 4x 更紧且无额外意义（要测的是数量级独立性，eager 路径是 ~50x），对齐为 4x。
+- **Redis「宿主进程直连」从未成立**：`engines.go` 把 redis 标为内置、`kv_ui.go` 键浏览器齐全，但工厂注册在 `dbcore/redis` 的 `init` 里——**全仓库从未 import 过该包**（`git log --all -S 'dbcore/redis'` 只命中注释行；`go list -deps .` 无 redis）。探针实测 `openConnection(redis)` 回 `ERR_NOT_SUPPORTED: open: no factory for "redis"`；KV 测试全用 stub driver 所以从未暴露。修复：`db.go` 加空白导入 + `go mod tidy -e` 收敛（新增 cespare/xxhash、stretchr/testify、go.uber.org/atomic 三个 redis 传递依赖；go.sum 从 224 行收敛到 112 行——ClickHouse/Oracle/DM/Mongo/Trino/DuckDB 及其传递依赖约 50 个模块的哈希退出宿主图，驱动体积留在插件进程，正是 §2 的设计意图；内核根包仍引用的 mysql/pgx/mssqldb 间接依赖保留）。新增 `redis_linked_test.go` 钉住链接：拨号失败必须**是** dial 错误而不是 no factory（反例=链接再次丢失时测试变红）。
+- **测试污染真实用户状态（已造成实际后果）**：`TestProfileRoundTripPersistsAndLoads` 是 42 处 `profileDirOverride` 隔离惯例之外唯一直接调 `saveProfiles` 的测试——`saveProfiles` 整文件替换，实测把 `%APPDATA%\vivastudio\connections.json` 覆盖成只剩它的垃圾条目（用户真实连接会被一次 `go test` 清掉），并向 OS 凭据库写真实条目；`newHistory("")` 把 `SELECT 1/2/3` 写进仓库根 `history.jsonl`。修复：两个测试各自隔离到 `t.TempDir()`；已恢复被覆盖的 connections.json（保留 .test-garbage.bak 取证）、删除仓库根 history.jsonl。
+- **两个环境耦合 flake 的真实机理**（推翻"就是慢"的假设，逐一复现定位）：① `TestBundledPluginLaunchesAndBanners` 单跑 PASS、全量 FAIL——109MB 插件冷启动 + Defender 首执行扫描在并行负载下顶穿 5s `BannerTimeout`（文件重定向实测冷启动 597ms，负载下 >5s），放宽到 20s/30s ctx；② `TestTestConnectionReportsWithoutSaving` 假设"port 1 秒拒"，但 dev 检出里 `openConnection(mysql)` 会先拉起插件子进程再拨号——把 build/ 的 exe 挪走 0.82s PASS、放回则超 3s settle。新增 `settleLong`（15s）给走真实 I/O 的 effect 测试用。CI 的 Test 步骤排在插件构建之前所以从未踩到②，本地红 CI 绿的根源即此。
+  修复过程中又钉出两个**假绿**：CI 的插件构建排在 Test 之后，e2e 在 CI 里永远走 skip（绿套件从未启动过真实子进程）——把构建步骤移到测试前；e2e 还新增产物新鲜度检查（`build/` 的 exe 比 `cmd/viva-sqlplugin` 源码旧即 skip 并点名原因），本地不再对着过期二进制找协议问题。探针连接从 mysql 改为 redis（内置直连，无子进程），"死端点快速失败并如实上报"的断言不变。
+  ③ `TestExportQueueCancelQueuedTask` 在负载下偶发失败：`add` 会唤醒 worker，极小 fixture 可能在 `cancelTask` 抢锁前已跑成 `done`，而取消已完成导出**本就应该**是 no-op（假装成"已取消"违反铁律一）——代码是对的，错的是测试假设 worker 没启动。改为构造无 worker 的队列，确定性地测 queued→cancelled 这条状态转移；worker 路径（running→cancelled）由 RunsInOrder 与面板覆盖。
+  ④ 本次新增的 `TestWiredChkCmtIdxEffectsLand` 首版同样有假绿：它借弹窗重绘写回的 `*Err` 字段做断言（单跑恰好"过"），且误以为 SQLite 拒绝 `ADD CONSTRAINT CHECK`（3.25 起接受）。重写为**读回数据库**验证落地（`sqlite_master` 查 t2/索引名），失败路径改用它确定拒绝的语句；断言不再依赖弹窗状态。
+- **build-release.ps1 与 CI 的剪贴板跳过名单分叉**：脚本仍跳 3 个、CI 跳 5 个（BUILD.md 11-27 已扩到五个）。对齐为同一份名单，发布构建与 CI 恢复等价。
+- **i18n 缺口（工作树已有补丁，一并入库）**：市场 2.0（`47fa579`，12-08）给 `plugincatalog.go` 写了 20 条新 CJK 错误文案却没登记词条——HEAD 的 `TestTranslationCoverage` 实测失败（28 条缺失），违反 DoD 第 3 关。工作树未提交的 `i18n_extra.go` +32 行正是该补丁。
+
+## 修复日志（2026-12-15）：网格 DML 与 CSV 导入迁移到参数绑定（铁律二）
+
+上一批把「字面量拼接」列为已知限制①，本批清掉。核心问题不是"转义不够严"，而是**字面量这条路在任何引擎上都无法做对**：MySQL 默认 sql_mode 下 `\` 在引号内仍是转义符，值以反斜杠结尾就吞掉闭合引号，后续语句被并入值里——多写一层转义只能修一家引擎，绑定才是与方言无关的答案。
+
+- **前置缺陷（比网格 DML 更严重，顺带修掉）**：内核 `Execute` **不重写占位符**，而 `sqltext.Placeholder` 证明 PG 要 `$n`、MSSQL 要 `@pn`、Oracle/DM 要 `:n`。也就是说宿主所有绑定路径（syncdb 整库同步、库内搜索、编辑器 `:name` 参数）此前发的都是 `?`——**在 PG/MSSQL/Oracle/DM 目标上本就静默失败**。BUILD.md 记录的"PG→MySQL 整库同步端到端通过"里 PG 只当源、`?` 从未作为绑定目标送到 PG，所以这个洞一直没被测出。修复落在咽喉点 `execOneArgs`：新增纯函数 `bindPlaceholders(sql, dialect)`，仅在带值且方言标记不是 `?` 时重写（SQLite/MySQL/DuckDB/CH/Trino 零开销）。`sqltext.ExtractParams` 跳过字符串与引号标识符，`"what? "` 里的问号不会被误改（有测试）。
+- **六条网格路径迁移到绑定**（新增 `gridbind.go` 为唯一构造点）：添加行 `insertRowStmt`、删除行 `deleteRowStmt`、批量编辑 `batchUpdateStmt`、单元格就地编辑 `updateCellStmt`、TSV 粘贴块 `pasteUpdate`、CSV 导入 `insertCSVRows`。值一律走 `dbcore.Value` 参数，**用户字节不再进入将执行的文本**；语句结构（表名/列名）仍来自目录。
+- **effect key 携带绑定载荷**：`queryKey.bound` / `batchKey.bound` 存 `[]boundStmt` 的 JSON（切片不能作 key，编码后是可比字符串）；`runScriptBound` 逐条执行各自的参数。确认对话框显示**填充后的可读文本**（`display()`），执行的是绑定载荷——用户审的东西和跑的东西一致，但值不经过文本。`display()` 按 `?` 切分再交错填充，所以值本身含 `?` 也不会错位（有测试）。
+- **主键改按目录声明类型绑定（修掉一个真实缺陷）**：旧代码给每个主键传 `"int"` 提示，于是**存着数字样文本**的 TEXT 主键（工号 `007`）被渲染成裸 `007`——PostgreSQL 以 `operator does not exist: text = integer` 拒绝。边界要说清：非数字的 UUID 主键旧代码走加引号分支，本来就正常，所以这条修的是"看起来像数字的文本主键"，不是所有文本主键（探针实测两种取值各自的旧输出后才这么写）。
+- **DECIMAL/NUMERIC/NUMBER 绑 `ValDecimal`（避免引入回归，不是修复旧缺陷）**：旧 `sqlLiteral` 对 DECIMAL 列 ParseFloat 成功即**原样输出裸数字文本**，本身就精确。若改绑 `ValFloat` 才会真的舍入——选 `ValDecimal` 与内核 `nativeFromValue` 的十进制约定一致，保持旧路径同等的精度。把它写成"修好了精度丢失"是不实的。
+- **删除死代码**：`runGuarded`（六条路径全部改走 `runGuardedBound` 后无调用者）、`csvCellLiteral`、`pasteLiteral`。`sqlLiteral` 移到 `mockdata.go` 并写明边界——它现在只剩"生成审阅文本"这一个非测试调用者（模拟数据生成器的取值池不含引号与反斜杠，故此处安全；任何接受用户文本的生成器必须改为绑定）。
+- **测试**（`gridbind_test.go`，16 个）：方言占位符逐引擎断言（含"非 `?` 方言不得残留 `?`"的反例）；带引号/反斜杠/分号/注入片段的值经**真实 SQLite** 往返后逐字节落地且表未被自己的数据删掉；DECIMAL 精度在宿主侧不丢（TEXT 列证明），并**如实钉住** SQLite 对 `DECIMAL(20,2)` 的 NUMERIC 亲和性会自己改写数字——绑定路径与字面量路径表现一致，说明丢精度的是引擎而非客户端，不许用测试假装客户端保住了引擎没有的精度（铁律一）。
+- **i18n**：`gridbind.go` 纳入覆盖清单（其唯一 CJK 文案早已登记词条）。
+
+**已知限制（如实记录，不在本次范围）**：① **导出为 SQL 文本**（`sqlOf`）与**生成 INSERT 脚本**仍是字面量——它们是写文件/送控制台供用户重放的产物，没有参数通道可用；同一反斜杠问题会让 MySQL 用户重放失败，正解是按目标引擎方言渲染（`sqltext` 已有 `Placeholder` 一类事实可复用），需要单开一批并配真机重放验证；② ~~市场签名链未装配（`NewEd25519Verifier` 无调用点、`compat=true` 硬编码、`directoryDigest` 只查格式不比对、market 形状 `engine` 不小写归一、`pluginFileName` 未拒路径分隔符）——涉及策略决策，留待专项~~ **已在 2026-12-17「市场安装链落地」一节逐条处置**，其中一条是更正而非修复：`directoryDigest` 按 L0 契约客户端根本复算不出来，改为如实标注；
+③ 覆盖清单外仍有 48 个含 CJK 的源文件未纳入 i18n 门禁（monitor.go 的指标标签直接上屏不经 `tr()`）——扩清单会一次性暴露数百条历史欠账，需要分批登记，另案推进；④ `plugCat` 与 `plugExt` 是两个独立 effect，同一 URL 实际各发一次 GET（注释原话"合并成一个请求"与实现不符，已改为如实描述）——合并需要共享缓存，留待市场专项。
+
+## 修复日志（2026-12-15）：SQL 文本导出按方言渲染（上一批的限制①）
+
+新增 `sqlexport.go`，把导出为 SQL / 生成全部 INSERT / 复制为 SQL / 多表导出四条**文本产物**路径改为按目标引擎渲染。这批与上一批的绑定迁移不同：文本产物没有参数通道可用，值只能写成字面量，而**字面量怎么写对是方言事实**。
+
+### 真机验证（铁律三）：反斜杠只两家当转义符
+
+SQL 一律以**文件**经 `docker cp` 送达服务器，避开 PowerShell→wsl→bash→mysql 四层引号（我第一版探针就是这样得出过 `length('a\\b')=3` 这种无法判定的结果，作废重做）。逐家实测 `'tail\'` 与 `'tail\\'` 的**存储长度**：
+
+| 引擎 | `'tail\'` | `'tail\\'` | 结论 |
+|---|---|---|---|
+| MySQL 8.4（默认 sql_mode） | **ERROR 1064**（引号被吞） | 存 `tail\`，长 5 | 反斜杠**是**转义符 |
+| ClickHouse 24.8 | **SYNTAX_ERROR**（string not closed） | 存 `tail\`，hex 7461696C5C | 反斜杠**是**转义符 |
+| PostgreSQL 16（scs=on） | 存 `tail\`，长 5 | 存 `tail\\`，长 **6** | 字面量，**双写会改坏数据** |
+| Oracle 23 | 存 `tail\`（DUMP …,92） | 长 **6** | 字面量 |
+| SQL Server 2022 | 存 5 字符 | 长 **6** | 字面量 |
+| SQLite（内置） | 存 5 字符 | 长 **6** | 字面量 |
+
+所以"统一多写一层转义"这个最直觉的修法是**错的**：它修好 MySQL 却把其余五家的数据改写。`exportEscapesBackslash(dialect)` 只对 mysql/mariadb/clickhouse 返回 true。
+
+- **MySQL 的例外由服务器回答**：`NO_BACKSLASH_ESCAPES` 是**会话**设置而非方言常量，故连接时读 `SELECT @@sql_mode`（在 effect worker 里，与既有的隔离级别下发同一位置，不上窗口线程）。读取失败退回方言默认值（MySQL＝转义开，实测默认 8.4 如此）。字段设计成**只能关掉不能打开**（`resultView.NoBackslashEscapes`），杜绝"给字面量引擎加上双写"这种组合。
+- **方言随结果视图走，不由调用点传**：导出任务可能在用户关闭连接之后才跑，所以 `Dialect`/`NoBackslashEscapes` 打在 `resultView` 上（`viewOf` 的三条出生路径 + 流式路径都盖；列投影 `projectResultColumns` 一并带上）。`sqlOf` 签名不变，测试里手搓的视图自然按 ANSI 读——那正是内置引擎的语义。
+
+### 顺带查出并修掉的同类缺陷
+
+- **BLOB 被导出成一句描述**（静默写坏数据，比反斜杠更严重）：网格把 BLOB 显示为 `<blob 11 bytes>`（内核 `Value.String`），而 `sqlOf` 把这个**标签**当值写进文件——原始字节明明在 `resultView.Blobs` 里。真机确认各家二进制字面量后按方言输出：`X'..'`（MySQL/ClickHouse/SQLite，实测落地 5 字节）、`'\x..'`（PG，octet_length 5）、`0x..`（MSSQL，DATALENGTH 5）、`HEXTORAW('..')`（Oracle，5 字节）。字节确实没留住时（流式路径见下）**不写标签也不写 NULL**，而在该格写明"BLOB 字节未保留，无法导出"——铁律一：缺哪格给哪格，不凭空补。
+- **流式查询根本没保留 BLOB 字节**：`streamQuery` 用 `cellText` 取文本却没像 `viewOf` 那样填 `Blobs`，于是导出的大结果集里 BLOB 列**只有标签**。补上按 `row*1000+col` 存字节。
+- **标识符不引用**：真机 SQLite 证实 `CREATE TABLE order (select INTEGER)` 报 `near "order": syntax error`，加引号即通过。改为按引擎引用（`exportIdent`）：MySQL 反引号（无 ANSI_QUOTES 时 `"x"` 被当字符串——live 8.4 实测 `INSERT INTO "zz_m" ("id","name")` 报 ERROR 1064）、SQL Server 方括号（live 2022 在 `QUOTED_IDENTIFIER OFF` 下拒绝 `"order"`，而方括号不受该选项影响，且 go-mssqldb 自己的 quoter 就用方括号）、其余 ANSI 双引号。**引用是无条件的**：本仓库的关键字表不足以做"只引用疑似关键字"的判断（`complete.go` 缺 USER/DESC/RANGE/DEFAULT/CHECK，实测确认），漏一个关键字就产出重放即失败的文件；而引用目录原样报告的名字恰好匹配引擎存的拼写。
+- **同一形状也打在模拟数据脚本上**：`mockScript` 之前用 `designerIdent` 统一双引号，live MySQL 同样拒绝，改为 `exportIdent`/`exportTableName`（`mockScript` 增加 dialect 参数，取自活动连接而非浏览视图——列集可能来自目录而网格未加载）。
+
+### 执行路径的一个真实缺陷（上一批遗留，本批修掉）
+
+`pasteUpdate` 是**执行**的语句，却沿用统一双引号：live MySQL 8.4 直接报 `ERROR 1064 ... near '"zz_p" SET "a" = 'v' WHERE "id" = 1'`，即**粘贴到网格在 MySQL 连接上从来没成功过**（值绑定是对的，标识符引用不是）。改为按引擎引用，并加 `TestPasteUpdateQuotesForTheEngine`（逐引擎断言形状）与 `TestPasteUpdateExecutesAgainstTheEngine`（真库跑通、值逐字节）。
+
+### 测试
+
+`sqlexport_test.go`（10 个）+ `sqlexport_live_test.go`（5 个）+ 补的 mock/paste 用例：逐引擎反斜杠断言（含"字面量引擎不得双写"的反例）、会话覆盖只能关不能开、逐引擎标识符与二进制字面量形状、BLOB 导出的是字节而非标签、无字节时如实标注、注入值不产生第二条语句、方言经列投影存活、**SQLite 真机重放**（含 `it\'s; -- done`、`tail\`、多字节、NULL 符号与带 NUL/反斜杠的原始字节，逐字节比对 HEX）。
+
+**真机重放记录**（把本批生成的脚本喂给真服务器，比对存储字节）：MySQL 8.4 与 ClickHouse 24.8 经 Go 驱动/客户端全部逐字节命中，注入的 `DROP TABLE` 未执行（表仍在、行数正确）；PostgreSQL 16 经 `docker cp` 文件通道重放，`ON_ERROR_STOP=1` 静默通过且 HEX 逐字节命中（`7461696c5c`＝`tail\` 单反斜杠，证明未双写）。`NO_BACKSLASH_ESCAPES` 会话覆盖亦在 live MySQL 上重放通过。
+
+**已知限制（如实记录）**：① **MSSQL 与 DM8 的重放未做**：MSSQL 容器在 WSL 内存压力下反复退出，端口 51433 从 Windows 侧不可达（`Test-NetConnection` 通过但 `dial i/o timeout`），DM8 容器两次 OOM 起不来。MSSQL 的**反斜杠字面量**与**方括号**已用 sqlcmd 文件通道实测（`N'tail\'` 存 5 字符、方括号可用、`"order"` 在 QUOTED_IDENTIFIER OFF 下报 102）；**Oracle 的 `HEXTORAW` 进 BLOB** 已实测（5 字节）。DM8 的 `HEXTORAW` 属 Oracle 同族的**继承假设**，代码注释已写明未实测——写错只会在重放时响亮报错，不会静默改数据。② **syncdb 到 MSSQL 从未真机验证**：`syncIdent` 给 MSSQL 发 ANSI 双引号，而 sqlcmd 默认（QUOTED_IDENTIFIER OFF）会拒绝它；go-mssqldb 登录带 `OptionFlags2: fODBC`，很可能使服务器按 ODBC 默认置 ON，故**没有证据说它坏**，但也没有证据说它好——既有的 `syncdb_live_test`/`syncdb_cross_live_test` 只跑过 PG↔SQLite↔MySQL。这与上一批"`?` 占位符在 PG/MSSQL 上本就无效"是同一类盲区，需要单开一批补 MSSQL/Oracle/DM 的同步端到端。③ 表设计器 DDL（`designerIdent`）同样统一双引号，MySQL 上会失败；它是**预览后执行**的路径，属表设计器专项，本批不动以控制变更面。④ 导出 SQL 的数字值仍带引号（沿用旧行为）：PG 实测 `'7'` 入 int 列成功（`i+1` 得 8），MSSQL/Oracle 同族，故引号是可移植的安全选择。
+
+## 修复日志（2026-12-15）：MSSQL/Oracle/DM 的同步与 DDL 端到端真机验证（上一批的限制①②）
+
+新增 `ddl_live_test.go`（5 个套件 × 5 引擎）+ `ddl_test.go`（11 个离线单测）。先纠正一条我上一批写错的诊断，再列验证结果。
+
+- **上一批的诊断是错的，已改正**：我把"MSSQL/DM8 容器起不来"归因于"WSL 内存压力下反复 OOM"。实测 `dmesg` **没有任何 OOM 记录**，容器日志是优雅停止（Oracle `CONTAINER: stopping container`、DM8 `SYSTEM SHUTDOWN SUCCESS`）——真正原因是 **WSL 发行版在空闲时被回收**，容器随 VM 一起被 SIGTERM。对策是给容器设 `--restart unless-stopped` 并在 Windows 侧持有一个长驻 `wsl.exe` 进程；此后五台服务器全程稳定。上一批"51433 不可达"同理：VM 已经不在了，`Test-NetConnection` 命中的是过期的转发条目（所以它报 True 而 Go dial 被拒）。这条教训值得留着：**用 TCP 探测判断"服务可用"是错的，要用真实连接判断**。
+- **`bindPlaceholders` 首次真机验证通过**（上一批修的前置缺陷，此前只在 SQLite 上测过）：网格绑定语句经各家驱动落地——MSSQL 重写为 `@p1/@p2`、Oracle 与 DM8 为 `:1/:2`、PostgreSQL 为 `$1/$2`，敌对值 `it\'s; DROP TABLE …; --` 逐字节入库、注入的 DROP 未执行、DELETE 形状同样通过。
+- **`syncIdent` 给 MSSQL 发双引号不是缺陷（上一批的疑问②就此关闭）**：go-mssqldb 登录带 `OptionFlags2 = fODBC`，实测该会话 `QUOTED_IDENTIFIER = ON`，双引号标识符经应用自己的连接可建可查。上一批我据 sqlcmd（默认 OFF）推断"可能坏"，方向对但结论不成立——**客户端 CLI 的会话选项不等于应用的会话选项**。
+
+### 真机验证结果（全部通过）
+
+| 套件 | mysql 8.4 | mssql 2022 | oracle 23 | dm8 20241022 | pg 16 |
+|---|---|---|---|---|---|
+| CreateTable（生成 DDL 建表 + 目录读回） | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Sync（SQLite→目标整表同步，4 个敌对值逐字节 + 重跑收敛） | ✅ | ✅ | ✅ | ✅* | ✅ |
+| IndexRecipe（建索引 + 字典读回 + 删索引） | ✅ | ✅ | ✅ | ✅ | ✅ |
+| CommentRecipe（设注释 + 读回 + 清除） | ✅ | ✅ | ✅ | ✅ | ✅ |
+| DesignerAlter（改类型 + 加列 + 字典验证） | 跳过† | ✅ | ✅ | ✅ | ✅ |
+
+\* DM8 重跑被拒（内核缺陷，见下），断言改为"数据未被改动"——拒绝是对的结果，静默重复写入才是错的。
+† MySQL 跳过原因见限制③（`designerIdent` 统一双引号）。
+
+### 验证过程中查出并修掉的真实缺陷
+
+- **SQL Server 整库同步会静默改坏中文**（最严重）：源类型 `TEXT` 原样下发，MSSQL 的 `TEXT` 是**已废弃的非 Unicode 大文本**——实测 `中文 ✓ tail\` 存成 `?? ? tail\`。表建成功、写入成功、**数据已损坏且无报错**。修：新增 `syncTargetType(t, dialect)`，按实测结果改写各家存不下的名字（mssql `TEXT→nvarchar(max)`、`VARCHAR(n)→nvarchar(n)` 保宽度、`BOOLEAN→bit`、`TIMESTAMP→datetime2`；oracle `TEXT→CLOB`、`BOOLEAN→NUMBER(1)`、`DOUBLE→BINARY_DOUBLE`；dm `BOOLEAN→NUMBER(1)`）。**刻意保守**：目标本来就接受的名字一律不动，否则 `VARCHAR(50)` 会被无谓改成无界列。
+- **Oracle 整库同步必然失败**：`portableColumnType` 的回退也返回 `TEXT`，而 Oracle 无此类型（ORA-00902），于是"原类型被拒 → 回退 → 再被拒"，报的还是第一个错。同上一条修好。
+- **MySQL 主键列带 `DEFAULT NULL` 建表被拒**（Error 1171）：源端 SQLite 的 `INTEGER PRIMARY KEY` 上报 `Nullable=true`，`createTableDDL` 于是给主键列加了 `DEFAULT NULL`。修：主键列不写 DEFAULT 子句（实测该形状下 MySQL 隐式存为 NOT NULL，各家均接受）。
+- **MySQL 注释与索引从来没成功过**：`setCommentDDL`/`createIndexDDL`/`dropIndexDDL` 用 `designerIdent` 统一双引号，live 8.4 报 ERROR 1064（`ALTER TABLE "mi1" COMMENT = '…'`、`CREATE UNIQUE INDEX "mi1_x" ON "mi1" ("grp")`）。修：这三条**执行路径**改走 `sqlIdent`（MySQL 反引号、MSSQL 方括号、其余 ANSI）。顺带发现注释文本里的反斜杠被 MySQL 当转义吃掉（`a\b` 存成 `ab`），`commentLiteral` 现按方言决定是否双写。
+- **表设计器的 ALTER/ADD 在三家全部被拒**：原代码把 PostgreSQL 的 `ALTER COLUMN … TYPE` 发给所有非 MySQL 引擎，实测 MSSQL Error 102、Oracle ORA-01735、DM8 Error -2007；`ADD COLUMN` 同样被 MSSQL（156）和 Oracle（ORA-03050，`COLUMN` 是保留字）拒绝。修：`designerModifyStmt`/`designerAddVerb` 按各家实测形状生成（mssql `ALTER COLUMN c T`、oracle `MODIFY (c T)`、dm `MODIFY c T`）。
+- 新增 `ident.go` 作为**全应用唯一的标识符引用规则**（`sqlIdent`/`sqlTable`），`syncIdent` 与导出器都改为调用它，避免三处规则各自漂移。
+
+### 顺带纠正的自身错误（铁律：不许假绿）
+
+- `TestDDLLiveDesignerAlter` 首版**只记录不断言**（服务器拒绝也照样 PASS），是我自己造出的假绿。重写为：执行生成的 DDL，失败即 `t.Fatalf`，再查各家**自带字典**确认宽度已改、新列已存在。
+- 该测试的断言刻意**不走应用的目录读**，因为下面两条内核缺陷会让断言测错东西。
+- 另有两处是我测试自身的 bug（读回查询未加引号、DROP 未加引号导致残留表），已修正并记录原因，未改代码去迁就测试。
+
+### 新查出的内核缺陷（本客户端无法修，已定位到行）
+
+- **DM8 列目录查不到带引号小写名**：`dbcore/dm/catalog.go:34-35` 把 schema 与表名参数 `strings.ToUpper` 后才查字典，而本应用建表一律加引号，DM8 因此**区分大小写存储**（`user_tables` 里确实是 `zz_ddl`）。实测 `ListColumns` 对 `zz_ddl` 与 `ZZ_DDL` **两种拼写都返回 0 列**——没有任何参数能查到；而调用方传回的正是 `ListTables` 给出的存储拼写，是配方自己把它改坏的。同一驱动内还自相矛盾：`ListIndexes` 委托 Oracle 配方（`dm.go:60-63`，不大写化），所以同一张表索引能匹配、列匹配不到。内核契约测试抓不到它，因为 `contract_test.go:53-56` 的夹具自己把名字 `ToUpper` 了，带引号小写路径在现有契约下不可达。后果：DM8 上设计器建的表可以浏览、却读不到列类型，于是网格的加行/删行/批量编辑都会拒（"无法定位主键"）。同步的重跑也因此无法去重（改为断言"数据未被改动"）。
+- **MSSQL 上报的 nvarchar 长度被折半**：`dbcore/mssql/mssql.go:502` 对 `nchar/nvarchar` 做了 `CHARACTER_MAXIMUM_LENGTH / 2`，但实测该列**已经是字符数**（`nvarchar(200)` → 200；`sys.columns.max_length` 才是字节 400）。于是 `nvarchar(200)` 的列在目录里显示为 `nvarchar(100)`。该 `/2` 有回归测试锁着（`TestSqlTypeExprUnicodeLengthHalved` 是**纯文本断言**，从不连服务器），说明当初是照 `max_length` 的语义写的，用错了列。还有一条数据截断路径：结构迁移脚本生成器把目录上报的类型原样写进目标 DDL，源端 `nvarchar(200)` 生成出 `nvarchar(100)` 的目标列。
+- **插件连接一律读不到索引与外键**：`dbcore/plugindriver/conndriver.go:404-412` 对 `ListIndexes` 与 `ListForeignKeys` 都直接返回 `ErrNotSupported`，实测 MSSQL 与 PG 都是"索引在服务器字典里、`describeTable` 报 0 个"。即结构页的**索引与外键两个页签**在所有插件引擎上都是空的（SQLite 内置连接不受影响）。插件元数据通道共 14 个（triggers/checks/partitions/…），恰好缺这两个——触发器、CHECK、分区都因有通道而正常，反衬这是漏掉而非引擎语义（Trino 的空才是引擎不建模）。
+
+**已知限制（如实记录，不在本次范围）**：① 上述三条内核缺陷需提到 dbcore 侧修（本仓库 `viva-local/` 只放 UI 框架副本，不含内核）。**报告全文已写好**：`docs/upstream-dbcore-issues.md`——每条含英文标题、严重级别、真机复现步骤（SQL 与字典查询）、根因代码引用、为什么既有测试抓不到、建议修复（含兼容性考量：DM8 的修法不能盲用 `UPPER(TABLE_NAME)=UPPER(:t)`，同一 schema 下两种拼写可共存会双命中）、对宿主的影响面，以及一张待登记的跟踪表。② ~~`designerIdent` 仍是统一双引号，MySQL 上表设计器、CHECK/外键 DDL、分区浏览、改名、迁移脚本（`ddlgen.go`）都会失败~~ **已在下一节专项解除**（dialect 已贯穿全部 DDL 生成器，MySQL 设计器真机通过）。③ MySQL 的 `TEXT` 列无法直接建索引（需前缀长度，Error 1170），是引擎规则；索引测试改用有界 varchar 并写明理由。④ 市场签名链、i18n 清单扩批、`plugCat`/`plugExt` 双请求三条沿用上一批记录，未变。
+
+## 日志（2026-12-16）：三条内核缺陷报告成文
+
+把上一批定位的三条内核缺陷整理成可提交的报告：`docs/upstream-dbcore-issues.md`（跟踪表 + 三份全文）。成文前补做的核实：读全 `columnsRecipe` 确认发出的 WHERE 子句；发现 DM 驱动内**列与索引两条路径对大小写处理不一致**（列大写化、索引走 Oracle 配方精确匹配），进一步证明 `ToUpper` 是笔误而非约定；发现 `contract_test.go:53-56` 夹具自己把名字大写化——内核测试套件的结构性盲区；发现 `ListForeignKeys` 与 `ListIndexes` 同形（`conndriver.go:410-412`），影响面从"索引页签"扩大到"索引+外键两个页签"；确认插件 `Call` 通道是通用的（`plugindriver.Driver.Call` 收任意 method 名），因此缺陷③的修复建议里写明了"内核补通道 + 插件端一行直通"的最小路径。本轮纯文档改动，无代码变更。
+
+## 修复日志（2026-12-16）：dialect 贯穿全部 DDL 生成器（上一批限制②解除）+ 空值性矩阵实测
+
+上一批把 `designerIdent` 的"MySQL 统一双引号"记为待办专项。本批完成它：`designerIdent/designerTableName/designerColumnDef/designerAddDef` 收 dialect 并委托 `ident.go` 的 `sqlIdent/sqlTable`（MySQL 反引号、MSSQL 方括号、其余 ANSI，全部实测于真机），贯穿**每一条执行路径**：表设计器（designer.go）、CHECK（checkfk.go）、注释残留分支（comment.go）、外键（indexfk.go）、迁移脚本（ddlgen.go）、维护动作（maintenance.go——`Build` 闭包按引擎捕获 kind）、分区浏览（partition_ui.go）、改名（renametable.go）、VQB 生成与 JOIN 建议（vqb.go/joinhint.go/vqbdrag.go）、CSV 导入建表（db.go `createTableForImport`——原来恒发 `TEXT`：MSSQL 上**静默把中文存成 `?? ?`**，Oracle 上直接 ORA-00902 拒建；现按 `syncTargetType` 映射并同走 `sqlIdent`）。`enumTypeDDL` 例外并写明理由：`CREATE TYPE … AS ENUM` 是 PostgreSQL 独有语句，ANSI 双引号正确，不经引擎分支。
+
+**空值性矩阵（真机实测，四个临时探针测完即删）**——改变列类型时各引擎对 NOT NULL 做什么：
+- **MSSQL / MySQL：裸类型变更静默把 NOT NULL 变成可空**（实测 `is_nullable` 翻转）——所以子句承重：草稿要 NOT NULL 时**必须**重述，哪怕原列已是 NOT NULL（重述被接受，实测）。
+- **Oracle / DM8 / PostgreSQL：裸类型变更保留原空值性**（实测 N→N / NO→NO）——草稿改了空值性却不被说出就是静默忽略，所以**只在真的翻转时**发子句：Oracle/DM 用 `(c T NULL)` / `(c T NOT NULL)`，PG 在同一 ALTER 加第二动作 `SET/DROP NOT NULL`（组合语句实测双向可翻转，`designerStatements` 的切分器保持整句不拆）。
+- **冗余子句必须不发**：Oracle 对已可空的列发 `MODIFY (c T NULL)` 直接 **ORA-01451**（"column to be modified to NULL cannot be modified to NULL"）——这是真机 designer 测试抓出来的：flip-only 第一版按草稿发子句，Oracle step1 即被拒，证明函数必须同时拿到**草稿与原列**的空值性才能决定发不发。`designerModifyStmt` 因此收 `o dbcore.ColumnInfo`。
+- DM8 分区名本轮复测（裸名与带引号名皆可，沿用既有 bareIdent 特例不变）；MySQL `PARTITION (\`p2024\`)` 实测接受、双引号形态实测 1064。
+- 顺带修正 `syncTargetType` 的 MSSQL 分支：`CHAR(n)` 早前被统一映射成 `nvarchar(max)`/`nvarchar(n)`——定长语义丢了；现映射 `CHAR→nchar`（无宽度时 `nchar(1)`）。
+
+**真机验证**：`TestDDLLiveDesignerAlter` **不再跳过 MySQL**，并新增第二步"翻转空值性 + 字典读回"：五引擎全通过（mssql `[dbo].[zz_alt]`、mysql `` `dbcore`.`zz_alt` ``、oracle/dm `"SYSTEM"/"SYSDBA"` 引号形态逐台打印、读回 `user_tab_columns`/`sys.columns`/`information_schema` 验证宽度与 NOT NULL 都落）。其余四个 live 套件（CreateTable/Sync/Index/Comment）× 五引擎一并复跑通过。
+
+**测试更新**：`TestDesignerModifyStmt` 扩为矩阵——{草稿可空/NOT NULL/PK} × {原可空/NOT NULL} × 五引擎，覆盖"无翻转""两个翻转方向""PK 免疫"；`TestDesignerDDLChangeType` 按 flip-only 规则回到裸 TYPE（basicColumns 的 name 本就可空，无翻转不发子句）；checkfk/ddlgen/partition/vqb/joinhint/mysql_comment 各测试更新为按引擎引号形态并写明真机依据；`mysql_comment_test.go` 新增 `TestMySQLCommentDoublesBackslash`（MySQL 把注释里的 `\ ` 当转义吃掉，实测 `a\b` 存成 `ab`，现仅 MySQL/ClickHouse 双写反斜杠、其余引擎原样——双向都有断言）。
+
+**验证与规模**：`go build` / `go vet` / `viva vet` / 全套两遍 / `-race` 全绿，gofmt 干净（本轮修掉 vqb.go 缩进与 joinhint_test.go 被 PowerShell 写成 CRLF 的两处）。测试 949→960。live 套件受 `build/.ddl-live` 门控，未布防时正常 skip。
+
+~~**新已知限制（如实记录）**：DuckDB/Trino/ClickHouse 的设计器类型变更仍走 PG 风格回退、不发空值性子句~~ **已在下一节逐引擎真机补完**（三家各测出不同形态）。
+
+## 修复日志（2026-12-16）：DuckDB / ClickHouse / Trino 真机批次——目录读与设计器 DDL
+
+上一节把这三家记为"未实测"，本批逐台补齐。过程中查出一个比设计器更根本的缺陷，修好后三家才第一次真正可用。
+
+### 缺陷一（最严重）：三家引擎的目录读恒为空，且**没有报错**
+
+**根因在我们自己的插件里**，不在内核：内核的连接态线协议不携带 schema（`ConnRef` 只有 id，`ConnTableRef` 只有 id+table），插件 `viva-sqlplugin/main.go` 于是把空串直接下发给驱动。这对**把空名解析成默认作用域**的引擎是对的（PG 的 `current_schema`、MySQL 的当前库、MSSQL 的 dbo、Oracle/DM8 的登录 schema，五台真机此前全部验证通过），但对三家**静默匹配不到任何行**：
+
+- DuckDB：`information_schema.tables` 按空 `table_schema` 过滤 → 0 行（它的默认作用域是 `main`）
+- ClickHouse：`system.tables` 按空 `database` 过滤 → 0 行（作用域是连接开的库，此处 `default`）
+- Trino：`ListTables` **强制要求 catalog**（内核直接报 `trino: 需要一个 catalog 名`），空串连跑都跑不了
+
+**后果**：对象树没有表、结构页没有列、表设计器拿不到草稿、网格增删改全部拒绝——而服务器上那张表就在那里。这正是铁律一禁止的"把没有说成零"的镜像：**把有说成零，且不报错**。
+
+**修法**：插件在 `Open` 时把连接的作用域记下来（`catalogScope`），列表/列查询时用它替代空串；**未列出的引擎仍发空串**（不动已经验证通过的路径）。
+
+### 缺陷二：ClickHouse 的建表向导从来跑不通
+
+`createTableDDL` 不追加 `ENGINE =` 子句，而 CH 建表必须指定引擎——真机 24.8 答 `Error 42: ORDER BY or PRIMARY KEY clause is missing … storage MergeTree requires …`。修：CH 分支追加 `ENGINE = MergeTree` + `ORDER BY`（有主键草稿则用主键列，否则 `ORDER BY tuple()`，后者实测有效）；CH 也没有 `PRIMARY KEY` 子句，故不放表级主键。其余引擎断言**未**获得该子句。
+
+### 三家设计器形态（全部真机实测，各台不同）
+
+- **DuckDB**：解析 PG 的 `ALTER COLUMN … TYPE`，但**一条 ALTER TABLE 只允许一个动作**（实测 `Parser Error: Only one ALTER command per statement is supported`），所以 PG 那种逗号连接的空值性动作在此被拒。改为**第二条语句**（`SET/DROP NOT NULL` 单用实测双向可翻转），`designerStatements` 本就按换行切分，写守卫仍然逐句生效。
+- **ClickHouse**：**没有 NOT NULL 关键字**（实测 `ADD COLUMN … NOT NULL` 是解析错误），空值性**就是类型包装**：`String` 拒 NULL、`Nullable(String)` 接受。故草稿的空值性走 `wrapNullable`（双向实测通过），改列用 `MODIFY COLUMN`，加列不再拼 `NOT NULL`。
+- **Trino**：解析器只接受 `ALTER COLUMN c SET DATA TYPE t`（`TYPE`、`DROP NOT NULL` 都被 `ParsingException` 拒绝）。**能否执行取决于 connector**：memory catalog 答 `This connector does not support setting column types`。语句按 Trino 语法生成，connector 的拒绝如实按原样呈现——不给一个"看起来能跑"的替代形态。
+
+### 真机验证
+
+新增 `ddl_catalog_live_test.go`（`TestDDLLiveCatalogScopeThreeEngines` + `TestDDLLiveDesignerThreeEngines`，同样受 `build/.ddl-live` 门控）：
+
+- 目录读：三家 `tableColumns` 全部 `ok=true` 且列名/类型/可空性正确（DuckDB `id:INTEGER`、CH `id:Int32`、Trino `id:integer`）
+- 设计器：DuckDB 与 CH 两步 DDL **均执行成功**，并用各台字典确认空值性**双向真的翻转**（`NO`→`NULL`/`Nullable(...)`→回）；Trino 断言"拒绝且理由含 `does not support`"，并确认失败后表状态未变（无半应用）
+- 探针（已删除）逐台打印了测量前后的字典，`ENGINE`/`ORDER BY`、`Nullable()` 包装、`SET DATA TYPE` 的接受性均有据
+
+**测试**：新增 3 个离线单测——`TestNullableTypeWrapped`（包装规则 + 其它引擎不被动）、`TestDesignerThreeEngineShapes`（三家各自形态 + "未实测的别发"）、`TestCreateTableClickHouseNeedsEngine`（CH 必须有引擎、无主键时 `ORDER BY tuple()`、其它引擎不得获得该子句）。`ddlIntType`/`ddlTextType`/`ddlWideType`/`ddlIndexableType` 补三家拼写。
+
+**顺带记录的环境教训**：WSL 发行版空闲回收会让**全部引擎端口**同时失效（Azure 侧 `Test-NetConnection` 甚至会命中过期转发条目而误报可达）；`docker start` 后**必须从 Windows 侧真实连一次**才能确认可用，容器内部自检通过不算数（本轮 CH 就出现过"容器内 `clickhouse-client` 正常、宿主 9000 握手 EOF"）。ClickHouse 官方镜像的 `default` 用户默认只允许容器内回环，宿主映射端口会得到**误导性的 "password incorrect"**——只有给测试容器放开 `users.d` 网络限制才能在宿主侧连。
+
+**仍未做（如实记录）**：① Trino 的 DDL 能力随 connector 而变，本批只实测了 memory catalog；Hive/Iceberg 等未测，故不为其定制语句。② Trino 无 `PRIMARY KEY` 语法（实测），建表向导在 Trino 上不能声明主键——这是引擎事实，不是缺陷，但向导的"主键"勾选在该引擎上缺少说明文案，留作体验项。③ ClickHouse 的 `ORDER BY` 目前取主键列，若用户需要按别的列排序需用 SQL 手改——引擎的排序键语义比"主键"宽，向导暂不区分。VQB 的 `vqbQualified` 对点分名字按段引用，Trino 的 catalog.schema 三段名不在本轮范围。
+
+### 补充（同日）：插件 module 的测试此前在 CI 与发布构建里都不执行
+
+`cmd/viva-sqlplugin` 是**独立 Go module**（自己的 go.mod），所以根目录的 `go test ./...` **永远进不去**——该包里的全部测试（目录列表去重、以及本节修的 `catalogScope`）在 CI 与 `build-release.ps1` 里**从未运行过**。这与"插件二进制在该跑测试时还不存在，导致 bundled-plugin e2e 恒 skip"是同一类假绿：套件全绿，但整块代码没被验证。
+
+已补两处门禁：CI 新增 `Test the SQL plugin module`（`go vet ./...` + `go test -count=1 ./...`，带 Push/Pop-Location 与 GOWORK=off，与既有插件构建步骤同形）；`build-release.ps1` 的插件段在 `go build` 前补 `go vet` + `go test`。两处均已本地执行通过（`ok … cmd/viva-sqlplugin`）。
+
+**顺带查明一个环境现象（非本项目缺陷）**：`build-release.ps1` 无 BOM，PowerShell **5.1** 的 `Parser::ParseFile` 会按本地 GBK 代码页解码中文注释而报解析错误；用 UTF-8 读取则完全正常，且 `git show HEAD` 的**原始版本在同一环境下报同样 5 个错误**——即该现象先于本批存在，不是本次编辑引入。本机只有 PS 5.1（无 `pwsh` 7）；该脚本在 CI 里由 `pwsh` 运行，未受影响。
+
+## 修复日志（2026-12-16）：Trino 建表与整库同步端到端（上一批限制的残留）
+
+上一批把 Trino 记为"无主键语法（向导缺说明文案）"。实测那不只是文案问题：**SQLite → Trino 的整库同步完全跑不通**。本轮按"跑不了的配方比没有配方更糟"逐条修掉，直到端到端跑通——过程中查出**五个**缺陷，全部真机 476 实测。
+
+### 修掉的五个缺陷（按暴露顺序，每一个都挡住同步）
+
+1. **主键泄漏进 Trino 的 CREATE**：同步把源端列（带主键）喂给 `createTableDDL`，发出 `PRIMARY KEY` 子句；Trino 语法里**没有**这一句，实测解析器把它当成列类型：`Unknown type 'KEY("id")'`。修：`keyClauseSupported` 为 Trino 返回 false，`createTableDDL` 与向导勾选框共用它（**键列被丢弃时，`NOT NULL` 仍按草稿保留**——不能因为写不出主键就让列悄悄变可空）。
+2. **Trino 没有 `TEXT` 类型**：源端 `TEXT` 原样下发 → `Unknown type 'TEXT' for column "name"`。这与之前修的 MSSQL/Oracle `TEXT` 是同一类缺陷，Trino 被漏了。修：`syncTargetType` 的 Trino 分支把文本族映射为 `varchar`（有宽度则 `varchar(n)`）。
+3. **Trino 拒绝显式 `DEFAULT NULL`**：可空列的 `DEFAULT NULL` → `ParsingException: mismatched input 'DEFAULT'`；而省略裸列本就默认 NULL，所以省掉不损失任何语义。修：`explicitNullDefaultSupported` 仅对 Trino 抑制该子句。
+4. **Trino 拒绝语句末尾分号**：`mismatched input ';'`。实测同一语句带分号失败、不带成功（经 `execOne` 同一次调用）；`runScript` 之所以"看起来能过"是因为它按分号切分语句。修：`statementSemicolonSupported` 仅对 Trino 省略末尾分号。
+5. **Trino 的 CREATE 必须 catalog.schema 限定**：表名是裸的 → `Table 'memory.default.zs' does not exist`。修：新增 `targetCreateSchema`（只在 Trino 上给出 `catalog.schema`，其它引擎保持空串不动已验证路径）；`syncCreateDDLIn`/`syncSelectKeysSQLIn`/`syncTableName`/`syncInsertRows`/`collectTargetKeys`/`countTableRows` 都带上它。
+
+### 顺带修掉的两个通用缺陷（不只影响 Trino）
+
+- **点分 schema 被当成一个标识符加引号**：`createTableDDL` 把 `"memory.default"` 整体引用成一个名字（应为 `"memory"."default"`）。单独看是 Trino 的形态，实际是通用拼写 bug，已按点分段引用修掉。
+- **数值列一律以文本绑定**：同步对非 BLOB/BOOL/TIME 列都绑 `ValText`，宽松引擎接受、**严格引擎直接拒绝**（Trino：`Insert query has mismatched column types: Table: [integer, …], Query: [varchar(1), …]`）。修：按**目标列声明类型**走 `bindValue`（网格写入用的同一个转换器）——整数绑 `ValInt`、浮点绑 `ValFloat`、精确数值（`DECIMAL/NUMERIC/NUMBER`）保留数字串绑 `ValDecimal`（`bindValue` 的既有设计，避免 money 列被 float64 舍入）。非数字文本回退文字，由服务器如实报错而不是丢值。
+
+### 真机验证
+
+新增 `TestDDLLiveSyncIntoTrino`（门控同 `build/.ddl-live`）：SQLite 源 → Trino 端到端，断言**建表成功、3 行含注入串逐字节落地、目录读回 3 列、重跑收敛（inserted=0, skipped=3）**。实测输出：`created=true inserted=3 err=""`，读回 `[[1 O'Brien] [2 it's; DROP TABLE q1; --] [3 中文 test]]`。
+
+另加三个离线单测：`TestSyncIntoTrinoShapes`（五个 Trino 形态 + 断言 PG 未受影响）、`TestTargetCreateSchemaOnlyForTrino`（只有 Trino 需要 schema、无 catalog 时留空让驱动报错）、`TestSyncBindsNumbersByDeclaredType`（按声明类型绑定：int/float/decimal/非数字文本）。
+
+**顺带确认一条既有设计**：写上面第三个单测时我一度断言 `NUMERIC(12,2)` 绑 `ValFloat`，测试失败；核 `bindValue` 后发现它**故意**绑 `ValDecimal`（注释写明 "float64 would silently round a money column"）——是**断言写错**，改断言，不是改代码。
+
+**仍未做（如实记录）**：① Trino 只实测 memory catalog；`SET DATA TYPE` 在 memory connector 上被拒（"This connector does not support setting column types"），语句按 Trino 语法生成、connector 拒绝如实呈现，未为其造替代形态。② Trino 无主键语法——向导的"主键"勾选按其能力隐藏（`keyClauseSupported`），不是缺文案。③ Trino 上表名必须以 `catalog.schema` 限定，`targetCreateSchema` 只在 profile 有 `Database`（catalog）时生效；profile 缺 catalog 时保持空串，由驱动的 "trino: 需要一个 catalog 名" 如实报错。
+
+## 修复日志（2026-12-16）：对象树点击没反应（视图分支缺失 + 切换连接不刷新目录）
+
+用户报："点击树里的表没反应"。查下来是**两个互不相干的原因**，都出在界面这一层。
+
+### 原因一：视图（view）行的点击根本没有分支可走
+
+`tree.go` 里处理树行点击的 switch 只有 `case treeTable`，**没有 `treeView`**。视图行在树里照常显示（图标、名字、层级都对），但点击时落不到任何分支——用户看到的是"行被选中了，数据页纹丝不动"。视图就是一条 SELECT，本该跟表一样能浏览数据。
+
+修：`Toggled`（展开列）与 `Chosen`（点击）两处都补 `treeView`，与 `treeTable` 共用同一条路径。
+
+### 原因二：切换活动连接后目录不刷新，点击落到错的连接上
+
+工具栏的连接下拉框（`layout.go` 的 `ui.Select`）**直接写 `m.activeKey`，没有任何副作用**。切换后：
+
+- 对象树仍是**上一个连接**的目录（`m.schemas` / `m.tree.rows` 没重建）；
+- 而点击树里的表时，`m.openTable` 用的是 **`m.activeConn()`**——也就是**新连接**。
+
+于是用户点了旧连接的表，新连接里没这张表 → 查不到 → 界面上什么都不发生。**这正是"点击没反应"的样子**：树是旧的，查询是新的，两者对不上，且没有任何报错。
+
+修：新增 `m.switchConnection(name)`——清掉旧连接的目录/结果/浏览/结构状态，先用该连接的**缓存目录**播种（树立刻画出来），再从服务器刷新（`startLoad`）。下拉框检测到值变化后调用它，`disconnect` 换到另一个存活连接时也走同一条路径（原来那里是一份不完整的清理：清了 `m.schemas` 却没清 `m.tree`）。
+
+### 顺带的可测性重构：把点击分发从绘制里抽出来
+
+点击分发原本写死在 `renderCatalogTree` 的 `Chosen()` 分支里，没法单测——**无头驱动的合成点击落不到 Viva 的 Tree item ID**（实测：普通表也点不中，所以这与本轮修复无关，是测试手段的边界）。
+
+抽出 `m.treeChoice(i int) func()`：返回该行点击对应的动作闭包，绘制里 `c.After(act)` 延后执行，测试里直接调用闭包。这条路由（行种类 → 动作）从此可测。
+
+新增 5 个测试：`TestTreeChoiceOpensView`（点视图能浏览出 2 行真实数据）、`TestTreeChoiceOpensTable`、`TestTreeChoiceIgnoresNonActionableRows`（越界/无动作的行不炸不误动）、`TestSwitchConnectionReloadsCatalog`（切换后旧表消失、新表可点、旧浏览状态清空）、`TestSwitchConnectionIgnoresUnknown`（切到不存在的连接不发起目录加载）。
+
+**门禁**：`go build` / `go vet` / 全套 ×1（28.3s）/ 插件 module / `-race`（61.2s）/ gofmt 全绿。
+
+### 八引擎真机回归（同日，欠账补齐）
+
+容器（`dbcore-mssql` / `dbcore-oracle` / `dbcore-pg` / `dbcore-mysql` / `dm8` / `ch-probe` / `trino-probe`）全部在跑，**Windows 侧七个端口逐一实测可达**（容器内自检不算数——WSL 端口转发会失效，必须从宿主建连）。全部真机用例通过：
+
+- `TestDDLLiveCreateTable`（mysql / mssql / oracle / dm / pg）：五引擎建表端到端；DM8 仍如实记录"内核把参数大写、大小写敏感表名查不到"。
+- `TestDDLLiveSyncToEachEngine`（五引擎）：`created=true inserted=4`；DM8 的重跑**正确拒绝**并保留 4 行原样（无主键不去重）。
+- `TestDDLLiveIndexRecipe` / `TestDDLLiveCommentRecipe` / `TestDDLLiveDesignerAlter`（五引擎）：索引与注释配方、设计器改列（含空值性翻转）逐条真机跑通。
+- `TestDDLLiveCatalogScopeThreeEngines`（DuckDB / ClickHouse / Trino）：三家目录读取——`id:INTEGER / id:Int32 / id:integer` 与 `note:VARCHAR / note:String / note:varchar(80)`，确认各方言的类型原样上报。
+- `TestDDLLiveDesignerThreeEngines`（三引擎）：DuckDB 与 ClickHouse 的空值性**按草稿落地**；Trino 由 connector 如实拒绝（"This connector does not support setting column types"）。
+- `TestDDLLiveSyncIntoTrino`：SQLite → Trino 端到端同步（建表 + 3 行含注入串逐字节落地 + 重跑收敛）。
+
+**环境坑（记录）**：WSL 后台的保活循环（`wsl.exe -e sh -c "while true; do sleep 30; done"`）退出后，WSL 会带着容器一起重启（容器 `Up 10 seconds`，Trino 的 health 还在 starting）。端口转发要等 WSL 重新建立——实测约 20 秒后七个端口全部恢复可达。容器本身带 restart policy，**不需要手动 `docker start`**。
+
+## 修复日志（2026-12-17）：对象树点击/hover 全灭——行内容 Hit 遮蔽行身份（**更正上一节的判断**）
+
+用户澄清后重新定位：**不是"点击没反应"，而是"鼠标停在行上没有选中（没有 hover 高亮）"**。上一节记的 `treeView` 分支缺失与切换连接不刷新目录**都是真缺陷，但都不是这个症状的原因**——更正如下。
+
+### 真正的根因：行内容自带的 Hit 把行身份遮住了
+
+指针解析的规则是「同层内**最后声明**的命中获胜」（`viva-local/internal/interaction/focus.go`）。而一行的声明顺序由绘制引擎固定（`viva-local/ui/paint.go`）：
+
+1. 节点自己的 Hit；
+2. `Draw` 回调（`components.Tree.Item` 在这里声明**行的 hit**）；
+3. **子节点**（应用的行内容——`row.Hit(ui.ID(c), "obj-…")`，为右键菜单而生）；
+4. `DrawOver` 回调。
+
+内容 Hit（3）声明在行 Hit（2）之后 → **内容赢**。后果一次解释全部现象：
+
+- `components.Tree` 的 hover 判定是 `canvas.Hovered() == item.ID`——指针下解析出的是内容 ID，**永远不相等 → 整行没有 hover 高亮**；
+- 点击目标同样是内容 ID，`canvas.Clicked(item.ID)` 永远为假 → **`Chosen()` 永不触发，点表就是没反应**；
+- 而 schema 行与列行**没有内容 Hit**，它们一直是好的；table/view/组/元数据叶子行全坏——与截图里出问题的正是 `customers`（表）完全吻合；
+- 数据页里那张表能打开，是因为**连接后自动重开上次浏览的表**（`deferredOpen`）——它掩盖了"树行点击从来不能用"这一点；
+- 我的无头点击测试当初也失败，我当时误判为"测试手段的边界"——**那其实就是这个缺陷本身**，测试是诚实的。
+
+### 修法（viva-local 最小改动 + app 配合）
+
+框架 `viva-local/ui/tree.go`：
+
+1. 行内容回调签名改为 `func(i int, row Box)`：把**行 Box**交给应用，并让行 Box 用 `Hit(item.ID, label)` 携带行身份；
+2. 新增 `paintOver`（走 `DrawOver`）：在内容声明**之后**重新声明行的 hit（分支行从 chevron 右侧起，与组件自身几何一致），把指针从内容手里夺回给行。
+
+app `tree.go`：
+
+3. 删掉三处内容 Hit（`obj-…` / `enum-…` / `part-…`），右键菜单（`treeRowContext` 及各行内联菜单）改为绑定**框架传入的 row Box**——菜单、hover、点击、选中从此共用同一个身份（`item.ID`），不会再分叉；
+4. 无障碍名也随之变好：行 hit 的标签是 `treeRowLabel`（如 `notes_v (视图)`），取代了此前 `obj-main-notes_v` 这种内部命名。
+
+### 测试
+
+- `TestTreeClickOpensView`：**真实鼠标点击**树行 → 数据页出现视图的 2 行。**修复前必失败**（这正是缺陷本身），修复后通过——回归证明；
+- `TestTreeClickMovesSelection`：点 `one` → 该行 `TreeNode.Selected` 为真，且未点的 `two` 不为真（选中状态真的迁移了，这正是用户报的"没选中"）；
+- `TestTreeRightClickOpensMenu`：右键行 → 菜单出现（`打开数据`）→ 点它 → 浏览生效（菜单从内容 Hit 迁到行 Box 后仍然工作）；
+- 既有 `TestTreeChoice*`（分发逻辑）与 `TestSwitchConnectionReloadsCatalog` 继续覆盖 `treeChoice` 与切换连接路径。
+
+`viva-local/README.vivastudio.md` 的改动表已补这一条。另需注意：**上一节的 `treeView` 分支与 `switchConnection` 保留**——它们各自修的是真缺陷（视图行此前完全没有分发分支；换连接后目录确实不刷新），只是不是"没选中"的原因。
+
+## 修复日志（2026-12-17）：市场安装链落地（2026-12-15 已知限制② 的专项）
+
+处理 2026-12-15 记录的五格市场链欠账。**先纠正一条我自己写下的假设**：那五条里的"`directoryDigest` 只查格式不比对"当时被我当成待修缺陷，读了 L0 契约与 publishgate 之后不成立——它是 `HashDirectory(发布方的构建目录)`，在 sign/SBOM/provenance 全过之后由 publishgate **最后一步**算出来的（`plugin-runtime/conformance/publishgate/v2.go:177-183`、`workspace-spec/schema/supply-chain-attestation.schema.json:49`），而客户端只拿到**单个文件**，按契约**无法复算**。硬做"比对"等于拿一个算不出来的东西假装校验；正解是如实标注：`pluginProvenanceText` 的标签改为「目录摘要（发布方构建目录，客户端无法复算）」，`TestProvenanceDoesNotClaimDirectoryDigestVerified` 把这条钉住。其余四格确实能修且该修，全部落地：
+
+- **落盘名穿越（安全缺陷，本批最严重）**：`pluginFileName` 把远端目录的 `engine`/`version` 直接拼进 `filepath.Join(dir, …)`，而 `Join` 会清掉 `..`——一条 `{"engine":"evil/../../x"}` 就能把 exe 落到插件目录**之外**。SHA-256 与签名都救不了这一点：它们证明字节，不证明落点。修：新增 `unsafeNameSegment`/`validateCatalogIdentity`——挡的是**路径**不是格式（`/` `\` `:` `*` `?` `"` `<` `>` `|`、控制字符、首尾点一律拒；`1`、`1.0.0-rc1`、无版本号照旧可用），两种目录形状都在**解析期整目录拒绝**（与"kind 未知即拒绝"同一条规则：一个坏条目不该悄悄混进市场）；`downloadPlugin` 另加第二道复核，最终路径不在插件目录内即拒绝，且**发生在写盘之前**——调用方可能不经解析层（手填路径、将来新增的入口）。
+- **market 形状 `engine` 不小写归一**：legacy 形状归一、market 形状不归一，同一份目录会因形状不同给出不同结果（`selectCatalogEntry` 是精确匹配）。修：market 分支同样 `strings.ToLower(strings.TrimSpace(...))`。
+- **`compat=true` 硬编码**：下载路径写死兼容窗口常开，`parsePluginCatalog` 的 `requireAttestation` 开关从界面根本到不了。修：新增 `settings.pluginRequireSignature`（**默认开＝行为不变**，既有未签名目录照样能装——关窗是用户的决定，本批不替他改默认值）；`plugCatKey` 带 `requireSig`、`fetchPluginCatalog` 透传，关窗后缺信任包的条目解析期与安装期都拒。
+- **信任根无装配点**：`NewEd25519Verifier`/`LoadAllowList` 此前**只有测试在用**，实际永远只跑 `structuralSignatureVerifier`——链是断的，界面却像装好了。修：新增 `plugintrust.go`：`capturePluginTrust(信任根路径, 是否要求签名)` 在窗口线程读设置、装配真验证器，返回**不可变策略快照** `pluginTrust`；快照随 `plugDlKey` 进 worker，worker 既不回读模型字段也不读包级变量（`plugAttestation` 的同一份数据竞争教训，见 2026-12-15 节）。装配失败一律 **fail-closed**：`downloadPlugin` 在**下载之前**就以「信任根未装配」拒绝（测试断言服务端一次都没被请求），而不是退回结构校验。没配信任根时界面直说「不做签名运算」，不把没验签显示成已验证。
+
+**测试（971→979，+8，全部经真实代码路径）**：`plugintrust_test.go`——① 穿越拒绝（6 个恶意形状 + 4 个合法反例，含"版本号不是 semver 也算合法"）；② market engine 归一且归一后仍选得到；③ **绕过解析层直接喂 `downloadPlugin`** 的越界落点拒绝，断言目标文件不存在、插件目录零残留；④ 兼容窗口双向——关窗报「兼容窗口已关闭」，开窗后拒绝理由换成「一致性检查」（**理由换了才证明窗口真的开着**）；⑤ 信任根三态（未配置／文件读不出来／装配成功）；⑥ **真 Ed25519 端到端**——白名单外的 key 签的包被拒，合法签名一路走到协议 v1 门禁才停，证明签名运算真跑过而不是被跳过；⑦ 状态文案诚实性；⑧ 溯源面板不得把目录摘要说成已校验。
+
+**验证**：`go build` / `go vet` / `viva vet`(v0.6.5) / 全套 `-count=1`（32.4s）/ `-race`（76.4s）全绿；`TestTranslationCoverage` 通过——`plugintrust.go` 进覆盖清单，另把 `plugincatalog_attestation.go`、`plugincatalog_signature.go` 一并纳入（它们的错误文案本来就上屏，登记文案而不登记文件，下次改文案仍会漏），新登记 30 条词条（本批把 `plugintrust.go`、`plugincatalog_attestation.go`、`plugincatalog_signature.go` 三个文件纳入覆盖清单，它们的全部 CJK 字面量现由 `TestTranslationCoverage` 逐个核对）。
+既有 4 个 `downloadPlugin`、11 个 `verifyAttestation`、1 个 `fetchPluginCatalog` 调用点随签名更新，**断言语义未改**。
+
+**已知限制（如实记录）**：① 信任根文件由用户自备，客户端不内置任何发行方公钥，也没有首次运行的信任引导——没配就是不做签名校验（界面已写明，不是暗坑）；② 兼容窗口默认仍开；③ `plugCat`/`plugExt` 仍是两个独立 effect，同一 URL 各发一次 GET（2026-12-15 限制④ 未动）；④ `sbom.uri` 与 `provenance.sourceRepository` 只校验字段齐全与摘要格式，**不抓取、不比对**——真核对 SBOM 内容需要第二份下载与新的策略决定；⑤ 本批全部在客户端侧，L0 契约与 publishgate 未改：若要让 `directoryDigest` 变成客户端可校验项，需内核/spec 侧改成"制品集合摘要"，另案。
+
+## 验证日志（2026-12-17）：八引擎真机回归复跑（M10）——25 项 live 全绿
+
+上一批（12-16）之后宿主又改了绑定/导出/DDL/树三层，live 套件却一直没再跑过，于是这一轮
+布防 `build/.ddl-live` + `build/.cross-sync-live` 全量复跑。**结论：9 台引擎、25 项 live 全部通过**，
+跑完已撤防并复验（未布防时相关套件回到 SKIP —— 不给下一次普通 `go test ./...` 留红）。
+
+| 套件 | 服务器 | 结果 |
+|---|---|---|
+| `TestDDLLiveCreateTable` / `SyncToEachEngine` / `IndexRecipe` / `CommentRecipe` / `DesignerAlter` | MySQL 8.4.13 / SQL Server 2022 / Oracle Free 23 / DM8 20241022 / PostgreSQL 16 | 全 PASS |
+| `TestDDLLiveCatalogScopeThreeEngines` / `DesignerThreeEngines` / `SyncIntoTrino` | DuckDB / ClickHouse / Trino | 全 PASS |
+| `TestDMLive*` ×8（Checks/Partitions/Sessions/Locks/KillSyntax/Monitor/Grants/Isolation） | DM8 20241022 | 8/8 PASS |
+| `TestOraclePlanLive` | Oracle Free 23（`system/dbcore@51521/FREEPDB1`） | PASS |
+| `TestMongoLiveThroughThePlugin` | `viva-mongo` | PASS |
+| `TestClickHouseLiveThroughThePlugin` / `TestTrinoLiveThroughThePlugin` | ClickHouse / Trino | PASS |
+| `TestSyncCrossPostgresToMySQL` | PG 16 → MySQL 8.4 | PASS |
+| `TestBundledPlugin*` | 本地插件 `build/vivastudio-sqlplugin.exe` | PASS |
+
+### 这一轮真正修掉的缺陷：两条「永远 skip」的 live 测试
+
+它们既不失败也不报错，只是一直连不上服务器——这类东西比红更危险，因为它看起来"已覆盖"。
+
+1. **`oracle_plan_live_test.go` 写死 `1521` + 口令 `"oracle"`**。本机 Oracle 容器发布在 **51521**、
+   口令是 `dbcore`，所以「Oracle 图形化执行计划」这条真机测试在服务器天天在线的日子里
+   **依然永远 skip**。改为 `VIVASTUDIO_LIVE_HOST` / `VIVASTUDIO_ORACLE_PORT` /
+   `VIVASTUDIO_ORACLE_PWD` 可覆盖、缺省值对齐本机真机容器；仍连不上才 skip。
+2. **`syncdb_cross_live_test.go` 写死 PG `5432` 且不带口令**。真机是 **55432** + 口令 `dbcore`，
+   跨引擎 PG→MySQL 同步同样从未真跑过。改为环境变量优先、缺省对齐真机。
+
+两处都保留「连不上就 skip」的语义，**没有把 skip 改成通过**；改的只是让缺省值能连上真机。
+
+### 环境侧：上一轮整片红的原因查清了，并且推翻了旧推测
+
+上一轮（同日 11:2x）八个 `TestDDLLive*` 全红、全套耗时 126s，当时只能判定"环境问题"，
+这一轮给出了机制：
+
+- **WSL 发行版被空闲回收** → 9 个容器集体重启（7 台 `StartedAt` 精确到同一秒）→
+  `dbcore-mysql` 日志出现 `mysqld: Shutdown complete` 后又起一遍、`trino-probe` 出现
+  `LifeCycleManager Shutdown Hook … JVM is shutting down` 后重新 `exec launcher run` →
+  端口转发尚未恢复时，Windows 侧一律 `connectex: 目标机器拒绝`。
+- **不是内存压力**：WSL 内 15Gi 总 / 9.2Gi 空闲 / Swap 0 / `dmesg` 无 OOM。
+  **2026-12-15 那条「WSL 内存压力」的推测据此推翻**，已在此更正。
+- 有效对策（下次照做）：WSL 内挂 `sleep infinity` 常驻进程防回收，然后**等各服务自报就绪**
+  再布防——`pg_isready -U postgres`、`mysqladmin ping -uroot -p…`、
+  `sqlcmd -Q 'SELECT 1'`、Trino `curl /v1/info` 返回 200；最后用 TCP 连接（不是端口扫描）
+  从 Windows 侧确认 8/8 可达。做到这三步后跑批 17–32s 完成。
+- `viva-mongo` 当时已 `Exited (0)` 44 小时，`docker start viva-mongo` 即恢复；不影响其他引擎。
+
+### 已知限制与未做
+
+① live 跑批会在 `build\` 留 DuckDB 数据文件 `zz_cat.duckdb`（本轮手工删除），
+   应让 `TestDDLLive*` 的清理覆盖它；
+② 端口与口令仍写在测试内部（只是缺省值对齐了真机），换机器要改代码或设环境变量；
+③ 本轮没有触碰任何引擎侧实现，纯验证 + 两处测试地址修正，**测试数不变（979）**；
+④ 跨引擎同步只跑了 PG→MySQL 一条（既有覆盖面），MySQL→PG、MSSQL→Oracle 等方向仍未覆盖。
+
+## 修复日志（2026-12-17）：会话列表排除服务端后台进程（M14 首批，真机探针驱动）
+
+按 roadmap M14（方言事实补全）做探针，为 `docs/dialect-facts.md` §7 补 PG/MySQL/MSSQL/Oracle
+四家的「会话视图 + kill 语句」证据。**探针本身查出一个真缺陷**，本批修掉它。
+
+### 缺陷：会话页被服务器自己的后台进程占满，且显示成 NULL 标记 ␀
+
+探针按 `sessionListSQL` 原样执行并读回（真机 2026-12-17，全部本机容器）：
+
+| 引擎 | 探针读回 | 问题 |
+|---|---|---|
+| PostgreSQL 16 | 5 行，`usename` 与 `state` 两列**全为 NULL** | 全是 `checkpointer` / `walwriter` / `autovacuum launcher` / `logical replication launcher` / `background writer`，**不是客户端会话** |
+| Oracle Free 23 | **83 行**，`USERNAME` 多为 NULL，`TYPE='BACKGROUND'` | 只有个位数是真用户会话，其余是 Oracle 自身后台会话 |
+| MySQL 8.4.13 | 1 行（`event_scheduler`，`Command='Daemon'`） | 引擎事实，**不额外过滤**（可 kill 性由引擎决定，与 DBeaver 一致） |
+| SQL Server 2022 | 2 行 | `is_user_process = 1` 已正确排除系统会话 |
+
+根因有两层：① `pg_stat_activity` / `v$session` 本来就同时列出服务端后台进程；
+② `execOne` 把每一行的 NULL 经 `cellText` 渲染成 `␀`（`db.go:1846`），于是会话列表里
+用户列、状态列直接显示这个标记——用户看到的是一堆「`␀`」而不是会话。
+
+### 修法
+
+- **PG**：`WHERE ... AND backend_type = 'client backend'`；并把 `usename` / `state` /
+  `backend_start` 用 `COALESCE` 兜底成 `'-'` / `''`（与其它引擎的占位符一致）。
+- **Oracle**：`WHERE TYPE = 'USER'`；`logon_time` 改 `TO_CHAR(logon_time,'YYYY-MM-DD HH24:MI:SS')`，
+  避免显示随会话区域设置漂移。
+- MySQL / MSSQL / DM8 不动：各自已有的过滤（或无过滤）经实测是正确的。
+
+### 验证
+
+- 探针复跑：PG 由 5 行后台进程变为**只返回 client backend**（另开一条连接后应用查询读到
+  `128|postgres|-|dbcore|active`，证明过滤没有把真实会话一起滤掉）；Oracle 由 83 行变为 1 行真用户会话。
+- **kill 语法**用不存在的 id 实测，四家都返回「找不到目标」而不是语法错误：
+  `pg_terminate_backend(999999999)` 正常返回、MySQL `Error 1094`、MSSQL `6106`、
+  Oracle `ORA-00026` —— 语法形状正确。
+- 新增 `TestSessionListExcludesServerBackgroundProcesses`（盯住两个 WHERE 条件与 COALESCE，
+  防止以后被顺手删掉）；`TestSessionColumnsMatchSQL` 等既有 13 项继续绿；
+  session/lock 相关 16 项全 PASS。
+- 探针文件 `probe_sessions_tmp_test.go` **已按铁律四删除**，测得的结论全部回填
+  `docs/dialect-facts.md` §7 / §7.1。
+
+### 已知限制与未做
+
+① ClickHouse（`system.processes`）与 Trino（`system.runtime.queries`）的会话视图与 kill
+   仍未探测——应用目前对二者报「不支持会话管理」，要支持得先做真机探针；
+② PG < 10 没有 `backend_type` 列，新查询在该版本会报错（应用本就按 PG 10+ 设计，
+   未做版本自适应）；③ `TestDMLiveSessions` 一类的引擎侧 live 断言没有扩到 PG/Oracle
+   （本轮只做了探针 + 单测，live 覆盖留给下一批）。
+
+## 修复日志（2026-12-17）：会话管理接入 ClickHouse 与 Trino（M14 第二批）
+
+接着上一批做 M14 剩余部分：探测 ClickHouse 与 Trino 的会话视图与 kill，两款引擎此前
+在 `sessionListSQL` 里都走 `default` 分支（报「不支持会话管理」）。**探测后确认可以支持**，
+已接入。
+
+### 真机事实（ClickHouse 24.8.14.39 / Trino 476）
+
+- **ClickHouse 没有连接级会话**，`system.processes` 里每条正在执行的查询是一行
+  （`query_id` 唯一）。实测该表只有 **1 行**——就是探针自己那条，说明它回答的是
+  「此刻在跑什么」而不是「谁连着」。所以 `Started` 列必须留空：该表只有 `elapsed`（秒数），
+  拿它当开始时间会显示成无意义的数字。
+- **Trino 的 `system.runtime.queries` 保存全部历史**：实测 **52 行**，绝大多数
+  `state='FINISHED'`，同一时刻真正 RUNNING 的只有 **1 行**。不过滤 state 的话会话页
+  全是历史。另 `source` 列实测为 **NULL**（又一个 `␀` 来源）。
+- kill 形状：ClickHouse `KILL QUERY WHERE query_id = '<id>'`；Trino
+  `CALL system.runtime.kill_query('<id>')`。两者对不存在的 id 的表现不同——
+  ClickHouse **返回成功（0 行）**，Trino 报 `Invalid id`。这点很重要：
+  **ClickHouse 上「kill 没报错」不等于「kill 到了东西」**。
+
+### 接线
+
+- `sessionListSQL` 新增两分支：ClickHouse 取 `system.processes`（`currentDatabase()` 当 DB 列、
+  `is_cancelled` 折成 state）；Trino 取 `system.runtime.queries` 并**只保留运行中的**
+  （`state <> 'FINISHED' AND state <> 'FAILED'`），`source` / `user` 用 `COALESCE` 兜底，
+  `created` 用 `TO_ISO8601` 格式化。
+- `sessionColumns` 补两套列映射；`killSessionSQL` 补两条 kill，`query_id` 经
+  `sqlStringLiteral` 转义（服务器给的值同样不能直接拼进 SQL）。
+
+### 验证
+
+- 探针经**插件进程**在真机执行新查询并读回：ClickHouse 1 行、Trino 1 行 RUNNING
+  （过滤前 52 行）；两家的 kill 语句都被服务器接受（ClickHouse 返回成功、Trino 报
+  `Invalid id`，均为「语法对、目标不存在」）。
+- 新增 `TestSessionListClickHouseAndTrino`（钉住 `system.processes` / state 过滤 /
+  source 兜底 / 不拿 elapsed 当 Started）、`TestKillSessionSQLClickHouseAndTrino`
+  （钉住两条 kill 形状 + 单引号转义）。
+- `TestSessionEngineSupported` 扩到七引擎，并显式钉住 sqlite/redis/mongo/duckdb 仍不支持；
+  `TestSessionColumnsMatchSQL` 补两套列数。session/lock 相关 **19 项全 PASS**。
+- 探针文件 `probe_ch_trino_sessions_tmp_test.go` **已删除**，结论回填
+  `docs/dialect-facts.md` §7 / §7.2。
+
+### 已知限制与未做
+
+① ClickHouse 与 Trino 的「会话」语义与关系库不同（前者是运行中查询、后者是 query_id），
+   kill 的粒度因此也不同——界面文案仍是通用的「会话」，未针对二者改称呼；
+② 二者都没有 live 回归测试（本轮是探针 + 单测），接入 live 需先在 CI/本机布防；
+③ DuckDB 与 MongoDB 的会话/kill 仍未探测（DuckDB 单机嵌入式、Mongo 有 `db.currentOp()`，
+   属不同模型，需单独判断是否值得接入）。
+
+## 修复日志（2026-12-17）：i18n 覆盖清单补齐（M12，六批完成）
+
+处理 2026-12-15 已知限制③：覆盖清单外仍有约 48 个含 CJK 的源文件，`monitor.go` 的指标
+标签直接上屏不经 `tr()`。分六批做完，**所有含 CJK 字面量的非测试源文件现已全部纳入门禁**。
+
+| 批次 | 文件 | 补词条 |
+|---|---|---|
+| 一 | 19 个「缺口为 0」的文件 | 0（本就齐全，只是从未入清单） |
+| 二 | 索引/外键/CHECK/建表/ER 导出/模板/连接存储 18 个 | 57 |
+| 三 | 快捷键名、SSH 错误、表设计器预览、注释编辑器 4 个 | 31 |
+| 四 | 代理隧道（SOCKS5 / HTTP CONNECT）、VQB 反向解析 2 个 | 35 |
+| 五 | 导入格式解析（XLSX/JSON/XML）、**监控指标标签** 2 个 | 47 |
+| 六 | 连接层错误、CSV 导入、市场授权/结算面板 2 个 | 46 |
+
+覆盖清单 **62 → 110 个文件**。第一批刻意从「缺口为 0」的文件开始：把已经译好却没人
+看守的文件先纳入门禁，是零风险的推进；先动缺口大的文件容易为了变绿而草率翻译。
+
+### 顺带修掉门禁自身的缺陷（比补词条更重要）
+
+`TestTranslationCoverage` 的注释写着「Skip comments and SQL/protocol-ish strings」，
+**实现却从未剥过注释**——它扫的是整个文件。于是注释里举例的字符串会被当成
+「缺词条的界面文案」：`comment.go` 的注释里写着测试夹具 `"订单表: it's tricky"`，
+就真的误报了一次，逼着人把夹具样例塞进词典。这是假绿的反面（假红），同样有害：
+它让「补词条」这个动作失去可信度。
+
+修法：新增 `stripGoComments`，先剥行注释与块注释再扫字面量；并新增
+`TestStripGoComments` 六条自测钉住两个方向——注释里的引号不参与扫描，
+而字符串里的 `//`、转义 `\"`、反引号里的注释符都必须原样保留（否则会漏掉真文案）。
+自测当场抓到一处不一致（行注释在行首时残留前导换行）并修正，不是写完就算。
+
+### 验证
+
+- `TestTranslationCoverage` 六次入清单六次即绿，**没有为过门禁删过任何文案**；
+- 复核脚本确认：清单外的**非测试**文件里，唯一剩下的「缺口」是 `aifix.go` 的一条
+  空字符串 `""`（正则误匹配，门禁已跳过空串），即**真实缺口为 0**；
+- 四道门禁全绿：`go build` 0 / `go vet` 0 / `viva vet` 0 / 全套 **ok 26.1s** /
+  插件 module 0 / gofmt 干净；测试 **982→983**（新增 `TestStripGoComments`）。
+
+### 已知限制与未做
+
+① 覆盖清单只收录**非测试**源文件；`_test.go` 里的 CJK 是夹具数据（如
+   `plugintrust_test.go` 里的签名样例），不是界面文案，不应进词典，因此不计入覆盖；
+② 门禁只检查「字面量有没有词条」，**不检查该字面量是否真的过 `tr()`**——
+   `monitor.go` 的标签现在有词条了，但仍需人工确认渲染处调用了 `tr()`（本批未逐处改）；
+③ 23 种语言的「核心覆盖」词表没有随本批扩充（长尾仍回退英文），扩语种是另一件事；
+④ 仍有 18 个文件 `gofmt -l` 报差异（CRLF 整文件重写），与 i18n 无关，未动。
+
+## 修复日志（2026-12-17）：市场目录一次请求带回两半（M13）
+
+处理 2026-12-15 已知限制④ / roadmap M13：`plugCat` 与 `plugExt` 是两个独立 effect，
+同一份目录文档实际各发一次 GET。12-15 那次的注释写着「合并成一个请求需要共享缓存」，
+这次发现**那个判断本身是错的**：不需要缓存，让一次读取带回两半就够了。
+
+### 做法
+
+新增 `catalogLanding{plugins, extensions}`，`plugCat` 的 effect 一次 `fetchPluginCatalog`
+就同时产出两半（插件按平台过滤、扩展全量），`adopt` 里一次 Take 同时落地。删除
+`plugExtKey` / `plugExt` 两个字段与 `page.go` 里对应的 effect 声明。
+
+好处不只是少一个请求：两半现在**天然同进同退**。此前两个 effect 各自返回，可能出现
+「插件列表已刷新、扩展列表还是上一份」的半新半旧状态——那种状态没有任何测试能稳定抓到，
+因为它取决于两个 goroutine 的完成顺序。
+
+### 验证：把「少一个请求」变成可证伪的断言
+
+`TestWiredPluginCatalogEffectsLand` 的 httptest 处理器加了计数，断言
+**恰好 1 次**。为确认这条断言不是摆设，又写了一次性验证：直接连发两次
+`fetchPluginCatalog`（模拟旧的两 effect 形态），计数确实变成 **2** ——
+说明 `==1` 抓得住回归，不是一条永远为真的空断言。验证脚本用完即删。
+
+### 验证结果
+
+- 四道门禁全绿：`go build` 0 / `go vet` 0 / `viva vet` 0 / 全套 **ok 26.0s** /
+  插件 module 0 / gofmt 干净；
+- 测试数 **983 不变**——本批是在既有测试里**加强断言**，不是新增测试；
+- 残留检查：全仓已无 `plugExtKey` / `plugExt` effect 字段（只剩 `plugExts` 数据字段
+  与注释里的历史说明）。
+
+### 已知限制与未做
+
+① **信任引导策略未做**：是否内置发行方公钥、是否提供「首次下载即抓取核对 `sbom.uri`」，
+   属产品决策，需要拍板后才有意义地实现——自己决定就等于替用户定了信任根；
+② 目录仍是每次打开插件管理器重新拉取，没有做「同一 URL 短时间内复用」的缓存
+   （本批只合并了同一轮里的两次请求；跨轮缓存会引入过期问题，需要单独设计）；
+③ `catalogLanding` 是内存内聚合，没有持久化，与既有的“不落盘”边界一致。
+
+## 修复日志（2026-12-17）：监控指标标签真的会被翻译（M12 遗留③ 的第一处）
+
+上一批（M12）留下的已知限制③是：「门禁只检查字面量有没有词条，**不查渲染处是否过
+`tr()`**」。本轮把最典型的一处补上，并试过写一条通行的门禁——**写出来又删了**，
+过程与结论一并记下。
+
+### 修掉的缺陷：`monitor_ui.go` 直接渲染 `metric.Label`
+
+`monitor.go` 里 32 个指标标签（连接数 / 最大连接数 / 运行中查询 / 缓存命中率 …）在
+M12 里补了词条、门禁也绿了，但渲染处是：
+
+```go
+ui.Text(c, metric.Label)        // ← 没过 tr()，切到 English 依旧中文
+```
+
+于是「已翻译」是假的：词条一条也用不上。改为 `ui.Text(c, tr(metric.Label))`，
+并新增 `TestMonitorMetricLabelsAreTranslated`：遍历五套引擎的指标表，断言每个标签
+在英文下都能翻出来（漏补词条或再漏 `tr()` 都会红，而不是界面上悄悄露出中文）。
+
+### 尝试过又删掉的：一条通行的「有没有过 tr()」门禁
+
+写了一个 `TestUILiteralsAreWrappedInTr`：在覆盖清单文件里找「有词条、却从未作为
+`tr(...)` 实参出现过」的 CJK 字面量。跑出来 **297 条**——数量大到显然不是真缺陷，
+抽查确认了原因：
+
+- 大量是 `fmt.Errorf("%s 没有插件：…", …)` 这类**错误文案**，确实没过 `tr()`，
+  但它们是拼给日志/错误面板的，且带 `%s` 占位符，是否该翻译是产品取舍，不该由
+  一条静态检查一刀切要求；
+- 判定方法本身太粗：它只认「字面量直接当 `tr` 实参」，而 `tr(refreshError(s))`
+  这种**变量做实参**的情形必然漏检，反过来「从没被 `tr` 碰过的字面量」又不全是
+  界面文案。
+
+**结论：删掉该门禁，不留下一条只会制造噪声的红线。** 改法如实记在此：通行检查要
+做对，得先能静态区分「最终上屏的文案」与「错误/协议/夹具文本」，成本远高于收益；
+退而求其次，逐处修典型点并配精确断言（如上面的指标标签测试）。
+
+### 验证
+
+- 四道门禁全绿：`go build` 0 / `go vet` 0 / `viva vet` 0 / 全套 **ok 37.4s** /
+  插件 module 0 / gofmt 干净；测试 **983→984**；
+- 临时调查脚本（`survey_tmp_test.go` 等）全部删除，无残留；
+- `i18n_coverage_test.go` 的清单提取成 `translationCoverageFiles()` 保留（可读性 + 曾与
+  已删门禁共用），注释已同步。
+
+### 已知限制与未做
+
+① 其余「有词条但渲染处未过 `tr()`」的点**未系统排查**——本轮只修了指标标签这一处
+   典型；② 没有通用的静态门禁（原因见上）；③ 错误文案（`fmt.Errorf` 等）是否
+   纳入翻译，仍待产品决定。
+
+## 验证日志（2026-12-17）：MSSQL nvarchar 长度折半的触发条件（M14 尾巴 / issues 缺陷 2）
+
+`docs/dialect-facts.md` §9 的「MSSQL nvarchar 长度折半的具体触发条件」此前只是
+「待验证」。本轮用真机探针把它测成一条可引用的事实。
+
+### 实测（SQL Server 2022 CU27，本机容器）
+
+建 `dbo.zz_nv_probe (id int, a nvarchar(200), b varchar(200), c nchar(20), d nvarchar(max))`，
+同时读三种来源：
+
+| 列 | `INFORMATION_SCHEMA`（字符数） | `sys.columns.max_length`（字节） | 应用 `describeTable` 读回 |
+|---|---|---|---|
+| `a nvarchar(200)` | **200** | 400 | `nvarchar(100)` ❌ |
+| `b varchar(200)` | 200 | 200 | `varchar(200)` ✓ |
+| `c nchar(20)` | **20** | 40 | `nchar(10)` ❌ |
+| `d nvarchar(max)` | -1 | -1 | `nvarchar(max)` ✓ |
+
+### 触发条件（结论）
+
+**对所有长度为正整数的定长 `nchar` / `nvarchar` 列生效，无一例外**——判断依据只看类型
+分支，与排序规则、长度大小无关。`nvarchar(max)` 因为 `CHARACTER_MAXIMUM_LENGTH = -1`
+走另一分支而不折；`varchar` 不在此分支所以正常。根因仍是内核把**字符数**当成**字节数**
+又除以 2（`information_schema.columns.CHARACTER_MAXIMUM_LENGTH` 本就是字符数）。
+
+- 结论已写回 `docs/dialect-facts.md` §9（勾掉该待验证项）；
+- `docs/upstream-dbcore-issues.md` 缺陷 2 新增「触发条件」小节，含该表格与复现命令；
+- 探针 `probe_nvarchar_tmp_test.go` 已删除，`dbo.zz_nv_probe` 在 defer 中已 DROP。
+
+### 验证与限制
+
+- 四道门禁：`go build` 0 / `go vet` 0 / 全套 **ok 35.7s** / gofmt 干净；测试数 **984 不变**
+  （纯文档 + 探测，未改产品代码）。
+- **未改内核**（`mssql/mssql.go:502` 的 `/2` 仍在），按纪律只登记、不绕过；该报告仍是
+  「待提交」状态，等上游修。

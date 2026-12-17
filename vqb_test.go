@@ -58,10 +58,17 @@ func TestVQBRefusesNoTable(t *testing.T) {
 }
 
 func TestVQBQualifiedQuoting(t *testing.T) {
-	if got := vqbQualified("public.users"); got != `"public"."users"` {
+	// The ANSI spelling for the quoting-neutral engines…
+	if got := vqbQualified("public.users", "postgres"); got != `"public"."users"` {
 		t.Fatalf("qualified = %q", got)
 	}
-	if got := vqbQualified("order"); got != `"order"` {
+	if got := vqbQualified("order", ""); got != `"order"` {
 		t.Fatalf("reserved word = %q", got)
+	}
+	if got := vqbQualified("order", "mysql"); got != "`order`" {
+		t.Fatalf("mysql quoting = %q", got)
+	}
+	if got := vqbQualified("dbo.orders", "mssql"); got != "[dbo].[orders]" {
+		t.Fatalf("mssql quoting = %q", got)
 	}
 }

@@ -58,17 +58,20 @@ type TreeState struct {
 	declared        []treeRow // the rows of the last paint
 	declare         func(i int, box Box)
 	paint           func(*DrawContext)
+	over            func(*DrawContext)
 	c               C
 	label           func(int) string
-	content         func(int)
+	content         func(int, Box)
 }
 
 type treeRow struct {
-	index int
-	key   int
-	node  int32  // the row element
-	gen   uint32 // the paint it was declared in
-	item  components.TreeItem
+	index      int
+	key        int
+	node       int32  // the row element
+	gen        uint32 // the paint it was declared in
+	item       components.TreeItem
+	bounds     gfx.Rect // the row as components.Tree laid it out, for paintOver
+	disclosure gfx.Rect
 }
 
 // TreeDrop is where a dragged row goes, relative to the row it is let go on.
@@ -141,22 +144,25 @@ func (s *TreeState) Chosen() (int, bool) { return s.chosen, s.chosen >= 0 }
 // between rows (Left to the parent, Right to the first child, opening or closing a
 // branch on the way), and Enter or a click chooses one. label names row i, for
 // assistive technology and as its content when content is nil; content declares
-// what is in the row after its chevron (an icon, the name, a count). Keep label and
-// content in the model, as Node is: a method value made in each paint allocates.
+// what is in the row after its chevron (an icon, the name, a count), and receives
+// the row's Box, which carries the row's identity — a context menu binds to it,
+// not to a hit of its own, or it would shadow the row for the whole content area.
+// Keep label and content in the model, as Node is: a method value made in each
+// paint allocates.
 //
 //	ui.Tree(c, &m.files, len(m.visible), m.name, nil).Grow(1)
 //	if i, ok := m.files.Toggled(); ok { m.toggle(i) }
 //	if i, ok := m.files.Chosen(); ok { m.open(i) }
 //
 // Not inside a Memo.
-func Tree(c C, state *TreeState, n int, label func(i int) string, content func(i int)) Box {
+func Tree(c C, state *TreeState, n int, label func(i int) string, content func(i int, row Box)) Box {
 	p := c.page
 	p.forbidInMemo("Tree")
 	if state.Node == nil {
 		panic("ui: Tree needs TreeState.Node, which describes each visible row")
 	}
 	if state.declare == nil {
-		state.declare, state.paint = state.row, state.draw // made once: method values made in each paint allocate
+		state.declare, state.paint, state.over = state.row, state.draw, state.paintOver // made once: method values made in each paint allocate
 	}
 	scope := p.boundScope(pkTree, unsafe.Pointer(state))
 	if scope != state.scope {
@@ -257,11 +263,15 @@ func (s *TreeState) row(i int, rowBox Box) {
 		left += 24 // the chevron, as components.Tree places it
 	}
 	rowBox.Children(func() {
-		b := Row(c).Height(s.heightOf(node, theme)).Shrink(0).PadRight(8).PadLeft(left).Gap(theme.Metrics.GapItem).Items(Center).Draw(s.paint)
+		b := Row(c).Height(s.heightOf(node, theme)).Shrink(0).PadRight(8).PadLeft(left).Gap(theme.Metrics.GapItem).Items(Center).Draw(s.paint).DrawOver(s.over)
 		s.declared = append(s.declared, treeRow{index: i, key: key, node: b.i, gen: b.gen, item: item})
+		// The row's identity rides the row Box itself, so the caller's context
+		// menu and any row-level interaction name the same hit the Tree's hover,
+		// selection and click do.
+		b.Hit(item.ID, s.label(i))
 		b.Children(func() {
 			if s.content != nil {
-				s.content(i)
+				s.content(i, b)
 			} else {
 				Text(c, item.Label)
 			}
@@ -278,10 +288,38 @@ func (s *TreeState) draw(d *DrawContext) {
 			continue
 		}
 		tree := components.BeginTree(d.Canvas, *d.Theme, d.Rect).RowHeight(d.Rect.Height).Indent(s.indent(d.Theme))
-		tree.Item(row.item)
+		tr := tree.Item(row.item)
+		row.bounds, row.disclosure = tr.Bounds, tr.Disclosure
 		if s.drag.active {
 			s.dragOver(row, d)
 		}
+		return
+	}
+}
+
+// paintOver re-declares the row's hit after the caller's content. The content is
+// declared after this row's own hit, and pointer resolution takes the last hit
+// declared within a layer, so any hit the content carries — a context-menu target
+// of its own, an inner control — shadows the row for the whole content area: no
+// hover, no click on the row itself. Declaring the row's hit here, after the
+// content, hands hover and clicks back to the row.
+func (s *TreeState) paintOver(d *DrawContext) {
+	for i := range s.declared {
+		row := &s.declared[i]
+		if row.gen != d.frame.gen || &d.frame.nodes[row.node] != d.node {
+			continue
+		}
+		if row.item.ID.IsZero() || row.bounds.Width <= 0 {
+			return
+		}
+		hit := row.bounds
+		if row.item.Branch && !row.item.DisclosureID.IsZero() {
+			hit.X = row.disclosure.X + row.disclosure.Width
+			hit.Width = max(row.bounds.X+row.bounds.Width-hit.X, float32(0))
+		}
+		d.Canvas.HitWithOptions(row.item.ID, hit, row.item.Label, gfx.HitOptions{
+			Role: gfx.RoleButton, Disabled: row.item.Disabled, Selected: row.item.Selected,
+		})
 		return
 	}
 }

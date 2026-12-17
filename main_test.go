@@ -199,6 +199,15 @@ func TestConnectDialogValidation(t *testing.T) {
 }
 
 func TestProfileRoundTripPersistsAndLoads(t *testing.T) {
+	// Isolate the store: saveProfiles replaces connections.json wholesale, so
+	// running this test against the real profile dir would delete every
+	// connection the user saved. The 42 other store-touching tests already
+	// override profileDirOverride; this one was the leak.
+	dir := t.TempDir()
+	old := profileDirOverride
+	profileDirOverride = dir
+	t.Cleanup(func() { profileDirOverride = old })
+
 	name := "rt-" + strings.ReplaceAll(t.Name(), "/", "-")
 	p := connProfile{Name: name, Kind: builtInKind, File: ""}
 	profiles := []connProfile{p}
@@ -338,7 +347,10 @@ func TestExportFormatsRoundTrip(t *testing.T) {
 		t.Fatalf("json: %s", js)
 	}
 	sql := string(sqlOf(res, "t"))
-	if !strings.Contains(sql, "INSERT INTO t (id, name, note) VALUES ('1', 'a,b', NULL)") {
+	// Identifiers are quoted with the catalog's own spelling: the app's keyword
+	// list is not complete enough to quote only reserved names, and a name that
+	// needs no quote is unaffected by getting one (sqlexport.go).
+	if !strings.Contains(sql, `INSERT INTO "t" ("id", "name", "note") VALUES ('1', 'a,b', NULL)`) {
 		t.Fatalf("sql: %s", sql)
 	}
 }

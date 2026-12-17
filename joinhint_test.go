@@ -32,7 +32,7 @@ func hintCatalog() []schemaNode {
 func TestJoinHintFromMainDeclaredFK(t *testing.T) {
 	// users declares a key pointing at orders: main=users, join=orders uses
 	// it as-is (users' columns on the left).
-	got := joinSuggestionsFor("users", "orders", hintCatalog(), nil)
+	got := joinSuggestionsFor("users", "orders", hintCatalog(), nil, "postgres")
 	if len(got) != 1 {
 		t.Fatalf("suggestions = %d", len(got))
 	}
@@ -57,7 +57,7 @@ func TestJoinHintFromJoinDeclaredFK(t *testing.T) {
 			},
 		},
 	}}
-	got := joinSuggestionsFor("users", "orders", catalog, nil)
+	got := joinSuggestionsFor("users", "orders", catalog, nil, "postgres")
 	if len(got) != 1 {
 		t.Fatalf("suggestions = %d", len(got))
 	}
@@ -81,7 +81,7 @@ func TestJoinHintCompositeKey(t *testing.T) {
 			}},
 		}},
 	}}
-	got := joinSuggestionsFor("orders", "orders_items", catalog, nil)
+	got := joinSuggestionsFor("orders", "orders_items", catalog, nil, "postgres")
 	if len(got) != 1 {
 		t.Fatalf("suggestions = %d", len(got))
 	}
@@ -99,7 +99,7 @@ func TestJoinHintFromVirtualFK(t *testing.T) {
 		Name: "vf_users_orders", Table: "orders", Columns: []string{"uid"},
 		RefTable: "users", RefColumns: []string{"id"},
 	}}
-	got := joinSuggestionsFor("users", "orders", hintCatalog(), vfks)
+	got := joinSuggestionsFor("users", "orders", hintCatalog(), vfks, "postgres")
 	// Both the real key and the virtual one connect the pair; the virtual one
 	// is marked in its source.
 	var virtual bool
@@ -115,14 +115,14 @@ func TestJoinHintFromVirtualFK(t *testing.T) {
 
 func TestJoinHintRefusesNoRelationship(t *testing.T) {
 	// Two tables with no key between them: no suggestions, no invention.
-	got := joinSuggestionsFor("users", "products", hintCatalog(), nil)
+	got := joinSuggestionsFor("users", "products", hintCatalog(), nil, "postgres")
 	if len(got) != 0 {
 		t.Fatalf("suggestions = %+v", got)
 	}
 }
 
 func TestJoinHintRefusesSameTable(t *testing.T) {
-	if got := joinSuggestionsFor("users", "users", hintCatalog(), nil); len(got) != 0 {
+	if got := joinSuggestionsFor("users", "users", hintCatalog(), nil, "postgres"); len(got) != 0 {
 		t.Fatalf("a self-join suggestion = %+v", got)
 	}
 }

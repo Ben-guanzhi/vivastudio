@@ -88,11 +88,11 @@ func partitionBrowseSQL(plan partitionBrowse, dialect string) string {
 	// MySQL names the slice as an identifier; DM8 rejects a quoted partition
 	// name (-2629 on a live 20241022 instance) and needs the bare name. A
 	// partition name comes from the catalog, but keep it a safe bare token.
-	part := designerIdent(plan.Partition)
+	part := designerIdent(plan.Partition, dialect)
 	if kernelKind(dialect) == string(dbcore.KindDM) && bareIdent(plan.Partition) {
 		part = plan.Partition
 	}
-	table := designerTableName(plan.Schema, plan.Table)
+	table := designerTableName(plan.Schema, plan.Table, dialect)
 	return fmt.Sprintf("SELECT * FROM %s PARTITION (%s);", table, part)
 }
 

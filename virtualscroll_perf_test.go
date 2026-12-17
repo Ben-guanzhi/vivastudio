@@ -213,7 +213,11 @@ func TestTransposedViewCostsOnlyVisibleRows(t *testing.T) {
 	})
 	t.Logf("transposed screenful of 100 rows: %v/op", sb.NsPerOp())
 	t.Logf("transposed screenful of 5000 rows: %v/op", bb.NsPerOp())
-	if float64(bb.NsPerOp()) > float64(sb.NsPerOp())*2.5 {
+	// Same noise tolerance as TestLazySourceCostsOnlyVisibleRows (4x): the
+	// eager transpose this guards against is ~50x, so the order-of-magnitude
+	// claim stands; 2.5x was tighter than its sibling for no reason and tripped
+	// under full-suite load while passing alone.
+	if float64(bb.NsPerOp()) > float64(sb.NsPerOp())*4 {
 		t.Fatalf("the transposed view scales with the whole result: 100=%v 5000=%v",
 			sb.NsPerOp(), bb.NsPerOp())
 	}

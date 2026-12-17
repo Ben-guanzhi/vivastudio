@@ -66,7 +66,16 @@ func (m *model) toolbar(c ui.C) {
 			}
 		}
 		if len(m.conns) > 1 {
+			before := m.activeKey
 			ui.Select(c, &m.activeKey, m.connNames(), func(s string) string { return s }).Width(160)
+			if after := m.activeKey; after != before {
+				// The panes now address a different connection. A stale tree
+				// lists the old connection's tables, and a click on one would
+				// browse it on the NEW connection — finding nothing, which
+				// looks exactly like a click that does nothing. Clear the old
+				// connection's data and load this connection's own catalog.
+				c.After(func() { m.switchConnection(after) })
+			}
 		}
 		// Bookmarked tables: one click to reopen a table from any connection.
 		if len(m.settings.Favorites) > 0 {

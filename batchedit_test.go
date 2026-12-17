@@ -59,15 +59,24 @@ func TestBatchStmtsBuildAndRun(t *testing.T) {
 	if len(stmts) != 2 {
 		t.Fatalf("stmts = %d, want 2: %q", len(stmts), stmts)
 	}
-	if !strings.Contains(stmts[0], "WHERE id = 1") || !strings.Contains(stmts[1], "WHERE id = 3") {
-		t.Fatalf("key predicates wrong: %q", stmts)
+	// The executed form carries PARAMETERS, not values: the statement text is
+	// the template, the values ride Args (铁律二).
+	if !strings.Contains(stmts[0].SQL, "SET name = ? WHERE id = ?") {
+		t.Fatalf("batch template not parameterized: %q", stmts[0].SQL)
 	}
-	if !strings.Contains(stmts[0], "SET name = 'x'") {
-		t.Fatalf("value literal wrong: %q", stmts[0])
+	if len(stmts[0].Args) != 2 || stmts[0].Args[1].I != 1 {
+		t.Fatalf("batch args wrong: %+v", stmts[0].Args)
+	}
+	if len(stmts[1].Args) != 2 || stmts[1].Args[1].I != 3 {
+		t.Fatalf("second row keyed wrong: %+v", stmts[1].Args)
+	}
+	// The display form (what the user reviews) reads like SQL.
+	if !strings.Contains(stmts[0].display(), "SET name = 'x' WHERE id = 1") {
+		t.Fatalf("display form wrong: %q", stmts[0].display())
 	}
 	for _, stmt := range stmts {
-		if _, err := conn.execOneArgs(ctx, stmt); err != nil {
-			t.Fatalf("run %q: %v", stmt, err)
+		if _, err := conn.execOneArgs(ctx, stmt.SQL, stmt.Args...); err != nil {
+			t.Fatalf("run %q: %v", stmt.SQL, err)
 		}
 	}
 	view, err := conn.execOne(ctx, "SELECT id, name FROM items ORDER BY id")
@@ -84,8 +93,49 @@ func TestBatchStmtsBuildAndRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("null build: %v", err)
 	}
-	if !strings.Contains(stmts[0], "SET name = NULL") {
-		t.Fatalf("null literal wrong: %q", stmts[0])
+	if stmts[0].Args[0].Kind != dbcore.ValNull {
+		t.Fatalf("null glyph did not bind NULL: %+v", stmts[0].Args[0])
+	}
+	if !strings.Contains(stmts[0].display(), "SET name = NULL") {
+		t.Fatalf("null display wrong: %q", stmts[0].display())
+	}
+}
+
+func TestBatchStmtsBindHostileValues(t *testing.T) {
+	// The reason for the rewrite: a value that WOULD end a literal — a quote,
+	// a backslash, a statement separator — must stay data. On the old literal
+	// path a trailing backslash swallowed the closing quote on MySQL.
+	m, conn := batchTestModel(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, _, err := conn.runScript(ctx,
+		"CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);"+
+			"INSERT INTO items (id, name) VALUES (1,'a')"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	m.multiRows = map[int]bool{0: true}
+	m.batchCol = "name"
+	m.batchValue = `evil\'); DROP TABLE items; --`
+	stmts, err := m.buildBatchStmts()
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if strings.Contains(stmts[0].SQL, "DROP") || strings.Contains(stmts[0].SQL, "evil") {
+		t.Fatalf("the value leaked into the executed text: %q", stmts[0].SQL)
+	}
+	if _, err := conn.execOneArgs(ctx, stmts[0].SQL, stmts[0].Args...); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	// The value landed byte-for-byte, and the table still exists.
+	view, err := conn.execOne(ctx, "SELECT name FROM items WHERE id = 1")
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if len(view.Rows) != 1 || view.Rows[0][0] != m.batchValue {
+		t.Fatalf("value not stored verbatim: %q", view.Rows)
+	}
+	if _, err := conn.execOne(ctx, "SELECT COUNT(*) FROM items"); err != nil {
+		t.Fatalf("the table was dropped by its own data: %v", err)
 	}
 }
 
@@ -120,8 +170,11 @@ func TestSubmitBatchArmsKey(t *testing.T) {
 	if !m.batchApplying || m.batchKey.gen == 0 || m.batchKey.conn == nil {
 		t.Fatalf("submit did not arm: applying=%v key=%+v", m.batchApplying, m.batchKey)
 	}
-	if !strings.Contains(m.batchKey.stmts, "SET name = 'z'") {
-		t.Fatalf("key stmts = %q", m.batchKey.stmts)
+	if !strings.Contains(m.batchKey.bound, `"sql":"UPDATE items SET name = ? WHERE id = ?"`) {
+		t.Fatalf("key bound payload = %q", m.batchKey.bound)
+	}
+	if strings.Contains(m.batchKey.bound, "'z'") {
+		t.Fatalf("a value was spliced into the bound payload: %q", m.batchKey.bound)
 	}
 }
 

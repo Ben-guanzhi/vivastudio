@@ -113,7 +113,12 @@ type queryKey struct {
 	// params carries the named-parameter values ("name\x00value" joined with
 	// \x01) when the statement uses :name parameters; "" runs unbound.
 	params string
-	gen    int
+	// bound carries a pre-built, parameterized script (the grid's row-level
+	// DML): the JSON of []boundStmt. "" means the run is text-only (editor).
+	// When set, the worker runs each statement with its own bound values and
+	// the sql field is the human-readable display form (history, confirm).
+	bound string
+	gen   int
 }
 
 // browseKey names one table-data page read.
@@ -294,11 +299,12 @@ type lockKey struct {
 	gen  int
 }
 
-// batchKey names one batch column edit: the generated UPDATE statements
-// (joined with \x01) run on the connection in order.
+// batchKey names one batch column edit: the generated UPDATE statements, each
+// with its own bound values, run on the connection in order. bound is the
+// encodeBound payload (铁律二: values are parameters, never spliced text).
 type batchKey struct {
 	conn  *dbConn
-	stmts string
+	bound string
 	gen   int
 }
 
@@ -838,7 +844,12 @@ type model struct {
 	// confirm fields (write-guard dialog)
 	confirmQuestion string
 	confirmStmts    string
-	confirmOpen     bool
+	// confirmBound carries the parameterized payload (encodeBound) when the
+	// confirmation is for a grid DML write: the dialog shows confirmStmts (the
+	// filled display) but the confirmed run executes confirmBound, so a value
+	// never rides the executed text. "" means the editor's text-only confirm.
+	confirmBound string
+	confirmOpen  bool
 	// history recall state
 	lastExecutedSQL       string
 	queryHistoryRecording bool
@@ -1121,26 +1132,26 @@ type model struct {
 	dbListState   *ui.EffectState[[]databaseInfo, dbKey]
 
 	// The plugin manager: read a catalog, download a build, register it.
-	plugOpen        bool
-	plugLoading     bool
-	plugErr         string
-	plugEntries     []catalogEntry
-	plugInstalling  string
-	plugCatKey      plugCatKey
-	plugCat         *ui.EffectState[[]catalogEntry, plugCatKey]
-	plugDlKey       plugDlKey
-	plugAttestation *catalogAttestation // v4 #13：当前下载项的信任包，不进 effect key
-	plugDl          *ui.EffectState[string, plugDlKey]
+	plugOpen       bool
+	plugLoading    bool
+	plugErr        string
+	plugEntries    []catalogEntry
+	plugInstalling string
+	plugCatKey     plugCatKey
+	plugCat        *ui.EffectState[catalogLanding, plugCatKey]
+	plugDlKey      plugDlKey
+	plugDl         *ui.EffectState[string, plugDlKey]
 
 	// T5.1：market 目录里的扩展（kind=extension）条目——不下载，随宿主编译，
 	// 市场界面对它们做展示：版本历史 + 权限。它们与 plugEntries（可下载的
 	// plugin 条目）来自同一份目录文档，走各自的 effect（插件列表要按平台过滤，
 	// 扩展列表不过滤——扩展在哪跑取决于宿主构建）。
-	plugExtKey       plugCatKey
-	plugExt          *ui.EffectState[[]catalogComponent, plugCatKey]
-	plugExts         []catalogComponent
-	plugExtDetail    int // 展开查看详情的扩展下标；-1 = 无
-	plugExtLoading   bool
+	plugExts       []catalogComponent
+	plugExtDetail  int // 展开查看详情的扩展下标；-1 = 无
+	plugExtLoading bool
+	// 市场专项：窗口线程抓取的安装信任策略快照（兼容窗口 + 信任根）。
+	// 这里只用于展示；下载 effect 用的是 plugDlKey 里的副本，worker 不回读模型。
+	plugTrust *pluginTrust
 
 	// KV (Redis) browser: pattern-driven SCAN pages, one selected key's value,
 	// and the key admin ops (delete/rename/TTL).
@@ -1422,6 +1433,13 @@ func newModel() *model {
 			views, msgs, err := k.conn.runScriptParams(ctx, k.sql, decodeParamValues(k.params))
 			return execOutcome{Views: views, Messages: msgs}, err
 		}
+		if k.bound != "" {
+			// The grid's row-level DML: statements built together with their
+			// values, executed as parameters (铁律二). The sql field is only
+			// the display form; nothing user-typed is spliced in here.
+			views, msgs, err := k.conn.runScriptBound(ctx, decodeBound(k.bound))
+			return execOutcome{Views: views, Messages: msgs}, err
+		}
 		views, msgs, err := k.conn.runScriptViews(ctx, k.sql)
 		return execOutcome{Views: views, Messages: msgs}, err
 	})
@@ -1697,11 +1715,11 @@ func newModel() *model {
 	// order; a failed one stops the batch and reports.
 	m.batch = ui.NewEffectKeyed(func(ctx context.Context, k batchKey) (o batchOutcome, err error) {
 		defer guardEffect("batchedit", &err)
-		for _, stmt := range strings.Split(k.stmts, "\x01") {
-			if strings.TrimSpace(stmt) == "" {
+		for _, stmt := range decodeBound(k.bound) {
+			if strings.TrimSpace(stmt.SQL) == "" {
 				continue
 			}
-			if _, e := k.conn.execOneArgs(ctx, stmt); e != nil {
+			if _, e := k.conn.execOneArgs(ctx, stmt.SQL, stmt.Args...); e != nil {
 				return o, e
 			}
 			o.Count++
@@ -1987,29 +2005,20 @@ func newModel() *model {
 		return names, nil
 	})
 	// The plugin manager: read the catalog, then download one verified build.
-	m.plugCat = ui.NewEffectKeyed(func(ctx context.Context, k plugCatKey) (out []catalogEntry, err error) {
+	// 一次目录读取带回两半（M13）。此前 plugCat/plugExt 是两个 effect，同一
+	// URL 各发一次 GET；现在一个 effect、一次请求，两半在同一个结果里落地。
+	// 插件按平台过滤（不列装不上的构建），扩展全量列出（随宿主编译，不挑平台）。
+	m.plugCat = ui.NewEffectKeyed(func(ctx context.Context, k plugCatKey) (out catalogLanding, err error) {
 		defer guardEffect("plugincatalog", &err)
-		entries, _, err := fetchPluginCatalog(ctx, nil, k.url)
+		entries, comps, err := fetchPluginCatalog(ctx, nil, k.url, k.requireSig)
 		if err != nil {
-			return nil, err
+			return catalogLanding{}, err
 		}
-		// Offer only builds that can run here, newest per engine — a
-		// marketplace must not list a binary the user cannot install.
-		return catalogForPlatform(entries, runtime.GOOS, runtime.GOARCH), nil
-	})
-	// T5.1：同一份目录文档里的扩展条目（kind=extension）。与 plugCat 共用
-	// 生成键（同一 URL 的两次读取合并成一个 effect 请求），但结果分开携带：
-	// 插件按平台过滤，扩展全量列出（它们随宿主编译，不挑平台）。
-	m.plugExt = ui.NewEffectKeyed(func(ctx context.Context, k plugCatKey) (out []catalogComponent, err error) {
-		defer guardEffect("plugincatalog", &err)
-		_, comps, err := fetchPluginCatalog(ctx, nil, k.url)
-		if err != nil {
-			return nil, err
-		}
-		out = make([]catalogComponent, 0, len(comps))
+		out.plugins = catalogForPlatform(entries, runtime.GOOS, runtime.GOARCH)
+		out.extensions = make([]catalogComponent, 0, len(comps))
 		for _, c := range comps {
 			if c.Kind == marketKindExtension {
-				out = append(out, c)
+				out.extensions = append(out.extensions, c)
 			}
 		}
 		return out, nil
@@ -2020,9 +2029,9 @@ func newModel() *model {
 		if err != nil {
 			return "", err
 		}
+		// v4 #13：信任包随 key 进来（k.entry() 携带），worker 不再读模型字段。
 		entry := k.entry()
-		entry.Attestation = m.plugAttestation
-		return downloadPlugin(ctx, nil, entry, dir)
+		return downloadPlugin(ctx, nil, entry, dir, k.trust)
 	})
 	// The row-level data comparison: read both sides (paged, capped), derive
 	// the key columns from the left table's primary key, and diff.
@@ -2489,24 +2498,14 @@ func (m *model) adopt() {
 		}
 		m.requestRepaint()
 	}
-	// The plugin catalog lands: offer its entries.
-	if entries, err, ok := m.plugCat.Take(); ok {
+	// The plugin catalog lands: both halves arrive together (M13), so the
+	// plugin list and the extension list can never be half-updated.
+	if landed, err, ok := m.plugCat.Take(); ok {
 		m.plugLoading = false
 		if err != nil {
 			m.plugErr = firstLine(err.Error())
 		} else {
-			m.plugEntries, m.plugErr = entries, ""
-		}
-		m.requestRepaint()
-	}
-	// T5.1：扩展条目落地（同一份目录文档的另一半）。目录读失败时两者
-	// 都报同一个错——用户看到的是一份目录读不出来，不是两个面板各自坏掉。
-	if comps, err, ok := m.plugExt.Take(); ok {
-		if err != nil && m.plugErr == "" {
-			m.plugErr = firstLine(err.Error())
-		}
-		if err == nil {
-			m.plugExts = comps
+			m.plugEntries, m.plugExts, m.plugErr = landed.plugins, landed.extensions, ""
 		}
 		m.requestRepaint()
 	}
@@ -2936,6 +2935,35 @@ func (m *model) reconnect(name string) {
 
 func (m *model) activeConn() *dbConn { return m.conns[m.activeKey] }
 
+// switchConnection is the connection picker's reaction: the panes now address
+// a different connection. Clear everything owned by the previous one and load
+// the new one's catalog, so a tree row never browses on the wrong connection.
+func (m *model) switchConnection(name string) {
+	if m.activeKey != name {
+		return // a newer switch already happened; do not load a stale choice
+	}
+	conn := m.conns[name]
+	if conn == nil {
+		return
+	}
+	m.schemas, m.schemaErr = nil, ""
+	m.catalogVersion++
+	m.tree.rebuild(nil, m.catalogVersion)
+	m.result, m.results, m.messages, m.runErr = nil, nil, nil, ""
+	m.browseData, m.browseErr, m.browsing = nil, "", false
+	m.browseSchema, m.browseTable, m.browsePage = "", "", 1
+	m.detail, m.detailErr = nil, ""
+	// Seed from this connection's cached catalog so the tree paints at once,
+	// then refresh from the server.
+	if cached := cachedSchemas(conn.Profile); len(cached) > 0 {
+		m.schemas = cached
+		m.catalogVersion++
+		m.tree.rebuild(m.schemas, m.catalogVersion)
+	}
+	m.startLoad()
+	m.requestRepaint()
+}
+
 func (m *model) disconnect() {
 	conn := m.activeConn()
 	if conn == nil {
@@ -2951,12 +2979,17 @@ func (m *model) disconnect() {
 	if len(m.conns) == 0 {
 		m.activeKey = ""
 	}
-	m.schemas, m.schemaErr = nil, ""
 	m.result, m.runErr, m.running = nil, "", false
 	m.results, m.resultIdx = nil, 0
-	m.browseData, m.browseErr, m.browsing = nil, "", false
-	m.browseSchema, m.browseTable, m.browsePage = "", "", 1
-	m.startLoadIfConnected()
+	if m.activeKey != "" {
+		// Moving to another live connection has the same stale-catalog risk as
+		// the picker: reuse the one switch path rather than a partial clear.
+		m.switchConnection(m.activeKey)
+	} else {
+		m.schemas, m.schemaErr = nil, ""
+		m.browseData, m.browseErr, m.browsing = nil, "", false
+		m.browseSchema, m.browseTable, m.browsePage = "", "", 1
+	}
 }
 
 func (m *model) startLoadIfConnected() {
@@ -3472,6 +3505,7 @@ func (m *model) runEditor() {
 			}
 			m.confirmQuestion = q
 			m.confirmStmts = sql
+			m.confirmBound = ""
 			m.confirmOpen = true
 			return
 		}
@@ -3502,6 +3536,7 @@ func (m *model) runCurrentStatement() {
 		}
 		m.confirmQuestion = q
 		m.confirmStmts = stmt
+		m.confirmBound = ""
 		m.confirmOpen = true
 		return
 	}
@@ -3837,8 +3872,10 @@ func (m *model) openBatchEdit() {
 }
 
 // buildBatchStmts generates one PK-keyed UPDATE per selected row setting the
-// chosen column to the dialog's value. The NULL glyph writes an explicit NULL.
-func (m *model) buildBatchStmts() ([]string, error) {
+// chosen column to the dialog's value. The value and the key are BOUND
+// parameters (铁律二), not literals: the NULL glyph binds NULL, a numeric
+// column binds a number, everything else binds as text.
+func (m *model) buildBatchStmts() ([]boundStmt, error) {
 	pks := m.browsePKColumns()
 	if len(pks) == 0 {
 		return nil, errors.New(tr("批量编辑需要表有主键，且浏览列包含主键列"))
@@ -3859,8 +3896,8 @@ func (m *model) buildBatchStmts() ([]string, error) {
 	if len(rows) == 0 {
 		return nil, errors.New(tr("先选中要编辑的行"))
 	}
-	// The value's literal spelling follows the target column's declared type:
-	// a numeric column takes a bare number, everything else a quoted string.
+	// The value's bound type follows the target column's declared type: a
+	// numeric column binds a number, everything else text.
 	colType := ""
 	if cols, ok := m.tableColumnsOf(m.browseSchema, m.browseTable); ok {
 		for _, c := range cols {
@@ -3870,15 +3907,16 @@ func (m *model) buildBatchStmts() ([]string, error) {
 			}
 		}
 	}
-	var stmts []string
+	// The key columns' types, so a numeric PK binds a number (the old builder
+	// forced "int" for keys; the catalog type is the honest source).
+	pkTypes := m.browsePKColumnTypes()
+	var stmts []boundStmt
 	for _, r := range rows {
-		var conds []string
-		for i, pk := range pks {
-			cell := m.browseData.Rows[r][colPos[i]]
-			conds = append(conds, fmt.Sprintf("%s = %s", pk, sqlLiteral(cell, "int")))
+		keyCells := make([]string, len(pks))
+		for i := range pks {
+			keyCells[i] = m.browseData.Rows[r][colPos[i]]
 		}
-		stmts = append(stmts, fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s;",
-			m.browseTable, m.batchCol, sqlLiteral(m.batchValue, colType), strings.Join(conds, " AND ")))
+		stmts = append(stmts, batchUpdateStmt(m.browseTable, m.batchCol, colType, pkTypes, keyCells, m.batchValue))
 	}
 	return stmts, nil
 }
@@ -3906,7 +3944,7 @@ func (m *model) submitBatchEdit() {
 		return
 	}
 	m.gen++
-	m.batchKey = batchKey{conn: conn, stmts: strings.Join(stmts, "\x01"), gen: m.gen}
+	m.batchKey = batchKey{conn: conn, bound: encodeBound(stmts), gen: m.gen}
 	m.batchApplying = true
 	m.batchErr = ""
 	m.requestRepaint()
@@ -5042,11 +5080,11 @@ func (m *model) commitCellEdit() {
 		return // nothing changed, nothing to write
 	}
 	// The key: the browse's primary key column, when the catalog knows it.
-	pk, pkIdx := "", -1
+	pk, pkIdx, pkType := "", -1, ""
 	if cols, ok := m.tableColumnsOf(m.browseSchema, m.browseTable); ok {
 		for _, c := range cols {
 			if c.IsPrimaryKey {
-				pk = c.Name
+				pk, pkType = c.Name, c.Type
 				break
 			}
 		}
@@ -5063,35 +5101,65 @@ func (m *model) commitCellEdit() {
 		return
 	}
 	key := m.browseData.Rows[sel][pkIdx]
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	stmt := "UPDATE " + m.browseTable + " SET " + col + " = " + quote(newVal) +
-		"\nWHERE " + pk + " = " + quote(key) + ";"
-	m.executeNow(stmt)
+	// The new value's bound type follows the target column's declared type.
+	colType := ""
+	if cols, ok := m.tableColumnsOf(m.browseSchema, m.browseTable); ok {
+		for _, c := range cols {
+			if strings.EqualFold(c.Name, col) {
+				colType = c.Type
+				break
+			}
+		}
+	}
+	m.runGuardedBound([]boundStmt{updateCellStmt(m.browseTable, col, colType, pk, pkType, newVal, key)})
 	// Refresh the browsed page once the write lands: the adopt pass sees the
 	// run finish; the next paint's !m.running re-browses page 1 of the filter.
 }
 
-// runGuarded runs one write through the write guard, exactly the path the
-// editor uses: level 1 asks, level 2/3 ask or refuse on missing WHERE. The
-// row-level DML (insert/delete row) rides this so a guarded session stays
-// guarded no matter which surface the write came from.
-func (m *model) runGuarded(sql string) {
+// runGuardedBound is the row-level DML's path (铁律二): the statements are
+// already built with their values as parameters, so the guard sees the
+// STRUCTURE (table, columns, WHERE) and the run executes the parameters — a
+// value never rides the executed text. The confirm dialog shows the filled
+// display form so the user reviews what will actually change, and executes
+// the bound payload. A REFUSE (missing WHERE) behaves exactly as before.
+func (m *model) runGuardedBound(stmts []boundStmt) {
+	if len(stmts) == 0 {
+		return
+	}
 	guard := writeGuard{Level: m.settings.GuardLevel}
-	for _, stmt := range splitStatements(sql) {
-		q := guard.check(stmt)
-		if q != "" {
+	for _, s := range stmts {
+		if q := guard.check(s.SQL); q != "" {
 			if q == "REFUSE" {
 				m.runErr = "已拒绝：写语句缺少 WHERE（防护档位：无 WHERE 拒绝）"
 				m.requestRepaint()
 				return
 			}
 			m.confirmQuestion = q
-			m.confirmStmts = sql
+			m.confirmStmts = boundDisplayScript(stmts)
+			m.confirmBound = encodeBound(stmts)
 			m.confirmOpen = true
 			return
 		}
 	}
-	m.executeNow(sql)
+	m.startBoundRun(stmts)
+}
+
+// startBoundRun arms the exec effect with a bound script. sql is the display
+// form (history, the running-query panel); the worker runs the parameters.
+func (m *model) startBoundRun(stmts []boundStmt) {
+	conn := m.activeConn()
+	if conn == nil {
+		return
+	}
+	display := boundDisplayScript(stmts)
+	m.gen++
+	m.qKey = queryKey{conn: conn, sql: display, bound: encodeBound(stmts), gen: m.gen}
+	m.running = true
+	m.beginRun(conn, display)
+	m.runErr = ""
+	m.lastExecutedSQL = display
+	m.queryHistoryRecording = true
+	m.requestRepaint()
 }
 
 // browsePKColumns returns the primary-key column names of the browsed table
@@ -5110,28 +5178,22 @@ func (m *model) browsePKColumns() []string {
 	return pks
 }
 
-// sqlLiteral renders one grid text as a SQL literal: the NULL glyph becomes
-// NULL, a numeric-looking text on a numeric column stays bare, everything
-// else is a quoted string. The column's declared type decides the numeric
-// branch — a text column holding "123" must stay a string.
-func sqlLiteral(text, colType string) string {
-	if text == NULLMark {
-		return "NULL"
+// browsePKColumnTypes returns the primary-key COLUMNS (name + declared type),
+// so a bound DELETE/UPDATE keys on the real type — a numeric PK binds a
+// number, a text PK binds text. The old builders forced "int" for every key,
+// which mis-bound a text primary key.
+func (m *model) browsePKColumnTypes() []dbcore.ColumnInfo {
+	cols, ok := m.tableColumnsOf(m.browseSchema, m.browseTable)
+	if !ok {
+		return nil
 	}
-	t := strings.ToLower(colType)
-	numeric := strings.Contains(t, "int") || strings.Contains(t, "real") ||
-		strings.Contains(t, "float") || strings.Contains(t, "double") ||
-		strings.Contains(t, "decimal") || strings.Contains(t, "numeric") ||
-		strings.Contains(t, "number") || strings.Contains(t, "serial")
-	if numeric {
-		if _, err := strconv.ParseInt(text, 10, 64); err == nil {
-			return text
-		}
-		if _, err := strconv.ParseFloat(text, 64); err == nil {
-			return text
+	var pks []dbcore.ColumnInfo
+	for _, c := range cols {
+		if c.IsPrimaryKey {
+			pks = append(pks, c)
 		}
 	}
-	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
+	return pks
 }
 
 // openInsertRow prepares the add-row dialog from the browsed columns (the
@@ -5160,23 +5222,13 @@ func (m *model) commitInsertRow() {
 	if !m.insertOpen || m.browseTable == "" {
 		return
 	}
-	var names, values []string
-	for i, col := range m.insertCols {
-		text := strings.TrimSpace(m.insertTexts[i])
-		if text == "" {
-			continue // omitted: the engine's default (or NULL) applies
-		}
-		names = append(names, col.Name)
-		values = append(values, sqlLiteral(text, col.Type))
-	}
-	if len(names) == 0 {
-		m.insertErr = "至少填写一列（空文本 = 用默认值，␀ = NULL）"
+	stmt, err := insertRowStmt(m.browseTable, m.insertCols, m.insertTexts)
+	if err != nil {
+		m.insertErr = err.Error()
 		return
 	}
-	stmt := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s);",
-		m.browseTable, strings.Join(names, ", "), strings.Join(values, ", "))
 	m.insertOpen = false
-	m.runGuarded(stmt)
+	m.runGuardedBound([]boundStmt{stmt})
 }
 
 // deleteSelectedRows builds one DELETE per selected row, keyed by the table's
@@ -5187,7 +5239,7 @@ func (m *model) deleteSelectedRows() {
 	if m.browseTable == "" || m.browseData == nil {
 		return
 	}
-	pks := m.browsePKColumns()
+	pks := m.browsePKColumnTypes()
 	if len(pks) == 0 {
 		m.toast.Show(tr("无法定位主键"), tr("删除行需要表有主键，且浏览列包含主键列"), ui.ToastError)
 		return
@@ -5199,9 +5251,9 @@ func (m *model) deleteSelectedRows() {
 	}
 	colPos := make([]int, len(pks))
 	for i, pk := range pks {
-		p, ok := idx[pk]
+		p, ok := idx[pk.Name]
 		if !ok {
-			m.toast.Show(tr("无法定位主键"), tr("浏览列不包含主键列 ")+pk, ui.ToastError)
+			m.toast.Show(tr("无法定位主键"), tr("浏览列不包含主键列 ")+pk.Name, ui.ToastError)
 			return
 		}
 		colPos[i] = p
@@ -5211,16 +5263,15 @@ func (m *model) deleteSelectedRows() {
 		m.toast.Show(tr("未选中行"), tr("先在网格里选中要删除的行"), ui.ToastWarning)
 		return
 	}
-	var stmts []string
+	var stmts []boundStmt
 	for _, r := range rows {
-		var conds []string
-		for i, pk := range pks {
-			cell := m.browseData.Rows[r][colPos[i]]
-			conds = append(conds, fmt.Sprintf("%s = %s", pk, sqlLiteral(cell, "int")))
+		keyCells := make([]string, len(pks))
+		for i := range pks {
+			keyCells[i] = m.browseData.Rows[r][colPos[i]]
 		}
-		stmts = append(stmts, fmt.Sprintf("DELETE FROM %s WHERE %s;", m.browseTable, strings.Join(conds, " AND ")))
+		stmts = append(stmts, deleteRowStmt(m.browseTable, pks, keyCells))
 	}
-	m.runGuarded(strings.Join(stmts, "\n"))
+	m.runGuardedBound(stmts)
 }
 
 // txOpLabel maps the tx effect's op to its Chinese past-participle for the

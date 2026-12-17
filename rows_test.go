@@ -84,12 +84,14 @@ func TestDeleteSelectedRowsKeysOffThePK(t *testing.T) {
 		Columns: []string{"id", "name"},
 		Rows:    [][]string{{"1", "a"}, {"2", "b"}, {"3", "c"}},
 	}
-	// The tree's column cache provides the PK.
+	// The tree's column cache provides the PK — WITH its declared type, so the
+	// key binds as a number (the old builder forced "int" for every key; the
+	// catalog type is the honest source, and a text PK must bind as text).
 	m.schemas = []schemaNode{{
 		Name: "",
 		Tables: []tableNode{{
 			Schema: "", Name: "users",
-			Columns: []dbcore.ColumnInfo{{Name: "id", IsPrimaryKey: true}, {Name: "name"}},
+			Columns: []dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}, {Name: "name"}},
 		}},
 	}}
 	m.browseGrid.Select(1) // row "2"
@@ -99,6 +101,10 @@ func TestDeleteSelectedRowsKeysOffThePK(t *testing.T) {
 	}
 	if !strings.Contains(m.qKey.sql, "DELETE FROM users WHERE id = 2;") {
 		t.Fatalf("delete wrong: %q", m.qKey.sql)
+	}
+	// The executed payload is the parameterized form, not the review text.
+	if !strings.Contains(m.qKey.bound, "DELETE FROM users WHERE id = ?") {
+		t.Fatalf("delete not parameterized: %q", m.qKey.bound)
 	}
 	// A table without a PK refuses up front.
 	m.schemas = []schemaNode{{
@@ -129,7 +135,7 @@ func TestDeleteMultipleRowsJoinsStatements(t *testing.T) {
 		Name: "",
 		Tables: []tableNode{{
 			Schema: "", Name: "users",
-			Columns: []dbcore.ColumnInfo{{Name: "id", IsPrimaryKey: true}, {Name: "name"}},
+			Columns: []dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}, {Name: "name"}},
 		}},
 	}}
 	m.multiRows = map[int]bool{0: true, 2: true}
@@ -139,5 +145,9 @@ func TestDeleteMultipleRowsJoinsStatements(t *testing.T) {
 	}
 	if strings.Contains(m.qKey.sql, "id = 2;") {
 		t.Fatalf("unselected row was deleted: %q", m.qKey.sql)
+	}
+	// Each DELETE carries its own bound key — two statements, two parameters.
+	if strings.Count(m.qKey.bound, "WHERE id = ?") != 2 {
+		t.Fatalf("multi-delete not parameterized per row: %q", m.qKey.bound)
 	}
 }

@@ -62,7 +62,7 @@ func createCheckDDL(schema, table string, d checkDraft, dialect string) (string,
 		return "", fmt.Errorf("约束 %q 没有表达式", name)
 	}
 	return fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s);",
-		designerTableName(schema, table), designerIdent(name), expr), nil
+		designerTableName(schema, table, dialect), designerIdent(name, dialect), expr), nil
 }
 
 // dropCheckDDL builds the statement that drops one CHECK constraint.
@@ -74,11 +74,11 @@ func dropCheckDDL(schema, table, name, dialect string) string {
 		return ""
 	}
 	kind := kernelKind(dialect)
-	qtable := designerTableName(schema, table)
+	qtable := designerTableName(schema, table, dialect)
 	if kind == string(dbcore.KindMySQL) {
-		return fmt.Sprintf("ALTER TABLE %s DROP CHECK %s;", qtable, designerIdent(name))
+		return fmt.Sprintf("ALTER TABLE %s DROP CHECK %s;", qtable, designerIdent(name, dialect))
 	}
-	return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", qtable, designerIdent(name))
+	return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;", qtable, designerIdent(name, dialect))
 }
 
 // checkLabel names a constraint for the list: its name, then the expression

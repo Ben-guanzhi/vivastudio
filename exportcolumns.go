@@ -27,6 +27,10 @@ func projectResultColumns(res *resultView, indices []int) *resultView {
 		Elapsed:  res.Elapsed,
 		TotalEst: res.TotalEst,
 		Blobs:    map[int][]byte{},
+		// The engine's own facts survive the projection: an export of the
+		// visible columns still has to escape for the engine the data came from.
+		Dialect:            res.Dialect,
+		NoBackslashEscapes: res.NoBackslashEscapes,
 	}
 	for _, i := range indices {
 		if i >= 0 && i < len(res.Columns) {

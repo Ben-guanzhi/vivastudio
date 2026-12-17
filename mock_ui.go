@@ -139,7 +139,11 @@ func (m *model) generateMock() {
 		return
 	}
 	plan := mockPlan{Rows: n, NullRatio: m.mockNullRatioInt(), Seed: mockSeedOf(m.mockSeed)}
-	script := mockScript(m.browseTable, cols, rows, plan)
+	// The script is written for the engine the table lives on: it lands in the
+	// editor to be run there, and identifier quoting is not portable. The
+	// connection is asked rather than the browsed view because the column set can
+	// come from the catalog with no grid loaded at all.
+	script := mockScript(m.browseTable, cols, rows, plan, m.dialectOfDetail())
 	m.mockOpen = false
 	m.tab = tabQuery
 	m.newConsole()

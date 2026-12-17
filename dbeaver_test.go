@@ -396,16 +396,34 @@ func TestInlineCellEditBuildsGuardedUpdate(t *testing.T) {
 	if m.editOpenCell {
 		t.Fatal("the editor did not close")
 	}
-	// The statement went through executeNow: the run is armed with the keyed
-	// UPDATE (the exact SQL is the contract — the guard and history see it
-	// like any editor run). The execution itself is the live suite's concern.
+	// The statement went through the bound path: the run carries the review
+	// text in sql (what the guard, history and the panel show) and the
+	// parameterized payload in bound (what executes). The key now renders by
+	// its DECLARED type — INTEGER binds a number, which is what PostgreSQL
+	// requires (the old code quoted every key as text, and `integer = text`
+	// is an error there).
 	if m.lastExecutedSQL == "" {
 		t.Fatal("no statement armed")
 	}
-	for _, want := range []string{"UPDATE users", "SET email = 'new@x.io'", "WHERE id = '7'"} {
+	for _, want := range []string{"UPDATE users", "SET email = 'new@x.io'", "WHERE id = 7"} {
 		if !strings.Contains(m.lastExecutedSQL, want) {
 			t.Fatalf("UPDATE missing %q: %q", want, m.lastExecutedSQL)
 		}
+	}
+	if !strings.Contains(m.qKey.bound, "SET email = ?") {
+		t.Fatalf("the executed payload is not parameterized: %q", m.qKey.bound)
+	}
+	// The executed STATEMENT carries no user bytes; the value lives only in
+	// the args list beside it (which is what binding means).
+	runStmts := decodeBound(m.qKey.bound)
+	if len(runStmts) != 1 || len(runStmts[0].Args) != 2 {
+		t.Fatalf("bound payload shape wrong: %+v", runStmts)
+	}
+	if strings.Contains(runStmts[0].SQL, "new@x.io") {
+		t.Fatalf("the executed statement carries a value, not a parameter: %q", runStmts[0].SQL)
+	}
+	if runStmts[0].Args[0].S != "new@x.io" || runStmts[0].Args[1].I != 7 {
+		t.Fatalf("values not bound verbatim: %+v", runStmts[0].Args)
 	}
 	_ = driver
 }
@@ -548,7 +566,11 @@ func TestGenerateInsertsFromBrowse(t *testing.T) {
 	m.generateInsertsFromBrowse("main", "users")
 	got := m.query.Text()
 	for _, want := range []string{
-		"INSERT INTO users (id, email)",
+		// Identifiers are quoted with the catalog's own spelling (sqlexport.go):
+		// no reserved-word list in the app is complete enough to quote only what
+		// needs it, and quoting a name that needs none is harmless. This view was
+		// hand-made without a connection, so it reads as the ANSI default.
+		`INSERT INTO "users" ("id", "email")`,
 		"VALUES ('1', 'a@x.io');",
 		"VALUES (NULL, '');",
 	} {
@@ -641,7 +663,13 @@ func TestTestConnectionReportsWithoutSaving(t *testing.T) {
 	m := newTestModel(t)
 	driver := open(t, m)
 	m.editOpen = true
-	m.editing = connProfile{Name: "probe-me", Kind: "mysql", Host: "127.0.0.1", Port: 1, User: "x", Database: "d"}
+	// The probe runs the real openConnection. A mysql profile cold-starts the
+	// 109MB bundled plugin child before dialing — under full-suite load that
+	// took past even a 15s settle (measured). Redis is built-in (in-process),
+	// so the same "dead endpoint fails fast, dialog reports" claim is tested
+	// without the child process: the assertion is about the probe's
+	// reporting, not about which engine dials.
+	m.editing = connProfile{Name: "probe-me", Kind: builtInKVKind, Host: "127.0.0.1", Port: 1, User: "x", Database: "d"}
 	m.testConnection()
 	if !m.testing {
 		t.Fatal("the probe is not armed")
@@ -649,8 +677,8 @@ func TestTestConnectionReportsWithoutSaving(t *testing.T) {
 	if m.testConnKey.profile.Name != "probe-me" {
 		t.Fatalf("the probe carries the wrong profile: %+v", m.testConnKey.profile)
 	}
-	settle(t, driver, func() bool { return !m.testing })
-	// Port 1 on localhost: refused fast, and the dialog says so.
+	settleLong(t, driver, func() bool { return !m.testing })
+	// Port 1 on localhost: refused fast in-process, and the dialog says so.
 	if m.dialogErr == "" || !strings.Contains(m.dialogErr, "测试失败") {
 		t.Fatalf("the failure did not land in the dialog: %q", m.dialogErr)
 	}

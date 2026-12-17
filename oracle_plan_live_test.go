@@ -6,25 +6,51 @@ package main
 // so it proves the dialect recipe and the parser agree with the server.
 //
 // Prerequisites: start poly-oracle and use service FREEPDB1, user system.
+//
+// 2026-12-17：地址/口令改为「环境变量优先、缺省值对齐本机真机容器」。
+// 原来把 1521 与口令 "oracle" 写死，而本机容器发布在 51521、口令是 dbcore，
+// 于是这条测试在真机在线的日子里也永远 skip —— 一条永远 skip 的 live 测试
+// 与没有这条测试等价。VIVASTUDIO_LIVE_HOST / VIVASTUDIO_ORACLE_PORT /
+// VIVASTUDIO_ORACLE_PWD 可覆盖；仍未连通时照旧 skip（不冒充通过）。
 
 import (
 	"context"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
+// oraclePlanTarget 返回这条测试要连的 Oracle 地址与口令。
+func oraclePlanTarget() (host string, port int, pwd string) {
+	host, port, pwd = "127.0.0.1", 51521, "dbcore"
+	if h := strings.TrimSpace(os.Getenv("VIVASTUDIO_LIVE_HOST")); h != "" {
+		host = h
+	}
+	if p := strings.TrimSpace(os.Getenv("VIVASTUDIO_ORACLE_PORT")); p != "" {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 {
+			port = n
+		}
+	}
+	if v := os.Getenv("VIVASTUDIO_ORACLE_PWD"); v != "" {
+		pwd = v
+	}
+	return host, port, pwd
+}
+
 func TestOraclePlanLive(t *testing.T) {
 	plugins.load()
+	host, port, pwd := oraclePlanTarget()
 	profile := connProfile{
-		Name: "oracle-plan-live", Kind: "oracle", Host: "127.0.0.1", Port: 1521,
+		Name: "oracle-plan-live", Kind: "oracle", Host: host, Port: port,
 		User: "system", Database: "FREEPDB1",
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	conn, err := openConnection(ctx, profile, "oracle", "", "")
+	conn, err := openConnection(ctx, profile, pwd, "", "")
 	if err != nil {
-		t.Skipf("no live Oracle (system/FREEPDB1@127.0.0.1:1521): %v", err)
+		t.Skipf("no live Oracle (system/FREEPDB1@%s:%d): %v", host, port, err)
 	}
 	defer conn.Close()
 	// Seed a table if one is not already present from an earlier run.

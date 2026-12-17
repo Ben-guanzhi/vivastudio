@@ -2,7 +2,8 @@ package main
 
 // mockdata_test.go — the generator is deterministic (same seed, same rows),
 // primary keys stay unique and never NULL, and the script's literals follow
-// the paste path's rules.
+// the literal rules of sqlLiteral (this path generates review text, not a
+// bound run — see mockScript's comment for why that is safe here).
 
 import (
 	"strings"
@@ -122,7 +123,7 @@ func TestMockScriptEscapesAndBatches(t *testing.T) {
 	plan := mockPlan{Rows: 250, NullRatio: 0, Seed: 5}
 	r := newMockRand(plan.Seed)
 	rows := generateMockRows(columns, plan, r)
-	script := mockScript("orders", columns, rows, plan)
+	script := mockScript("orders", columns, rows, plan, "")
 	if strings.Count(script, "INSERT INTO") != 3 {
 		t.Fatalf("250 rows in batches of 100 should make 3 INSERTs, got %d",
 			strings.Count(script, "INSERT INTO"))
@@ -136,6 +137,67 @@ func TestMockScriptEscapesAndBatches(t *testing.T) {
 			strings.Contains(script, "'"+NULLMark+"'") {
 			t.Fatal("the NULL mark was quoted as a string")
 		}
+	}
+}
+
+// TestMockScriptQuotesForTheEngine pins that the generated script parses on the
+// engine it was made for. A live MySQL 8.4 rejected the previous uniform-ANSI
+// shape (INSERT INTO "zz_m" ("id","name") …) with ERROR 1064: without ANSI_QUOTES
+// a double-quoted name is a string, so the script the user was handed could never
+// run on their own connection.
+func TestMockScriptQuotesForTheEngine(t *testing.T) {
+	columns := []dbcore.ColumnInfo{
+		{Name: "id", Type: "INTEGER", IsPrimaryKey: true},
+		{Name: "note", Type: "TEXT"},
+	}
+	plan := mockPlan{Rows: 3, NullRatio: 0, Seed: 7}
+	rows := generateMockRows(columns, plan, newMockRand(plan.Seed))
+
+	my := mockScript("orders", columns, rows, plan, "mysql")
+	if !strings.Contains(my, "INSERT INTO `orders` (`id`, `note`)") {
+		t.Fatalf("mysql script kept the ANSI shape that MySQL rejects:\n%s", my[:200])
+	}
+	if strings.Contains(my, `"orders"`) {
+		t.Fatalf("double-quoted names remain for mysql:\n%s", my[:200])
+	}
+	// SQL Server wants brackets.
+	ms := mockScript("orders", columns, rows, plan, "mssql")
+	if !strings.Contains(ms, "INSERT INTO [orders] ([id], [note])") {
+		t.Fatalf("mssql script:\n%s", ms[:200])
+	}
+	// PostgreSQL and the built-in engine keep ANSI double quotes.
+	for _, d := range []string{"postgres", builtInKind, ""} {
+		got := mockScript("orders", columns, rows, plan, d)
+		if !strings.Contains(got, `INSERT INTO "orders" ("id", "note")`) {
+			t.Fatalf("%s script:\n%s", d, got[:200])
+		}
+	}
+}
+
+// TestMockScriptExecutesOnTheBuiltInEngine runs the generated script against a
+// real database, so the assertion is that it executes — not that a string looks
+// plausible.
+func TestMockScriptExecutesOnTheBuiltInEngine(t *testing.T) {
+	conn, ctx := boundLiveConn(t)
+	if _, err := conn.execOne(ctx, `CREATE TABLE "gen" ("id" INTEGER PRIMARY KEY, "note" TEXT)`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	columns := []dbcore.ColumnInfo{
+		{Name: "id", Type: "INTEGER", IsPrimaryKey: true},
+		{Name: "note", Type: "TEXT"},
+	}
+	plan := mockPlan{Rows: 12, NullRatio: 0, Seed: 11}
+	rows := generateMockRows(columns, plan, newMockRand(plan.Seed))
+	script := mockScript("gen", columns, rows, plan, conn.dialectName())
+	if _, _, err := conn.runScript(ctx, script); err != nil {
+		t.Fatalf("the generated script does not run: %v\n%s", err, script[:300])
+	}
+	view, err := conn.execOne(ctx, `SELECT COUNT(*) FROM "gen"`)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if view.Rows[0][0] != "12" {
+		t.Fatalf("rows = %s, want 12", view.Rows[0][0])
 	}
 }
 

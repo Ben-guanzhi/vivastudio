@@ -41,7 +41,10 @@ func TestPartitionBrowseSQL(t *testing.T) {
 	// MySQL reads the slice with the partition clause.
 	plan := planPartitionBrowse("app", "events", "p2024", "2024", "mysql")
 	stmt := partitionBrowseSQL(plan, "mysql")
-	if !strings.Contains(stmt, `FROM "app"."events" PARTITION ("p2024")`) {
+	// Backticks through and through: a live 8.4 ran PARTITION (`p2024`) and
+	// rejected the double-quoted form with ERROR 1064 (measured on a range-
+	// partitioned table).
+	if !strings.Contains(stmt, "FROM `app`.`events` PARTITION (`p2024`)") {
 		t.Fatalf("stmt = %q", stmt)
 	}
 	// PostgreSQL's partition is a table: the browse path reads it, so there

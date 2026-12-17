@@ -36,8 +36,8 @@ func renameTableDDL(schema, oldName, newName, dialect string) (string, error) {
 		return "", fmt.Errorf("新旧表名相同")
 	}
 	kind := kernelKind(dialect)
-	source := designerTableName(schema, oldName)
-	target := designerIdent(newName)
+	source := designerTableName(schema, oldName, dialect)
+	target := designerIdent(newName, dialect)
 
 	switch kind {
 	case string(dbcore.KindMSSQL):

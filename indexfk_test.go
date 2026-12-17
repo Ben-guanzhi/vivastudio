@@ -47,11 +47,16 @@ func TestCreateIndexDDLRefusesAnIncompleteIndex(t *testing.T) {
 
 func TestDropIndexDDLSpellsPerEngine(t *testing.T) {
 	// MySQL and SQL Server drop an index FROM its table: the table must be
-	// named or the statement is a syntax error.
-	if got := dropIndexDDL("app", "users", "idx_a", "mysql"); got != `DROP INDEX "idx_a" ON "app"."users";` {
+	// named or the statement is a syntax error. Each is quoted the way its own
+	// server reads a name: MySQL needs backticks (a live 8.4 treats a
+	// double-quoted name as a string unless ANSI_QUOTES is set) and SQL Server
+	// needs brackets (independent of QUOTED_IDENTIFIER, and what its own driver
+	// emits). These assertions used to pin the uniform ANSI shape, which MySQL
+	// rejected outright.
+	if got := dropIndexDDL("app", "users", "idx_a", "mysql"); got != "DROP INDEX `idx_a` ON `app`.`users`;" {
 		t.Fatalf("mysql: %q", got)
 	}
-	if got := dropIndexDDL("app", "users", "idx_a", "mssql"); got != `DROP INDEX "idx_a" ON "app"."users";` {
+	if got := dropIndexDDL("app", "users", "idx_a", "mssql"); got != `DROP INDEX [idx_a] ON [app].[users];` {
 		t.Fatalf("mssql: %q", got)
 	}
 	// SQLite and the standard engines treat an index as an object of its own.

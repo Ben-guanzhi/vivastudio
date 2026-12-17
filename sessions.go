@@ -25,16 +25,43 @@ func sessionListSQL(kind string) (string, bool) {
 	case "mysql":
 		return `SELECT Id, User, Host, COALESCE(db,'') AS DB, Command AS State, COALESCE(Info,'') AS Query, '' AS Started, Time FROM information_schema.processlist WHERE Id <> CONNECTION_ID()`, true
 	case "postgres":
-		return `SELECT pid, usename, COALESCE(client_addr::text,'-') AS host, COALESCE(datname,'-') AS datname, state, COALESCE(query,''), backend_start::text FROM pg_stat_activity WHERE pid <> pg_backend_pid()`, true
+		// 2026-12-17 真机（PG 16）实测：pg_stat_activity 同时列出 PG 自己的后台
+		// 进程（checkpointer / walwriter / autovacuum launcher …），它们的
+		// usename 与 state 本来就是 NULL。原查询全量返回，于是「会话」页被
+		// 5 个后台进程占满、用户列与状态列显示成 NULL 标记 ␀ —— 那不是用户
+		// 会话，也不该冒充成一条可用 kill 的会话。
+		// backend_type = 'client backend' 是唯一代表「真实客户端连接」的取值
+		// （实测该列的其余取值为 PG 内部进程）；COALESCE 让仍可能为 NULL 的
+		// 列落到 '-'，与其它引擎的占位符一致。
+		return `SELECT pid, COALESCE(usename,'-'), COALESCE(client_addr::text,'-') AS host, COALESCE(datname,'-') AS datname, COALESCE(state,'-'), COALESCE(query,''), COALESCE(backend_start::text,'') FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'`, true
 	case "mssql":
 		return `SELECT session_id, login_name, COALESCE(host_name,'-') AS host_name, status, '' AS query, '' AS started FROM sys.dm_exec_sessions WHERE is_user_process = 1`, true
 	case "oracle":
-		return `SELECT sid, serial#, COALESCE(username,'-'), status, COALESCE(machine,'-'), '', logon_time FROM v$session`, true
+		// 2026-12-17 真机（Oracle Free 23）实测：v$session 有 83 行，绝大多数是
+		// Oracle 自己的后台会话（USERNAME 为 NULL、TYPE='BACKGROUND'）。
+		// 原查询把它们全列出来，用户名显示成 ␀，而对这些会话发
+		// ALTER SYSTEM KILL SESSION 只会失败或更糟。TYPE='USER' 才是可
+		// kill 的用户会话（实测同库里用户会话只有个位数）。
+		return `SELECT sid, serial#, COALESCE(username,'-'), status, COALESCE(machine,'-'), '', TO_CHAR(logon_time,'YYYY-MM-DD HH24:MI:SS') FROM v$session WHERE TYPE = 'USER'`, true
 	case "dm":
 		// DM8 spells the view v$sessions (plural) — verified on a live
 		// 20241022 instance. SESS_ID/SESS_SEQ play the role of Oracle's
 		// sid/serial#, so the Oracle column mapping applies unchanged.
 		return `SELECT SESS_ID, SESS_SEQ, COALESCE(USER_NAME,'-'), STATE, COALESCE(CLNT_HOST,'-'), COALESCE(SQL_TEXT,''), COALESCE(CREATE_TIME,'') FROM v$sessions`, true
+	case "clickhouse":
+		// 2026-12-17 真机（ClickHouse 24.8.14.39）实测：session 概念不存在，
+		// 但 system.processes 里每条正在执行的查询是一行（query_id 唯一），
+		// 这就是 ClickHouse 意义上的「会话」——它没有连接级的空闲会话，
+		// 只有正在跑的查询。elapsed 单位是秒，转成 Started 会误导，
+		// 所以 Started 列留空，状态由 is_cancelled 体现。
+		// address 形如 172.17.0.1:端口，直接作为 Host 显示。
+		return `SELECT query_id, COALESCE(user,'-'), COALESCE(address,'-'), currentDatabase(), CASE WHEN is_cancelled THEN 'cancelled' ELSE 'running' END, COALESCE(query,''), '' FROM system.processes`, true
+	case "trino":
+		// 2026-12-17 真机（Trino 476）实测：system.runtime.queries 列出**全部**
+		// 查询（含 FINISHED，实测 52 行），必须按 state 过滤才是「正在跑」，
+		// 否则面板里全是历史。Trino 没有连接级会话，kill 的单位是 query_id。
+		// source 列实测为 NULL（又是 ␀ 的来源），故 COALESCE。
+		return `SELECT query_id, COALESCE("user",'-'), COALESCE(source,'-'), '', state, COALESCE(query,''), COALESCE(TO_ISO8601(created),'') FROM system.runtime.queries WHERE state <> 'FINISHED' AND state <> 'FAILED'`, true
 	default:
 		// sqlite and unknown engines do not expose session lists here.
 		return "", false
@@ -75,6 +102,12 @@ func sessionColumns(kind string) sessionColumnMap {
 		// SESS_ID, SESS_SEQ, USER_NAME, STATE, CLNT_HOST, SQL_TEXT, CREATE_TIME.
 		// Only SESS_ID is needed to close a session, so SESS_SEQ stays unmapped.
 		return sessionColumnMap{ID: 0, ID2: -1, User: 2, Host: 4, DB: -1, State: 3, Query: 5, Started: 6}
+	case "clickhouse":
+		// query_id, user, address, database, state, query, ''
+		return sessionColumnMap{ID: 0, ID2: -1, User: 1, Host: 2, DB: 3, State: 4, Query: 5, Started: 6}
+	case "trino":
+		// query_id, user, source, '', state, query, created
+		return sessionColumnMap{ID: 0, ID2: -1, User: 1, Host: 2, DB: -1, State: 4, Query: 5, Started: 6}
 	default:
 		return sessionColumnMap{ID: -1, ID2: -1, User: -1, Host: -1, DB: -1, State: -1, Query: -1, Started: -1}
 	}
@@ -138,6 +171,15 @@ func killSessionSQL(kind string, s sessionInfo) (string, bool) {
 		// live 20241022 instance: the CALL form is valid (ALTER SYSTEM KILL
 		// SESSION is not DM syntax).
 		return "CALL SP_CLOSE_SESSION(" + s.ID + ")", true
+	case "clickhouse":
+		// 2026-12-17 真机（24.8）实测：KILL QUERY WHERE query_id = '…' 被接受，
+		// 对不存在的 id 返回成功（0 行）而不是报错。SYNC 形式同样被接受，
+		// 这里不用它：KILL 应当异步返回，界面不该为别人的查询阻塞。
+		return "KILL QUERY WHERE query_id = " + sqlStringLiteral(s.ID), true
+	case "trino":
+		// 2026-12-17 真机（476）实测：CALL system.runtime.kill_query('…') 被
+		// 接受，对不存在的 id 报 "Invalid id"（语法对、目标不存在）。
+		return "CALL system.runtime.kill_query(" + sqlStringLiteral(s.ID) + ")", true
 	default:
 		return "", false
 	}

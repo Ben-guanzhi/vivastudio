@@ -1,4 +1,4 @@
-﻿# build-release.ps1 — 产出可发布的 Windows 包。
+# build-release.ps1 — 产出可发布的 Windows 包。
 #
 # 这里的每一条命令都是在这台机器上跑通过的；改动了参数就请重新跑一遍，
 # 不要把没验证过的命令留在脚本里。
@@ -36,9 +36,11 @@ go vet ./...
 if ($LASTEXITCODE) { throw "go vet 失败" }
 go run $viva vet .
 if ($LASTEXITCODE) { throw "viva vet 失败" }
-# 三个剪贴板测试读写系统剪贴板，在无头环境里不稳定；本地跑发布构建时
-# 同样跳过它们（CI 里是同一份名单）。
-go test -count=1 -skip 'TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard' ./...
+# 与 ci.yml 同一份名单（五个剪贴板测试，BUILD.md 11-27 起从三个扩到五个）；
+# 两份名单分叉过一次，发布构建与 CI 就不再等价。
+# 这些测试读写系统剪贴板，在无头/高负载环境里不稳定（写与读之间的竞态：
+# 会读到上一个测试的残留值），本地跑发布构建时同样跳过，日常请单独跑它们。
+go test -count=1 -skip 'TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder' ./...
 if ($LASTEXITCODE) { throw "go test 失败" }
 
 Write-Host '== 1. 主程序 ==' -ForegroundColor Cyan
@@ -48,6 +50,13 @@ if ($LASTEXITCODE) { throw "主程序构建失败" }
 Write-Host '== 2. SQL 插件（独立 module，体积留在插件进程里）==' -ForegroundColor Cyan
 Push-Location (Join-Path $root 'cmd\viva-sqlplugin')
 try {
+    # 插件是**独立 module**：根目录的 go test ./... 不会进到它里面，所以插件的
+    # 测试（目录列表去重、让 DuckDB/ClickHouse/Trino 目录可读的作用域替换）曾经
+    # 在发布前从未执行过。发布门禁的四道验证包含测试，这里补上，与 CI 同步。
+    go vet ./...
+    if ($LASTEXITCODE) { throw "插件 go vet 失败" }
+    go test -count=1 ./...
+    if ($LASTEXITCODE) { throw "插件 go test 失败" }
     go build -o (Join-Path $build 'vivastudio-sqlplugin.exe') .
     if ($LASTEXITCODE) { throw "插件构建失败" }
 }

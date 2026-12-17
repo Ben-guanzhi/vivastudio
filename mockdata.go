@@ -138,14 +138,61 @@ func mockTextValue(name string, row int, r *mockRand) string {
 	return w + "-" + name + "-" + strconv.Itoa(row%97)
 }
 
-// mockScript renders the rows as one multi-row INSERT per statement batch,
-// reusing the literal rules the paste path uses (a NULL mark stays NULL,
-// quotes are doubled). Batches of 100 keep a 10,000-row generation from
-// becoming one gigantic statement the server refuses.
-func mockScript(table string, columns []dbcore.ColumnInfo, rows []mockRow, plan mockPlan) string {
+// sqlLiteral renders one value as a SQL LITERAL — for generated review text
+// only. The NULL glyph becomes NULL, a numeric-looking text on a numeric
+// column stays bare, everything else is a quoted string; the column's
+// declared type decides the numeric branch (a text column holding "123" must
+// stay a string).
+//
+// It lives beside its only non-test caller because it is NOT the way to write
+// a value the user supplied: those bind (see gridbind.go). A literal cannot
+// be made safe for every engine — MySQL's default sql_mode treats \ as an
+// escape inside quotes, so a value ending in a backslash would swallow the
+// closing quote. The mock generator's own pool (words, digits, dates, hex)
+// contains no quote or backslash, which is what makes text generation here
+// safe; a generator that ever accepts user text must bind instead.
+func sqlLiteral(text, colType string) string {
+	if text == NULLMark {
+		return "NULL"
+	}
+	t := strings.ToLower(colType)
+	numeric := strings.Contains(t, "int") || strings.Contains(t, "real") ||
+		strings.Contains(t, "float") || strings.Contains(t, "double") ||
+		strings.Contains(t, "decimal") || strings.Contains(t, "numeric") ||
+		strings.Contains(t, "number") || strings.Contains(t, "serial")
+	if numeric {
+		if _, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return text
+		}
+		if _, err := strconv.ParseFloat(text, 64); err == nil {
+			return text
+		}
+	}
+	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
+}
+
+// mockScript renders the rows as one multi-row INSERT per statement batch.
+//
+// This is the GENERATE-TEXT path, not an executing one: the script lands in a
+// console for the user to review and run (architecture §1 rule 2), so values
+// must be literals here — there is no parameter channel in a text file. That
+// is safe for THIS generator alone: every value comes from mockValue's own
+// pool (words, digits, dates, hex), never from user input, so no value can
+// carry a quote or a backslash. sqlLiteral still escapes quotes as it always
+// has; a generator that ever accepts user-supplied text must bind instead.
+// Batches of 100 keep a 10,000-row generation from becoming one gigantic
+// statement the server refuses.
+//
+// Identifiers are quoted FOR THE ENGINE (exportIdent), not uniformly with ANSI
+// double quotes: a live MySQL 8.4 rejected the generated
+// INSERT INTO "zz_m" ("id", "name") VALUES (1, 'a') with ERROR 1064, because
+// without ANSI_QUOTES a double-quoted name reads as a string. The script lands in
+// the editor for the user to run, so its shape has to parse on that engine. An
+// empty dialect means the ANSI spelling, which is what the built-in engine wants.
+func mockScript(table string, columns []dbcore.ColumnInfo, rows []mockRow, plan mockPlan, dialect string) string {
 	names := make([]string, len(columns))
 	for i, c := range columns {
-		names[i] = designerIdent(c.Name)
+		names[i] = exportIdent(c.Name, dialect)
 	}
 	var b strings.Builder
 	b.WriteString(tr("-- 模拟数据：") + strconv.Itoa(plan.Rows) + tr(" 行，seed ") +
@@ -153,12 +200,12 @@ func mockScript(table string, columns []dbcore.ColumnInfo, rows []mockRow, plan 
 	const batch = 100
 	for start := 0; start < len(rows); start += batch {
 		end := min(start+batch, len(rows))
-		b.WriteString("INSERT INTO " + designerTableName("", table) +
+		b.WriteString("INSERT INTO " + exportTableName("", table, dialect) +
 			" (" + strings.Join(names, ", ") + ") VALUES\n")
 		for i := start; i < end; i++ {
 			cells := make([]string, len(columns))
 			for j, c := range columns {
-				cells[j] = pasteLiteral(rows[i][c.Name])
+				cells[j] = sqlLiteral(rows[i][c.Name], c.Type)
 			}
 			b.WriteString("  (" + strings.Join(cells, ", ") + ")")
 			if i < end-1 {

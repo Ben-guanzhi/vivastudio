@@ -98,7 +98,9 @@ func TestCopyResultAsSQLUsesTheBrowseTable(t *testing.T) {
 	if err != nil {
 		t.Skipf("the clipboard is not readable here: %v", err)
 	}
-	if !strings.Contains(text, "INSERT INTO orders") {
+	// Identifiers carry the catalog's own spelling quoted (sqlexport.go), so the
+	// assertion is about the NAME being the browsed table, not a placeholder.
+	if !strings.Contains(text, `INSERT INTO "orders"`) {
 		t.Fatalf("sql copy = %q, want it to name orders", text)
 	}
 }

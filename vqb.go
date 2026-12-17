@@ -121,18 +121,22 @@ func (m *model) vqbColumns(table string) []string {
 // (a cross join is a mistake 99 times out of 100), and the quoted
 // identifiers come from the same helpers the designer uses.
 func (m *model) vqbBuildSQL(s vqbState) (string, error) {
+	// Quoting follows the connection's engine: a double-quoted name is a string
+	// literal on MySQL, so the statement this builder hands to the editor would
+	// not run there.
+	dialect := m.dialectOfDetail()
 	main := strings.TrimSpace(s.MainTable)
 	if main == "" {
 		return "", fmt.Errorf("先选主表")
 	}
-	mainQ := vqbQualified(main)
+	mainQ := vqbQualified(main, dialect)
 
 	// The column list: the ticked keys are the columns (they carry the
 	// table they came from), or *.
 	var cols []string
 	for col, on := range s.Tick {
 		if on {
-			cols = append(cols, vqbQualified(col))
+			cols = append(cols, vqbQualified(col, dialect))
 		}
 	}
 	// A map's iteration order is random: without sorting, the same builder
@@ -157,7 +161,7 @@ func (m *model) vqbBuildSQL(s vqbState) (string, error) {
 		if on == "" {
 			return "", fmt.Errorf("表 %s 的 JOIN 缺少条件（如 a.id = b.uid）", table)
 		}
-		fmt.Fprintf(&b, "\nJOIN %s ON %s", vqbQualified(table), on)
+		fmt.Fprintf(&b, "\nJOIN %s ON %s", vqbQualified(table, dialect), on)
 	}
 	if w := strings.TrimSpace(s.Where); w != "" {
 		fmt.Fprintf(&b, "\nWHERE %s", w)
@@ -177,10 +181,10 @@ func (m *model) vqbColumnsOfState(s vqbState) []string {
 
 // vqbQualified quotes a possibly schema-qualified table name: each part
 // through the designer's identifier quoting, joined with a dot.
-func vqbQualified(name string) string {
+func vqbQualified(name, dialect string) string {
 	parts := strings.Split(name, ".")
 	for i, p := range parts {
-		parts[i] = designerIdent(strings.TrimSpace(p))
+		parts[i] = sqlIdent(strings.TrimSpace(p), dialect)
 	}
 	return strings.Join(parts, ".")
 }

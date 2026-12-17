@@ -135,3 +135,21 @@ func TestMonitorFilterMatchesTheDescription(t *testing.T) {
 		t.Fatalf("filtered = %+v", got)
 	}
 }
+
+// TestMonitorMetricLabelsAreTranslated 钉住 2026-12-17 修掉的一处假翻译：
+// monitor_ui.go 把 metric.Label 直接交给 ui.Text，没过 tr()——于是 M12 补的
+// 指标词条一条也用不上，切到 English 仍显示中文。现在渲染处已 tr()，这里
+// 从**引擎的指标表**出发断言每个标签在英文下都能翻出来：若将来有人给指标表
+// 加了标签却忘了补词条，这条测试会红，而不是让界面上悄悄露出中文。
+func TestMonitorMetricLabelsAreTranslated(t *testing.T) {
+	old := uiLang
+	uiLang = "en"
+	defer func() { uiLang = old }()
+	for _, kind := range []string{"mysql", "mariadb", "postgresql", "mssql", "dm"} {
+		for _, m := range monitorMetrics(kind) {
+			if got := tr(m.Label); got == m.Label {
+				t.Errorf("%s: 指标标签 %q 在英文下没有译文（忘补词条，或渲染处没过 tr()）", kind, m.Label)
+			}
+		}
+	}
+}

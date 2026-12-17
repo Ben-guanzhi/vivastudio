@@ -77,12 +77,12 @@ func TestEd25519VerifierAcceptsAndRefuses(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	digest := signature.Digest(artifact)
-	if err := verifyAttestation(context.Background(), entries[0].Attestation, digest, "mysql", false); err != nil {
+	if err := verifyAttestation(context.Background(), entries[0].Attestation, digest, "mysql", false, nil); err != nil {
 		t.Fatalf("合法签名被拒: %v", err)
 	}
 
 	// 换一个 digest：签名覆盖的内容对不上 —— 拒。
-	if err := verifyAttestation(context.Background(), entries[0].Attestation, signature.Digest([]byte("tampered")), "mysql", false); err == nil {
+	if err := verifyAttestation(context.Background(), entries[0].Attestation, signature.Digest([]byte("tampered")), "mysql", false, nil); err == nil {
 		t.Error("篡改后的 digest 被接受")
 	}
 }
@@ -98,7 +98,7 @@ func TestEd25519VerifierRefusesUnknownKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := verifyAttestation(context.Background(), entries[0].Attestation, signature.Digest([]byte("x")), "mysql", false); err == nil {
+	if err := verifyAttestation(context.Background(), entries[0].Attestation, signature.Digest([]byte("x")), "mysql", false, nil); err == nil {
 		t.Error("白名单外的 key 被接受")
 	}
 }

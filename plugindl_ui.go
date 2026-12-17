@@ -13,15 +13,32 @@ import (
 
 // plugCatKey names one catalog read.
 type plugCatKey struct {
-	url string
-	gen int
+	url        string
+	gen        int
+	requireSig bool // 抓取时的兼容窗口状态：关窗后缺信任包的条目不进列表
 }
 
-// plugDlKey names one plugin download. Every field is a comparable string so
-// the whole key can be an effect key (a catalogEntry carries a slice and
-// cannot be one).
+// catalogLanding 是一次目录读取的**完整**结果：可下载的插件条目 + 扩展条目。
+//
+// 2026-12-17（M13）：此前 plugCat 与 plugExt 是两个独立 effect，同一 URL
+// 各发一次 GET（旧注释原话"合并成一个请求需要共享缓存，留待市场专项"）。
+// 合并的正确做法不是加缓存，而是让**一次读取带回两半**：一个 effect、一次
+// 请求，两半在同一个结果里落地——天然同进同退，也不会出现"插件列表已刷新、
+// 扩展列表还是旧的"这种半新半旧状态。
+type catalogLanding struct {
+	plugins    []catalogEntry
+	extensions []catalogComponent
+}
+
+// plugDlKey names one plugin download. Every field is comparable — strings
+// plus the entry's attestation POINTER (a catalogEntry carries a slice and
+// cannot be a key). The attestation rides in the key, not in model state:
+// the effect worker reads its OWN key snapshot, so two queued downloads
+// cannot race the model field (the window thread writes, the worker reads).
 type plugDlKey struct {
 	engine, version, os, arch, url, sha string
+	att                                 *catalogAttestation
+	trust                               *pluginTrust
 	gen                                 int
 }
 
@@ -42,7 +59,11 @@ func pluginProvenanceText(e catalogEntry) string {
 		tr("SBOM 摘要") + ": " + orDash(a.SBOM.Digest),
 		tr("签名算法") + ": " + orDash(a.Signature.Algorithm),
 		tr("制品摘要") + ": " + orDash(a.Signature.ArtifactDigest),
-		tr("目录摘要") + ": " + orDash(a.DirectoryDigest),
+		// L0 契约里 directoryDigest 由 publishgate 最后一步算在**发布方的构建目录**
+		// 上（workspace-spec/schema/supply-chain-attestation.schema.json、
+		// plugin-runtime/conformance/publishgate/v2.go），客户端只拿到一个文件，
+		// 按契约无法复算。所以这里如实标注为溯源展示，不把它说成已校验。
+		tr("目录摘要（发布方构建目录，客户端无法复算）") + ": " + orDash(a.DirectoryDigest),
 	}
 	if len(a.Provenance.MaterialDigests) > 0 {
 		lines = append(lines, tr("构建材料")+": "+strings.Join(a.Provenance.MaterialDigests, ", "))
@@ -63,6 +84,7 @@ func (k plugDlKey) entry() catalogEntry {
 	return catalogEntry{
 		Engine: k.engine, Version: k.version, OS: k.os, Arch: k.arch,
 		URL: k.url, SHA256: k.sha, Args: []string{k.engine},
+		Attestation: k.att,
 	}
 }
 
@@ -72,6 +94,9 @@ func (m *model) openPluginManager() {
 	m.plugErr = ""
 	m.plugEntries = nil
 	m.plugInstalling = ""
+	// 即便还没有目录地址，也要把当前实际生效的校验策略显示出来：
+	// 「有没有验签」不该等点了读取目录才说。
+	m.plugTrust = capturePluginTrust(m.settings.PluginTrustRoot, m.settings.PluginRequireSignature)
 	if m.settings.PluginCatalogURL == "" {
 		m.plugErr = tr("先设置插件目录地址（例如 https://example.com/vivastudio-plugins.json）。")
 		return
@@ -89,7 +114,10 @@ func (m *model) startPluginCatalog() {
 		return
 	}
 	m.gen++
-	m.plugCatKey = plugCatKey{url: url, gen: m.gen}
+	m.plugTrust = capturePluginTrust(m.settings.PluginTrustRoot, m.settings.PluginRequireSignature)
+	m.plugCatKey = plugCatKey{url: url, gen: m.gen, requireSig: m.settings.PluginRequireSignature}
+	// M13：插件的两半（plugin 条目与 extension 条目）由同一次读取带回，
+	// 不再有第二个 effect 需要在这里布防。
 	m.plugLoading = true
 	m.plugErr = ""
 	m.requestRepaint()
@@ -104,11 +132,14 @@ func (m *model) startPluginDownload(e catalogEntry) {
 		return
 	}
 	m.gen++
+	// 信任策略在窗口线程抓取，随 key 进 worker：兼容窗口与信任根以点按钮
+	// 那一刻的设置为准，effect 之间不抢模型字段。
+	m.plugTrust = capturePluginTrust(m.settings.PluginTrustRoot, m.settings.PluginRequireSignature)
 	m.plugDlKey = plugDlKey{
 		engine: e.Engine, version: e.Version, os: e.OS, arch: e.Arch,
-		url: e.URL, sha: e.SHA256, gen: m.gen,
+		url: e.URL, sha: e.SHA256, att: e.Attestation, gen: m.gen,
+		trust: m.plugTrust,
 	}
-	m.plugAttestation = e.Attestation
 	m.plugInstalling = e.Engine
 	m.plugErr = ""
 	m.requestRepaint()
@@ -135,6 +166,19 @@ func (m *model) pluginManagerDialog(c ui.C) {
 			if m.plugErr != "" {
 				ui.Text(c, m.plugErr).FontSize(11).Color(theme.Danger)
 			}
+			// 市场专项：把安装链**实际**做了哪些校验摊开说，不让人以为装了签名链。
+			ui.Text(c, tr("校验策略")).FontSize(11).Muted()
+			ui.Text(c, trustStatusText(m.plugTrust)).FontSize(10).Muted()
+			ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(c, tr("信任根（Ed25519 公钥白名单文件）")).FontSize(11).Muted()
+				ui.TextField(c, &m.settings.PluginTrustRoot, "", `C:\keys\vivastudio-trust.json`).Grow(1)
+			})
+			if ui.Checkbox(c, &m.settings.PluginRequireSignature, tr("要求签名（关闭兼容窗口：缺信任包的条目拒装）")).Clicked() {
+				c.After(func() {
+					saveSettings(m.settings)
+					m.plugTrust = capturePluginTrust(m.settings.PluginTrustRoot, m.settings.PluginRequireSignature)
+				})
+			}
 			// T5.1：扩展条目（kind=extension）——不可下载，随宿主编译；
 			// 展开看版本历史与权限。显示在可下载插件列表之前：扩展是
 			// 目录文档的一部分，先看有什么扩展再看可装什么。
@@ -144,7 +188,7 @@ func (m *model) pluginManagerDialog(c ui.C) {
 					for i := range m.plugExts {
 						i := i
 						ext := m.plugExts[i]
-						ui.Row(c.KeyInt(1000+i)).FillWidth().Gap(8).Items(ui.Center).PadY(2).Children(func() {
+						ui.Row(c.KeyInt(1000 + i)).FillWidth().Gap(8).Items(ui.Center).PadY(2).Children(func() {
 							ui.Text(c, ext.Manifest.Metadata.Name).FontSize(12).Grow(1)
 							ui.Text(c, ext.Manifest.Metadata.Version).FontSize(10).Mono().Muted().Width(70)
 							// 版本历史：同一 id 的多个条目归为一个组件的历史，

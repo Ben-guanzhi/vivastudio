@@ -64,7 +64,7 @@ func setCommentDDL(target commentTarget, text, dialect string) (string, error) {
 	if target.Kind == "column" && strings.TrimSpace(target.Column) == "" {
 		return "", fmt.Errorf("列名为空")
 	}
-	literal := commentLiteral(text)
+	literal := commentLiteral(text, dialect)
 	engine := kernelKind(dialect)
 	switch engine {
 	case string(dbcore.KindMySQL):
@@ -74,7 +74,11 @@ func setCommentDDL(target commentTarget, text, dialect string) (string, error) {
 		// client already has that type from the catalog; without it the
 		// statement would silently change the column, so refuse instead
 		// of guessing.
-		table := designerTableName(target.Schema, target.Name)
+		// Quoted for the engine: a live 8.4 rejected
+		// ALTER TABLE "mi1" COMMENT = '…' with ERROR 1064, because without
+		// ANSI_QUOTES a double-quoted name is a string — so setting a table
+		// comment on MySQL had never worked.
+		table := sqlTable(target.Schema, target.Name, dialect)
 		if target.Kind == "table" {
 			return fmt.Sprintf("ALTER TABLE %s COMMENT = %s;", table, literal), nil
 		}
@@ -83,28 +87,46 @@ func setCommentDDL(target commentTarget, text, dialect string) (string, error) {
 			return "", fmt.Errorf("MySQL 的列注释需要列类型：请在目录里展开该表的列后再试")
 		}
 		return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s COMMENT %s;",
-			table, designerIdent(target.Column), typ, literal), nil
+			table, sqlIdent(target.Column, dialect), typ, literal), nil
 	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM):
 		kind := "TABLE"
 		if target.Kind == "column" {
 			kind = "COLUMN"
 		}
-		name := designerTableName(target.Schema, target.Name)
+		name := sqlTable(target.Schema, target.Name, dialect)
 		if target.Kind == "column" {
-			name += "." + designerIdent(target.Column)
+			name += "." + sqlIdent(target.Column, dialect)
 		}
 		return fmt.Sprintf("COMMENT ON %s %s IS %s;", kind, name, literal), nil
 	case string(dbcore.KindMSSQL):
-		// SQL Server keeps it in an extended property: level 0 is the
-		// schema, level 1 the object, level 2 the column.
+		// SQL Server keeps it in an extended property: level 0 is the schema,
+		// level 1 the object, and level 2 the column — but a TABLE property has
+		// NO level 2 at all, and passing one makes the call fail. Verified on a
+		// live SQL Server 2022 through the app's own connection.
+		//
+		// Two more things the live server settled:
+		//   - the type names are bare inside N'...' (@level1type = N'TABLE'). The
+		//     previous shape wrapped an already-quoted literal in another pair of
+		//     quotes and emitted N''TABLE'', which the server reads as an empty
+		//     string followed by a bare keyword: "Incorrect syntax near 'TABLE'".
+		//     So a table comment on SQL Server had never been settable.
+		//   - @value needs the N prefix. Without it the string is stored in the
+		//     database's collation and Chinese text arrives as "???" — measured,
+		//     with N'...' the same write round-trips intact.
 		schema := target.Schema
 		if schema == "" {
 			schema = "dbo"
 		}
-		return fmt.Sprintf("EXEC sp_addextendedproperty @name = N'MS_Description', @value = %s, @level0type = N'SCHEMA', @level0name = %s, @level1type = N'%s', @level1name = %s, @level2type = N'%s', @level2name = %s;",
-			literal, sqlStringLiteral(schema),
-			sqlStringLiteral(strings.ToUpper(target.Kind)), sqlStringLiteral(target.Name),
-			sqlStringLiteral(strings.ToUpper(target.Kind)), sqlStringLiteral(target.Column)), nil
+		// commentLiteral already carries the quotes, so the N prefix goes in
+		// front of them.
+		stmt := "EXEC sp_addextendedproperty @name = N'MS_Description', @value = N" +
+			literal + ", @level0type = N'SCHEMA', @level0name = " +
+			sqlStringLiteral(schema) + ", @level1type = N'TABLE', @level1name = " +
+			sqlStringLiteral(target.Name)
+		if target.Kind == "column" {
+			stmt += ", @level2type = N'COLUMN', @level2name = " + sqlStringLiteral(target.Column)
+		}
+		return stmt + ";", nil
 	default:
 		return "", fmt.Errorf("%s 不支持注释", engineLabel(dialect))
 	}
@@ -128,9 +150,9 @@ func clearCommentDDL(target commentTarget, dialect string) (string, error) {
 		if target.Kind == "column" {
 			kind = "COLUMN"
 		}
-		name := designerTableName(target.Schema, target.Name)
+		name := designerTableName(target.Schema, target.Name, dialect)
 		if target.Kind == "column" {
-			name += "." + designerIdent(target.Column)
+			name += "." + designerIdent(target.Column, dialect)
 		}
 		return fmt.Sprintf("COMMENT ON %s %s IS '';", kind, name), nil
 	case string(dbcore.KindMSSQL):
@@ -138,19 +160,38 @@ func clearCommentDDL(target commentTarget, dialect string) (string, error) {
 		if schema == "" {
 			schema = "dbo"
 		}
-		return fmt.Sprintf("EXEC sp_dropextendedproperty @name = N'MS_Description', @level0type = N'SCHEMA', @level0name = %s, @level1type = N'%s', @level1name = %s, @level2type = N'%s', @level2name = %s;",
-			sqlStringLiteral(schema),
-			sqlStringLiteral(strings.ToUpper(target.Kind)), sqlStringLiteral(target.Name),
-			sqlStringLiteral(strings.ToUpper(target.Kind)), sqlStringLiteral(target.Column)), nil
+		// The mirror of setCommentDDL's SQL Server branch, including the two
+		// shapes verified there: a bare type name inside N'...', and no level 2
+		// unless the comment is on a column.
+		stmt := "EXEC sp_dropextendedproperty @name = N'MS_Description', @level0type = N'SCHEMA', @level0name = " +
+			sqlStringLiteral(schema) + ", @level1type = N'TABLE', @level1name = " +
+			sqlStringLiteral(target.Name)
+		if target.Kind == "column" {
+			stmt += ", @level2type = N'COLUMN', @level2name = " + sqlStringLiteral(target.Column)
+		}
+		return stmt + ";", nil
 	default:
 		return "", fmt.Errorf("%s 不支持注释", engineLabel(dialect))
 	}
 }
 
-// commentLiteral renders a comment's text as a SQL string literal: single
-// quotes doubled, nothing else escaped.
-func commentLiteral(text string) string {
-	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
+// commentLiteral renders a comment's text as a SQL string literal: single quotes
+// doubled on every engine, and a backslash doubled only where the engine reads it
+// as an escape character.
+//
+// The backslash half was measured, not assumed. A live MySQL 8.4 stored the
+// comment "订单表: it's \ tricky" as "订单表: it's  tricky" — the backslash-space
+// pair was consumed as an escape, so the text the user typed is not the text the
+// database holds. That is silent corruption of metadata, the same failure mode the
+// grid's DML had before it moved to bound parameters. PostgreSQL, Oracle, DM8 and
+// SQL Server all store a single backslash as written (each measured), so doubling
+// for them would corrupt in the opposite direction.
+func commentLiteral(text, dialect string) string {
+	q := "'" + strings.ReplaceAll(text, "'", "''") + "'"
+	if exportEscapesBackslash(dialect) {
+		q = strings.ReplaceAll(q, `\`, `\\`)
+	}
+	return q
 }
 
 // sqlStringLiteral renders a plain identifier as a SQL string literal (the

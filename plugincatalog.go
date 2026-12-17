@@ -70,19 +70,19 @@ const (
 // plugin 条目填下载字段；extension 条目填 Manifest。
 type catalogComponent struct {
 	Kind     marketComponentKind `json:"kind"`
-	Engine   string             `json:"engine,omitempty"` // plugin：引擎名（兼容旧字段）
-	Version  string             `json:"version,omitempty"`
-	OS       string             `json:"os,omitempty"`
-	Arch     string             `json:"arch,omitempty"`
-	URL      string             `json:"url,omitempty"`
-	SHA256   string             `json:"sha256,omitempty"`
-	Args     []string           `json:"args,omitempty"`
-	Channel  string             `json:"channel,omitempty"` // stable（默认）| beta
-	Manifest *extManifest       `json:"manifest,omitempty"` // extension：L0 ExtensionManifest
+	Engine   string              `json:"engine,omitempty"` // plugin：引擎名（兼容旧字段）
+	Version  string              `json:"version,omitempty"`
+	OS       string              `json:"os,omitempty"`
+	Arch     string              `json:"arch,omitempty"`
+	URL      string              `json:"url,omitempty"`
+	SHA256   string              `json:"sha256,omitempty"`
+	Args     []string            `json:"args,omitempty"`
+	Channel  string              `json:"channel,omitempty"`  // stable（默认）| beta
+	Manifest *extManifest        `json:"manifest,omitempty"` // extension：L0 ExtensionManifest
 	// plugin 的市场元数据（protocolVersion/dbcoreMinVersion/engines）+ 信任包。
 	ProtocolVersion  *int                `json:"protocolVersion,omitempty"`
-	DbcoreMinVersion string             `json:"dbcoreMinVersion,omitempty"`
-	Engines          []string           `json:"engines,omitempty"`
+	DbcoreMinVersion string              `json:"dbcoreMinVersion,omitempty"`
+	Engines          []string            `json:"engines,omitempty"`
 	Attestation      *catalogAttestation `json:"attestation,omitempty"`
 }
 
@@ -110,9 +110,9 @@ type extManifest struct {
 		} `json:"entrypoints"`
 		Permissions []string `json:"permissions"`
 		Requires    []struct {
-			ID      string `json:"id"`
-			Version string `json:"version"`
-			Optional bool  `json:"optional"`
+			ID       string `json:"id"`
+			Version  string `json:"version"`
+			Optional bool   `json:"optional"`
 		} `json:"requires"`
 		Uninstall struct {
 			DataPolicy                 string `json:"dataPolicy"`
@@ -126,6 +126,7 @@ type extManifest struct {
 //   - entrypoints 至少一个，impl 前缀必须与 runtime 一致（inproc:…#符号）；
 //   - permissions 必须落在封闭词表内（未声明即无，ADR-001 R8）；
 //   - requires[].optional 必须为 true（R9：可选件之间只有软依赖）。
+//
 // 任何一条不满足即拒绝——目录不得把一个不是扩展的东西当扩展分发。
 func validateExtManifest(m *extManifest, where string) error {
 	if m == nil {
@@ -216,9 +217,10 @@ type catalogProvenance struct {
 //   - legacy：{"plugins":[catalogEntry…]}（既有目录，字段名 engine 等）；
 //   - market：{"components":[catalogComponent…]}（L0 market-catalog.schema.json，
 //     kind 判别 plugin|extension，extension 携带 ExtensionManifest）。
+//
 // 两者都接受；market 形状里 kind=plugin 的条目归一化回 catalogEntry 走下载路径。
 type pluginCatalog struct {
-	Plugins   []catalogEntry    `json:"plugins,omitempty"`
+	Plugins    []catalogEntry     `json:"plugins,omitempty"`
 	Components []catalogComponent `json:"components,omitempty"`
 }
 
@@ -246,6 +248,9 @@ func parsePluginCatalog(data []byte, requireAttestation ...bool) ([]catalogEntry
 	if len(doc.Components) > 0 {
 		for i, c := range doc.Components {
 			c.Kind = marketComponentKind(strings.ToLower(strings.TrimSpace(string(c.Kind))))
+			// engine 归一与 legacy 形状一致：两条形状喂给同一个下载器，
+			// 一处小写一处不小写会让同一份目录给出两种结果。
+			c.Engine = strings.ToLower(strings.TrimSpace(c.Engine))
 			c.Version = strings.TrimSpace(c.Version)
 			c.OS = strings.ToLower(strings.TrimSpace(c.OS))
 			c.Arch = strings.ToLower(strings.TrimSpace(c.Arch))
@@ -300,6 +305,11 @@ func parsePluginCatalog(data []byte, requireAttestation ...bool) ([]catalogEntry
 		if _, err := hex.DecodeString(e.SHA256); err != nil {
 			return nil, nil, fmt.Errorf("插件目录 %s 的 sha256 非法：%w", e.Engine, err)
 		}
+		// 落盘名安全：engine/version 直接进 pluginFileName，远端字节不得决定
+		// 本地写盘位置。整目录拒绝——与 kind 未知同一条规则。
+		if err := validateCatalogIdentity(e.Engine, e.Version); err != nil {
+			return nil, nil, err
+		}
 		if len(e.Args) == 0 {
 			e.Args = []string{e.Engine}
 		}
@@ -341,6 +351,9 @@ func validatePluginComponent(c catalogComponent, strict bool, where string) erro
 	}
 	if _, err := hex.DecodeString(c.SHA256); err != nil {
 		return fmt.Errorf("%s：sha256 非法：%w", where, err)
+	}
+	if err := validateCatalogIdentity(c.Engine, c.Version); err != nil {
+		return err
 	}
 	if c.Manifest != nil {
 		return fmt.Errorf("%s：plugin 条目不得携带 manifest（manifest 随二进制走，不随目录）", where)
@@ -476,8 +489,56 @@ func selectCatalogEntry(entries []catalogEntry, engine, goos, goarch string) (ca
 	return catalogEntry{}, false
 }
 
+// unsafeNameSegment reports whether a remote-supplied string must not be used
+// as a file-name segment. It is deliberately not a character whitelist: it
+// rejects exactly what can change the shape of a local path — separators, the
+// Windows reserved set, drive colons, control characters, and leading or
+// trailing dots (which is also what kills ".." and ".hidden"). An empty string
+// is not unsafe: an unversioned build keeps working and stays inside the
+// install directory.
+//
+// OS/Arch are left alone on purpose: the platform filter only lists an entry
+// whose OS/Arch equal the host's own, so a hostile value cannot reach download.
+func unsafeNameSegment(s string) bool {
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, ".") || strings.HasSuffix(s, ".") {
+		return true
+	}
+	for _, r := range s {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			return true
+		}
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// validateCatalogIdentity refuses entries whose engine or version would turn
+// into a path outside the plugin directory. filepath.Join cleans "..", so a
+// name like "evil/../../x" escapes the install dir and puts an exe wherever the
+// catalog author wants; a hash and a signature cannot undo that — they prove
+// bytes, not destination. Rejected while parsing, so such an entry never
+// reaches the download button.
+func validateCatalogIdentity(engine, version string) error {
+	if unsafeNameSegment(engine) {
+		return fmt.Errorf("插件目录条目引擎名 %q 不能用作文件名片段（含路径分隔符、首尾点或控制字符）", engine)
+	}
+	if unsafeNameSegment(version) {
+		return fmt.Errorf("插件目录条目 %s 的版本号 %q 不能用作文件名片段（含路径分隔符、首尾点或控制字符）", engine, version)
+	}
+	return nil
+}
+
 // pluginFileName is the name a downloaded build takes. The version and
-// platform are in it so two builds never overwrite each other.
+// platform are in it so two builds never overwrite each other. Every part of it
+// comes from the catalog, so parsePluginCatalog validates it first
+// (validateCatalogIdentity) and downloadPlugin re-checks that the result still
+// lands inside the install directory.
 func pluginFileName(e catalogEntry) string {
 	name := fmt.Sprintf("viva-sqlplugin-%s-%s", e.Engine, e.Version)
 	if e.OS != "" {

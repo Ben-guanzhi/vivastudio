@@ -718,8 +718,8 @@ func (m *model) renderCatalogTree(c ui.C) {
 		// The tree's content callback is declared per paint (Viva keeps the
 		// page context in the state and calls it per row), so the row's
 		// elements are declared with this paint's context.
-		ui.Tree(c, &m.treeUI, len(m.tree.rows), m.treeLabel, func(i int) {
-			m.treeRowContent(c, i)
+		ui.Tree(c, &m.treeUI, len(m.tree.rows), m.treeLabel, func(i int, rowBox ui.Box) {
+			m.treeRowContent(c, i, rowBox)
 		}).Fill().Grow(1)
 		if i, ok := m.treeUI.Toggled(); ok {
 			if i >= 0 && i < len(m.tree.rows) {
@@ -733,7 +733,7 @@ func (m *model) renderCatalogTree(c ui.C) {
 						m.loadSchemaExtra(schema)
 						m.requestRepaint()
 					})
-				case treeTable:
+				case treeTable, treeView:
 					// Opening a table reveals its columns — fetched on the
 					// first expansion (DBeaver's lazy navigator), the fetch
 					// runs as an effect and the rows re-derive when it lands.
@@ -751,43 +751,55 @@ func (m *model) renderCatalogTree(c ui.C) {
 			}
 		}
 		if i, ok := m.treeUI.Chosen(); ok {
-			if i >= 0 && i < len(m.tree.rows) {
-				r := m.tree.rows[i]
-				switch r.Kind {
-				case treeSchema:
-					schema := r.Schema
-					c.After(func() {
-						m.tree.toggle(schema)
-						m.tree.rebuild(m.schemas, m.catalogVersion)
-						m.loadSchemaExtra(schema)
-						m.requestRepaint()
-					})
-				case treeTable:
-					// A press on the name opens the table AND shows its
-					// columns: DBeaver's single click does both.
-					schema, table := r.Schema, r.Table
-					c.After(func() {
-						m.openTable(schema, table)
-						if !m.tree.tablesOpen[schema+"\x00"+table] {
-							m.toggleTableColumns(schema, table)
-						}
-					})
-				case treeColumn:
-					// A column press filters the open data grid by it.
-					schema, table, col := r.Schema, r.Table, r.Column.Name
-					c.After(func() { m.sortByColumn(schema, table, col) })
-				case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup,
-					treeEnumGroup, treeCheckGroup, treePartitionGroup:
-					schema, table, title := r.Schema, r.Table, r.Label
-					c.After(func() {
-						m.tree.toggleGroup(schema, table, title)
-						m.tree.rebuild(m.schemas, m.catalogVersion)
-						m.requestRepaint()
-					})
-				}
+			if act := m.treeChoice(i); act != nil {
+				c.After(act)
 			}
 		}
 	})
+}
+
+// treeChoice returns the action for a click/Enter on tree row i. Kept separate
+// from the paint so the whole route — row kind to action — can be tested
+// headlessly; a headless driver's synthetic clicks do not always reach Viva's
+// Tree item IDs.
+func (m *model) treeChoice(i int) func() {
+	if i < 0 || i >= len(m.tree.rows) {
+		return nil
+	}
+	r := m.tree.rows[i]
+	switch r.Kind {
+	case treeSchema:
+		schema := r.Schema
+		return func() {
+			m.tree.toggle(schema)
+			m.tree.rebuild(m.schemas, m.catalogVersion)
+			m.loadSchemaExtra(schema)
+			m.requestRepaint()
+		}
+	case treeTable, treeView:
+		// A press on the name opens the table AND shows its columns: DBeaver's
+		// single click does both. A view is browsable exactly like a table (it
+		// is a SELECT), so a click on one must not fall through and do nothing.
+		schema, table := r.Schema, r.Table
+		return func() {
+			m.openTable(schema, table)
+			if !m.tree.tablesOpen[schema+"\x00"+table] {
+				m.toggleTableColumns(schema, table)
+			}
+		}
+	case treeColumn:
+		schema, table, col := r.Schema, r.Table, r.Column.Name
+		return func() { m.sortByColumn(schema, table, col) }
+	case treeIndexGroup, treeFKGroup, treeTriggerGroup, treeSeqGroup, treeRoutineGroup,
+		treeEnumGroup, treeCheckGroup, treePartitionGroup:
+		schema, table, title := r.Schema, r.Table, r.Label
+		return func() {
+			m.tree.toggleGroup(schema, table, title)
+			m.tree.rebuild(m.schemas, m.catalogVersion)
+			m.requestRepaint()
+		}
+	}
+	return nil
 }
 
 // treeLabel names a row for assistive technology.
@@ -799,9 +811,11 @@ func (m *model) treeLabel(i int) string {
 }
 
 // treeRowContent declares what is in a row: the icon, the name and the count.
-// The row's own right-click menu is attached to the row box, so a right click
-// on the name opens the actions for that object.
-func (m *model) treeRowContent(c ui.C, i int) {
+// rowBox is the row as the Tree declared it, carrying the row's identity: the
+// right-click menu binds to it (treeRowContext), so a right click anywhere on
+// the row opens that object's actions and the row keeps its own hover, click
+// and selection semantics.
+func (m *model) treeRowContent(c ui.C, i int, rowBox ui.Box) {
 	if i < 0 || i >= len(m.tree.rows) {
 		return
 	}
@@ -872,17 +886,16 @@ func (m *model) treeRowContent(c ui.C, i int) {
 			ui.Text(c, "ƒ").FontSize(11).Color(theme.MutedForeground)
 			ui.Text(c, r.Label).FontSize(11).Grow(1)
 		})
-		m.treeRowContext(c, row, r)
+		m.treeRowContext(c, rowBox, r)
 		return
 	case treeEnumType:
-		row = row.Hit(ui.ID(c), "enum-"+r.Schema+"-"+r.Enum.Name)
 		row.Children(func() {
 			ui.Text(c, "◈").FontSize(11).Color(theme.MutedForeground)
 			ui.Text(c, r.Label).FontSize(11).Grow(1)
 		})
 		// An enum type's menu: its definition (DBeaver's "view source" for
 		// every object kind) and its name.
-		ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
+		ui.ContextMenu(c, rowBox, func(menu *ui.MenuItems) {
 			if menu.Item(tr("查看源码")).Clicked() {
 				schema, name := r.Schema, r.Enum.Name
 				c.After(func() { m.viewEnumTypeSource(schema, name) })
@@ -899,14 +912,13 @@ func (m *model) treeRowContent(c ui.C, i int) {
 		})
 		return
 	case treePartition:
-		row = row.Hit(ui.ID(c), "part-"+r.Schema+"-"+r.Table+"-"+r.Part.Name)
 		row.Children(func() {
 			ui.Text(c, "▦").FontSize(11).Color(theme.MutedForeground)
 			ui.Text(c, r.Label).FontSize(11).Grow(1)
 		})
 		// A partition's menu: its rows (the engine decides whether a
 		// partition can be read alone) and its name.
-		ui.ContextMenu(c, row, func(menu *ui.MenuItems) {
+		ui.ContextMenu(c, rowBox, func(menu *ui.MenuItems) {
 			if menu.Item(tr("浏览数据")).Clicked() {
 				schema, table := r.Schema, r.Table
 				name, bound := r.Part.Name, r.Part.Bound
@@ -918,8 +930,6 @@ func (m *model) treeRowContent(c ui.C, i int) {
 		})
 		return
 	}
-	// A table row carries an identity, so the context menu has a target.
-	row = row.Hit(ui.ID(c), "obj-"+r.Schema+"-"+r.Table)
 	row.Children(func() {
 		ui.Text(c, objectIcon(r.Kind)).FontSize(11).Color(theme.MutedForeground)
 		ui.Text(c, r.Label).FontSize(12).Grow(1)
@@ -932,7 +942,7 @@ func (m *model) treeRowContent(c ui.C, i int) {
 			ui.Text(c, r.Rows).FontSize(10).Color(theme.MutedForeground).Mono()
 		}
 	})
-	m.treeRowContext(c, row, r)
+	m.treeRowContext(c, rowBox, r)
 }
 
 // treeRowContext is the right-click menu of an object row: the actions that

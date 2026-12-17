@@ -59,10 +59,13 @@ func joinColumnList(cols []string) string {
 
 // createIndexDDL builds the statement that creates one index.
 //
-// Every engine this client offers spells a CREATE INDEX the same way, so the
-// statement does not branch on the dialect. The dialect is still a parameter
-// because the engines' own index features (USING gin, FULLTEXT) differ, and
-// the day one is offered the spelling will have to.
+// The CREATE INDEX keyword shape is the same across the engines this client
+// offers, but the IDENTIFIER QUOTING is not, and that is what makes the dialect
+// parameter load-bearing: a live MySQL 8.4 rejected
+// CREATE UNIQUE INDEX "mi1_x" ON "mi1" ("grp") with ERROR 1064, because without
+// ANSI_QUOTES a double-quoted name is a string. So index creation on MySQL had
+// never worked. exportIdent gives MySQL backticks, SQL Server brackets and the
+// rest ANSI double quotes — each verified on a live server.
 func createIndexDDL(schema, table string, d indexDraft, dialect string) (string, error) {
 	name := strings.TrimSpace(d.Name)
 	if name == "" {
@@ -73,15 +76,15 @@ func createIndexDDL(schema, table string, d indexDraft, dialect string) (string,
 	}
 	cols := make([]string, len(d.Columns))
 	for i, c := range d.Columns {
-		cols[i] = designerIdent(c)
+		cols[i] = exportIdent(c, dialect)
 	}
-	qtable := designerTableName(schema, table)
+	qtable := exportTableName(schema, table, dialect)
 	unique := ""
 	if d.Unique {
 		unique = "UNIQUE "
 	}
 	return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s);",
-		unique, designerIdent(name), qtable, strings.Join(cols, ", ")), nil
+		unique, exportIdent(name, dialect), qtable, strings.Join(cols, ", ")), nil
 }
 
 // dropIndexDDL builds the statement that drops one index.
@@ -97,7 +100,10 @@ func dropIndexDDL(schema, table, index string, dialect string) string {
 	}
 	switch kernelKind(dialect) {
 	case string(dbcore.KindMySQL), string(dbcore.KindMSSQL):
-		return fmt.Sprintf("DROP INDEX %s ON %s;", designerIdent(name), designerTableName(schema, table))
+		// Quoted per engine, as createIndexDDL now does: MySQL reads a
+		// double-quoted name as a string (verified on a live 8.4).
+		return fmt.Sprintf("DROP INDEX %s ON %s;",
+			exportIdent(name, dialect), exportTableName(schema, table, dialect))
 	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM):
 		// The standard engines name the schema with the index. DM8 rides
 		// here because the kernel treats it as Oracle-shaped for indexes
@@ -105,12 +111,12 @@ func dropIndexDDL(schema, table, index string, dialect string) string {
 		// same reason comment.go's COMMENT ON lists it with Oracle.
 		if strings.TrimSpace(schema) != "" {
 			return fmt.Sprintf("DROP INDEX %s.%s;",
-				designerIdent(schema), designerIdent(name))
+				exportIdent(schema, dialect), exportIdent(name, dialect))
 		}
-		return fmt.Sprintf("DROP INDEX %s;", designerIdent(name))
+		return fmt.Sprintf("DROP INDEX %s;", exportIdent(name, dialect))
 	default:
 		// SQLite and the rest: the index stands alone.
-		return fmt.Sprintf("DROP INDEX %s;", designerIdent(name))
+		return fmt.Sprintf("DROP INDEX %s;", exportIdent(name, dialect))
 	}
 }
 
@@ -134,19 +140,19 @@ func createForeignKeyDDL(schema, table string, d foreignKeyDraft, dialect string
 	}
 	local := make([]string, len(d.Columns))
 	for i, c := range d.Columns {
-		local[i] = designerIdent(c)
+		local[i] = designerIdent(c, dialect)
 	}
 	ref := make([]string, len(d.RefColumns))
 	for i, c := range d.RefColumns {
-		ref[i] = designerIdent(c)
+		ref[i] = designerIdent(c, dialect)
 	}
-	qtable := designerTableName(schema, table)
-	refTable := designerIdent(d.RefTable)
+	qtable := designerTableName(schema, table, dialect)
+	refTable := designerIdent(d.RefTable, dialect)
 	if strings.TrimSpace(d.RefSchema) != "" {
-		refTable = designerIdent(d.RefSchema) + "." + refTable
+		refTable = designerTableName(d.RefSchema, d.RefTable, dialect)
 	}
 	stmt := fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)",
-		qtable, designerIdent(name), strings.Join(local, ", "), refTable, strings.Join(ref, ", "))
+		qtable, designerIdent(name, dialect), strings.Join(local, ", "), refTable, strings.Join(ref, ", "))
 	if action := strings.TrimSpace(d.OnDelete); action != "" {
 		stmt += " ON DELETE " + action
 	}
@@ -173,10 +179,10 @@ func dropForeignKeyDDL(schema, table, constraint string, dialect string) string 
 		return ""
 	case string(dbcore.KindMySQL):
 		return fmt.Sprintf("ALTER TABLE %s DROP FOREIGN KEY %s;",
-			designerTableName(schema, table), designerIdent(name))
+			designerTableName(schema, table, dialect), designerIdent(name, dialect))
 	default:
 		return fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s;",
-			designerTableName(schema, table), designerIdent(name))
+			designerTableName(schema, table, dialect), designerIdent(name, dialect))
 	}
 }
 

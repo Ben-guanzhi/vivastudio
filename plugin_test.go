@@ -253,13 +253,17 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	clickName(t, driver, "保存并连接")
-	settle(t, driver, func() bool { return m.activeConn() != nil || m.connectErr != "" })
+	// The child process launch (and the fake plugin's first-time go build)
+	// is real, load-sensitive I/O: the 3s settle passes alone but times out
+	// when the full suite runs the machine hot — the same class as the
+	// bundled-plugin e2e. These waits get the I/O budget (settleLong).
+	settleLong(t, driver, func() bool { return m.activeConn() != nil || m.connectErr != "" })
 	if m.activeConn() == nil {
 		t.Fatalf("the plugin connection never adopted (err=%q)", m.connectErr)
 	}
 
 	// The catalog arrives from the plugin.
-	settle(t, driver, func() bool { return len(m.schemas) > 0 || m.schemaErr != "" })
+	settleLong(t, driver, func() bool { return len(m.schemas) > 0 || m.schemaErr != "" })
 	if m.schemaErr != "" {
 		t.Fatalf("catalog error: %s", m.schemaErr)
 	}
@@ -270,7 +274,7 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 	// A query through the plugin surfaces its rows, NULL marked.
 	m.query.SetText("SELECT id, name FROM parts")
 	m.runEditor()
-	settle(t, driver, func() bool { return !m.running && m.result != nil })
+	settleLong(t, driver, func() bool { return !m.running && m.result != nil })
 	if m.result == nil || len(m.result.Rows) != 2 || m.result.Rows[1][1] != NULLMark {
 		t.Fatalf("plugin rows wrong: %+v", m.result)
 	}
@@ -278,7 +282,7 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 	// A plugin error surfaces inline.
 	m.query.SetText("SELECT BOOM")
 	m.runEditor()
-	settle(t, driver, func() bool { return !m.running && m.runErr != "" })
+	settleLong(t, driver, func() bool { return !m.running && m.runErr != "" })
 	if !strings.Contains(m.runErr, "exploded") {
 		t.Fatalf("plugin error wrong: %q", m.runErr)
 	}
@@ -357,14 +361,14 @@ func TestPluginWithoutStreamingFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	clickName(t, driver, "保存并连接")
-	settle(t, driver, func() bool { return m.activeConn() != nil || m.connectErr != "" })
+	settleLong(t, driver, func() bool { return m.activeConn() != nil || m.connectErr != "" })
 	if m.activeConn() == nil {
 		t.Fatalf("the plugin connection never adopted (err=%q)", m.connectErr)
 	}
 
 	m.query.SetText("SELECT id, name FROM parts")
 	m.runEditor()
-	settle(t, driver, func() bool { return !m.running && (m.result != nil || m.runErr != "") })
+	settleLong(t, driver, func() bool { return !m.running && (m.result != nil || m.runErr != "") })
 	if m.runErr != "" {
 		t.Fatalf("a legacy plugin lost its read after the fallback: %q", m.runErr)
 	}

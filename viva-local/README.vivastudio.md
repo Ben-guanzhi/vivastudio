@@ -24,6 +24,7 @@ replace github.com/vivaui/viva => ./viva-local
 | `ui/effects.go` | `EffectState.Cancel()` 导出：客户端的取消按钮可以停掉在途请求（框架内部用未导出的 `cancel()` 处理页面关闭与 key 变化，逻辑不变） |
 | `ui/focus_bind.go` | `ui.RequestFocus(c, id)` 导出：弹窗内的列表行只有在声明之后才知道 ID，客户端据此把焦点交给首行 |
 | `ui/frame.go` | `Box.SingleLine(bool)`：逐帧切换 TextArea 的平台编辑器为单行输入语义（绘制仍是多行），使补全弹窗能用 Enter 选中候选、关闭后 Enter 恢复换行 |
+| `ui/tree.go` | 行内容回调改为 `func(i int, row Box)`：行 Box 携带行身份（`Hit`），应用把右键菜单绑在它上面；并新增 `paintOver`，在内容声明**之后**重新声明行的 hit——内容自带的 hit（菜单目标）声明在行 hit 之后，同层「最后声明者获胜」会把它遮住，导致整行没有 hover、点击也落不到行上 |
 
 `TableRowTinter` 是**叠加式**的：现有 `TableSource` 不用改一行代码，只有需要逐行背景色的源（VivaStudio 的数据网格用它标记行）才实现它。
 

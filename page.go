@@ -115,6 +115,39 @@ func (m *model) page(c ui.C) {
 	if m.testConnKey.gen > 0 && m.testConnKey.gen == m.testGen {
 		ui.Effect(c, m.testConnState, m.testConnKey)
 	}
+	// The effects that were constructed but never declared: an EffectState
+	// only runs when the page declares its key (ui.Effect → use → goroutine),
+	// so every Take() below read ok=false and these features were dead paths
+	// — armed keys, spinning dialogs, results that never land. Each guard
+	// follows the established convention: gen > 0 means "a request exists",
+	// a non-nil conn means "the request is still meaningful".
+	if m.sKey.gen > 0 && m.sKey.conn != nil {
+		ui.Effect(c, m.src, m.sKey)
+	}
+	if m.idxApplyKey.gen > 0 && m.idxApplyKey.conn != nil {
+		ui.Effect(c, m.idxApply, m.idxApplyKey)
+	}
+	if m.chkKey.gen > 0 && m.chkKey.conn != nil {
+		ui.Effect(c, m.chk, m.chkKey)
+	}
+	if m.cmtKey.gen > 0 && m.cmtKey.conn != nil {
+		ui.Effect(c, m.cmt, m.cmtKey)
+	}
+	if m.monKey.gen > 0 && m.monKey.conn != nil {
+		ui.Effect(c, m.mon, m.monKey)
+	}
+	if m.dbListKey.gen > 0 && m.dbListKey.conn != nil {
+		ui.Effect(c, m.dbListState, m.dbListKey)
+	}
+	if m.planCmpKey.gen > 0 && m.planCmpKey.conn != nil {
+		ui.Effect(c, m.planCmpEffect, m.planCmpKey)
+	}
+	if m.plugCatKey.gen > 0 && m.plugCatKey.url != "" {
+		ui.Effect(c, m.plugCat, m.plugCatKey)
+	}
+	if m.plugDlKey.gen > 0 && m.plugDlKey.url != "" {
+		ui.Effect(c, m.plugDl, m.plugDlKey)
+	}
 	m.adopt()
 
 	// The tree's row content is declared outside the paint closure (Viva's
@@ -1323,10 +1356,22 @@ func (m *model) confirmDialog(c ui.C) {
 			ui.Spacer(c)
 			if ui.Button(c, tr("取消")).Outline().Clicked() {
 				m.confirmOpen = false
+				m.confirmBound = ""
 			}
 			if ui.Button(c, tr("执行")).Destructive().Clicked() {
 				m.confirmOpen = false
-				c.After(func() { m.executeNow(m.confirmStmts) })
+				c.After(func() {
+					// A grid DML write runs its parameters (confirmBound); the
+					// editor's text run has none and executes confirmStmts.
+					// The display text is never what executes for a bound run.
+					if m.confirmBound != "" {
+						stmts := decodeBound(m.confirmBound)
+						m.confirmBound = ""
+						m.startBoundRun(stmts)
+						return
+					}
+					m.executeNow(m.confirmStmts)
+				})
 			}
 		})
 	})

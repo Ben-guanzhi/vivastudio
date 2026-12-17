@@ -107,7 +107,7 @@ func runMultiExport(ctx context.Context, k multiExportKey) (multiExportOutcome, 
 			continue
 		}
 		schema, table, _ := strings.Cut(key, "\x00")
-		rows, headers, err := k.conn.readTableRows(ctx, schema, table, cap)
+		rows, headers, pages, err := k.conn.readTableRowsView(ctx, schema, table, cap, true)
 		if err != nil {
 			if o.Err == "" {
 				o.Err = table + "：" + firstLine(err.Error())
@@ -115,6 +115,23 @@ func runMultiExport(ctx context.Context, k multiExportKey) (multiExportOutcome, 
 			continue
 		}
 		res := &resultView{Columns: headers, Rows: rows}
+		// The engine's facts and the BLOB bytes ride the combined view: pages
+		// arrive with per-page row indices, so each page's keys shift to its
+		// position in the flattened result (the key is row*1000+column).
+		if len(pages) > 0 {
+			res.Dialect = pages[0].Dialect
+			res.NoBackslashEscapes = pages[0].NoBackslashEscapes
+		}
+		offset := 0
+		for _, p := range pages {
+			for key, b := range p.Blobs {
+				if res.Blobs == nil {
+					res.Blobs = map[int][]byte{}
+				}
+				res.Blobs[(key/1000+offset)*1000+key%1000] = b
+			}
+			offset += len(p.Rows)
+		}
 		name := multiExportName(k.kind, schema, table)
 		path := filepath.Join(k.dir, name)
 		data, err := renderExport(k.kind, res, table)
