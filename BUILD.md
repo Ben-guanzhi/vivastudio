@@ -59,7 +59,8 @@ cd D:\tools\db\vivastudio
 脚本先跑四道验证，再依次构建主程序、插件，打包，并**检查 zip 里两个 exe 齐备**——缺插件的包能构建成功，却连不上 SQLite 以外的任何引擎。分步命令是：
 
 ```powershell
-# 0. 验证（与 CI 同一份跳过名单：三个剪贴板测试在无头环境不稳定）
+# 0. 验证（与 CI 同一份跳过名单：五个剪贴板测试在无头环境不稳定，见下方「已知
+#    环境性 flake」一段的逐个名单——这里的注释曾写“三个”而命令跳五个，2026-12-17 更正）
 go build ./... ; go vet ./... ; go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder" ./...
 ```
@@ -148,6 +149,13 @@ go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .
 > 操作系统剪贴板，在部分 Windows 会话里会出现写后读竞态（读到上一次复制的内容，
 > 甚至 `Access is denied`；偶发失败，单跑又通过）。这与项目的 UI/逻辑代码无关；重跑即可。
 > 新增模块（P1/P2）的单测均独立通过。
+>
+> **2026-12-17 两组独立样本坐实了“偶发”**（同一命令、同一份代码、紧挨着跑）：
+> 样本 A（3 轮）`FAIL TestCopySelectedRowOnly`(27.4s) → `ok 26.4s` → `FAIL` 同名(26.8s)；
+> 样本 B（14 轮）8 红 6 绿，`TestCopyResultAsKinds` 与 `TestCopySelectedRowOnly` 各出现
+> 多次，**有一轮同时红两个**。所以：这五个里的**任意一个**都可能单独或同时红，
+> 报在这五个之内按竞态处理，**报在这五个之外才当真缺陷查**。完整判据与样本来源见
+> `CLAUDE.md` 的 DoD 节（名单以 `ci.yml` 为权威源）。
 
 - **偏好设置**：工具栏 ⚙ 打开"偏好设置"对话框（`prefs_ui.go`）：深色主题、启动时显示高亮视图、语言、每页行数、写防护档位、清目录缓存；所有项即改即存，无独立保存步骤。
 - **会话管理**：新"会话"页（`sessions.go` / `sessions_ui.go`）列出当前连接的其他会话（MySQL `information_schema.processlist`、PG `pg_stat_activity`、MSSQL `sys.dm_exec_sessions`、Oracle `v$session`），支持两段确认结束会话（`KILL` / `pg_terminate_backend` / `ALTER SYSTEM KILL SESSION`）；SQLite 无会话模型、DM 未接入，显式提示原因。
