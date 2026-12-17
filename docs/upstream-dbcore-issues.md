@@ -7,9 +7,11 @@
 - 内核版本：`github.com/Ben-guanzhi/dbcore v0.21.0`（go.mod）
 - 发现途径：vivastudio 的 MSSQL/Oracle/DM8 同步与 DDL 端到端真机验证（2026-12-15，
   SQL Server 2022 CU27 / Oracle Free 23 / DM8 20241022 / PostgreSQL 16 / MySQL 8.4，
-  全部为 WSL Docker 容器，记录见 BUILD.md 修复日志）
-- 三条的共同点：**内核侧的既有测试都抓不到**——一条被测试夹具自身的假设遮住，
-  一条是纯文本断言从不碰真服务器，一条是协议层缺口而底层驱动明明实现了能力。
+  全部为 WSL Docker 容器，记录见 BUILD.md 修复日志）；
+  缺陷 5 来自 Trino 476 的非 memory connector 探测（2026-12-17，tpch/tpcds catalog）
+- 共同点：**内核侧的既有测试都抓不到**——一条被测试夹具自身的假设遮住，
+  一条是纯文本断言从不碰真服务器（缺陷 2 与 5 都是这一种），一条是协议层缺口
+  而底层驱动明明实现了能力（缺陷 3），一条是两条线不对称（缺陷 4）。
 
 | # | 缺陷 | 内核位置 | 严重度 | 状态 | 移除条件 |
 |---|---|---|---|---|---|
@@ -17,6 +19,7 @@
 | 2 | MSSQL 上报的 nchar/nvarchar 长度被折半 | `mssql/mssql.go:502` | 高 | 待提交 | 同上；撤掉 `ddl_live_test.go` 中"目录长度折半"的说明 |
 | 3 | 插件连接一律读不到索引与外键（协议无通道，底层驱动明明实现了） | `plugindriver/conndriver.go:404-412` | 中高 | 待提交 | 内核补 `viva.indexes` / `viva.foreignkeys` 通道（或 bless 宿主侧等价方案）后，结构页两页签恢复，撤掉 BUILD.md 对应条目 |
 | 4 | 连接态线协议不携带 schema，导致把空名解析不到默认作用域的引擎目录恒为空（**宿主已自行绕过**，此处仍建议内核改进） | `plugindriver/conndriver.go:387`、`connproto.go:104-112` | 中（宿主可绕） | 待提交 | 内核在两处请求里带上调用方传入的 schema，宿主侧 `catalogScope` 的替代逻辑即可删除 |
+| 5 | 浏览路径的线协议没有翻页腿，且 Trino 方言的 `LIMIT n OFFSET m` 服务器根本不接受——**翻页在插件引擎上静默重复第一页** | `plugindriver/connproto.go:163-171`、`trino/dialect.go:36-44` | **高** | 待提交 | 内核给 `ConnBrowseParams` 加 page/offset、Trino 方言改渲染 `OFFSET n ROWS FETCH FIRST m ROWS ONLY`；随后 `trino_paging_live_test.go` 的第二条翻成正向断言 |
 
 ---
 
@@ -273,7 +276,92 @@ func (c *Conn) ListForeignKeys(ctx context.Context, schema, table string) ([]dbc
 
 ---
 
-## 提交时的附注（四条共用）
+## 缺陷 5：浏览路径没有翻页腿，且 Trino 方言的分页语法服务器不接受
+
+**英文标题**：The browse wire carries no page/offset, so paging silently re-reads page 1 — and Trino's dialect renders a LIMIT/OFFSET form its own parser rejects
+
+**严重级别：高**。这是本轮（2026-12-17，Trino 476 真机）查出的最严重一条：它**不报错**。
+用户点第二页，网格显示的是与第一页完全相同的行，界面没有任何异常提示。
+
+### 两个独立的缺陷叠在一起
+
+**其一：线协议里没有翻页这条腿。** `plugindriver/connproto.go:163-171` 的 `ConnBrowseParams`
+只有 `{connId, table, limit, filter, sort, after}`——**没有 page，也没有 offset**。
+`conndriver.go:419-455` 的宿主侧构造因此无处安放 `req.Page`；插件端
+（`vivastudio/cmd/viva-sqlplugin/main.go` 的 `MethodConnBrowse` handler）只能把 `Page` 恒当 1，
+仅在收到 keyset cursor 且恰有一个排序键时才设 2：
+
+```go
+// The kernel suppresses OFFSET when a keyset cursor is applicable, so
+// Page=2 with a single After+Sort is exactly the continuation request.
+if len(r.After) > 0 && len(r.Sort) == 1 {
+	r.Page = 2
+}
+res, err := sqlD.BrowseRows(ctx, s.scopeOf(req), p.Table, r)
+```
+
+于是**没有排序键、或排序键多于一个**的翻页请求，全部落到第一页。实测（Trino 476，
+`tpch.tiny.nation` 25 行，每页 5 行）：
+
+| 请求 | 结果 |
+|---|---|
+| page 1（无排序） | 5 行，first=`0` |
+| page 2（无排序） | **5 行，first=`0`** ← 与第一页逐行相同，且 `err == nil` |
+| page 3（无排序） | 5 行，first=`0` |
+
+三页共 5 个不同行（应为 15）。
+
+**其二：即便插件端把 Page 传对了，Trino 方言也会生成服务器拒绝的语句。**
+`trino/dialect.go:36-44` 的 `LimitOffset` 渲染 `LIMIT %d OFFSET %d`，而 Trino 476 实测：
+
+| 语句形态 | 结果 |
+|---|---|
+| `ORDER BY x LIMIT 3 OFFSET 3` | ❌ `mismatched input 'OFFSET'. Expecting: <EOF>` |
+| `ORDER BY x LIMIT ALL OFFSET 3` | ❌ 同上 |
+| `ORDER BY x LIMIT 3, 3` | ❌ `mismatched input ','` |
+| `ORDER BY x OFFSET 3` | ✅ 返回 3 之后的全部 |
+| `ORDER BY x OFFSET 3 ROWS FETCH FIRST 3 ROWS ONLY` | ✅ **正确的分页形态** |
+
+带排序键走 keyset 那条腿时同样撞上它：page 1 拿到 `0..4`，page 2 服务器直接答
+`line 1:71: mismatched input 'OFFSET'`——即 **keyset 只在引擎不退回 OFFSET 时才有救**，
+而 Trino 的 tpch connector 走的是后者。
+
+### 为什么既有测试抓不到
+
+- `trino/trino_test.go:131` 断言的正是 `"LIMIT 10 OFFSET 10"` 这个**错误**形态——纯文本断言，
+  从不连服务器（与缺陷 2 的 `TestSqlTypeExprUnicodeLengthHalved` 同一种把错误锁死的写法）；
+- 宿主侧的既有 Trino live 测试（`trino_live_test.go`）只读目录与 `SELECT 1`，**从不翻页**；
+- 插件协议的假插件回放测试用固定帧，不产生第二页请求。
+
+### 建议修复
+
+1. `ConnBrowseParams` 加 `Page int` / `Offset int`（`omitempty`，旧插件忽略未知字段仍可工作），
+   宿主侧 `BrowseRows` 把 `req.Page` 与算出的 offset 填进去；插件端 handler 透传，
+   **不再用 `len(r.After) > 0` 反推 Page**；
+2. `TrinoDialect.LimitOffset` 改为渲染 `OFFSET %d [ROWS] FETCH FIRST %d ROWS ONLY`，
+   并把 `trino_test.go` 的断言从 `LIMIT 10 OFFSET 10` 改为新形态；
+3. 更根本的一条：**协议层不该让「翻页」依赖调用方是否给了 keyset cursor**。现在这个隐含耦合
+   （有 cursor 才算第二页）是把两个正交概念塞进一个字段造成的。
+
+### 对宿主（vivastudio）的影响面
+
+- **所有走插件的引擎**（PG/MySQL/MSSQL/Oracle/DM8/Mongo/CH/DuckDB/Trino）的网格翻页：
+  无排序键时第二页起重复第一页；Trino 额外因方言语法被服务器拒。
+- 内置 SQLite 连接不受影响（它走语句态 `BrowseRows`，offset 正常）。
+- 整库同步与导出走 `readTableRows` 的分页循环，因此**同样受影响**：源表超过一页时
+  会反复读到第一页的内容。此前未单独复现该路径，此处按代码路径推断并标注。
+
+### 宿主侧已修的部分（与本条分开）
+
+浏览路径此前还把 schema 硬编码成 `""`（`ConnBrowseParams` 没有该字段），Trino 因此**每一页都失败**
+（`tableRef("", "nation")` 渲染出 `""."nation"`，解析器报 `Zero-length delimited identifier
+not allowed`）。这与缺陷 4 同根，修法也一致：handler 改用该连接自己的 `catalogScope`。
+该修法已落地并有回归证明（`trino_paging_live_test.go` 的 `TestTrinoLiveBrowseFirstPage`）——
+它是**缺陷 4 的第三处表现**，不是本条的一部分；本条讲的是翻页。
+
+---
+
+## 提交时的附注（五条共用）
 
 - 四条都在 vivastudio 的真机验证中被发现。缺陷 1 与 3 宿主按"诚实降级"处理并在测试里记录，
   **未做绕过**（能力在内核，硬绕等于把方言知识搬出内核）；缺陷 2 宿主**无法**自愈

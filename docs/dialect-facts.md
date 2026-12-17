@@ -120,12 +120,65 @@
 - 插件连接的 `ListIndexes` / `ListForeignKeys` 恒返回 `ErrNotSupported`
   （索引/外键页签在插件引擎上是空的）→ 属内核侧待修，见 issues 文件。
 
+## 8.1 Trino 的 connector 能力分层（2026-12-17 真机实测，Trino 476）
+
+**`memory` 不是 Trino 的代表，它只是能写的那一个。** 同一台 coordinator 上
+`SHOW CATALOGS` → jmx / memory / system / tpcds / tpch，逐能力实测：
+
+| 能力 | `memory` | `tpch` / `tpcds` |
+|---|---|---|
+| `SHOW SCHEMAS` / `SHOW TABLES` / `SHOW COLUMNS` | ✅ | ✅ |
+| `information_schema.columns` / `.tables` | ✅ | ✅ |
+| `information_schema.table_constraints` | ✅ | ❌ **该表不存在** |
+| 读数据（SELECT / WHERE / ORDER BY / LIMIT） | ✅ | ✅ |
+| `CREATE TABLE` | ✅ | ❌ `This connector does not support creating tables` |
+| `INSERT` | ✅ | ❌ `This connector does not support inserts` |
+| `DROP TABLE` | ✅ | ❌ `This connector does not support dropping tables` |
+| `ALTER COLUMN … SET DATA TYPE` | ❌ `does not support setting column types` | 未测 |
+
+所以「Trino 支不支持 X」**没有单一答案**：读路径全 catalog 一致，写路径逐 connector 而定。
+客户端不得为 Trino 造任何「写一定能成」的假定；connector 的拒绍按原样呈现（既有做法），
+不造替代形态。
+
+**列类型原样报告**（与既有结论一致，非 memory 上也成立）：`bigint` / `varchar(25)` /
+`char(16)` / `date` / `integer` / `double`。注意 tpch 的 `lineitem` 里价格列是 `double`
+而不是 decimal——这是该 connector 自己的选型，不是驱动归一。
+
+**`information_schema` 里没有约束目录**：非 memory connector 上只有
+`applicable_roles / columns / enabled_roles / roles / schemata / table_privileges / tables / views`
+——没有 `table_constraints`。这与「Trino 不建模主键」互相印证。
+
+## 8.2 Trino 的分页语法（`LIMIT m OFFSET n` 不存在）
+
+⚠️ 容易按其它引擎的习惯写错。Trino 476 实测：
+
+| 写法 | 结果 |
+|---|---|
+| `ORDER BY x LIMIT 3` | ✅ 第一页 |
+| `ORDER BY x LIMIT 3 OFFSET 3` | ❌ `mismatched input 'OFFSET'. Expecting: <EOF>` |
+| `ORDER BY x LIMIT ALL OFFSET 3` | ❌ 同上 |
+| `ORDER BY x LIMIT 3, 3` | ❌ `mismatched input ','` |
+| `ORDER BY x OFFSET 3` | ✅ 返回 3 之后的全部 |
+| `ORDER BY x OFFSET 3 ROWS FETCH FIRST 3 ROWS ONLY` | ✅ **正确的分页形态** |
+
+即：**Trino 用 `OFFSET … FETCH FIRST …`，不用 `LIMIT … OFFSET …`**。写成后者时错误
+发生在解析器而非执行期，所以报错位置指着 `OFFSET` 那个词。
+
+现状：内核 `trino/dialect.go:43` 渲染的正是 `LIMIT %d OFFSET %d`，且它的 `trino_test.go:131`
+把这个错形态钉成了回归目标。叠加「浏览线协议没有翻页腿」，实际后果是**插件引擎的
+翻页静默重复第一页**（不报错）——见 `docs/upstream-dbcore-issues.md` 缺陷 5，
+本客户端无法修，已登记。
+
 ## 9. 待验证（不许当事实用）
 - [x] ~~PostgreSQL / MySQL / SQL Server / Oracle 的会话视图与 kill 语句~~ → 见 §7 / §7.1（2026-12-17 实测）
 - [x] ~~ClickHouse（`system.processes`）与 Trino（`system.runtime.queries`）的会话视图与 kill~~
       → 见 §7 / §7.2（2026-12-17 实测，两款引擎已接入 `sessionListSQL`/`killSessionSQL`）
-- [ ] Trino 除 `memory` 外的 connector 行为
+- [x] ~~Trino 除 `memory` 外的 connector 行为~~ → 见 §8.1（2026-12-17 实测 tpch/tpcds：
+      读全通、写全拒、无 `table_constraints`）；分页语法另立 §8.2
 - [ ] Trino / ClickHouse 的「主键」与 `ORDER BY` 语义差异，是否需在向导里区分
+      （Trino 侧已有结论：无 `PRIMARY KEY` 语法、`information_schema` 也无约束目录，
+      故向导的「主键」勾选在它上按 `keyClauseSupported` 隐藏，不是缺文案；
+      待补的是 ClickHouse 的排序键与「主键」的差异是否要分开表达）
 - [x] ~~MSSQL nvarchar 长度折半的具体触发条件（属内核缺陷 2）~~ → 2026-12-17 真机实测：
       **对所有定长 `nchar`/`nvarchar`（非 `max`）生效**。`INFORMATION_SCHEMA.COLUMNS.CHARACTER_MAXIMUM_LENGTH`
       已是字符数（nvarchar(200)→200、nchar(20)→20），内核却 `/2` 当成字节 → 读成

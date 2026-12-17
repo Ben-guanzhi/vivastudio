@@ -412,7 +412,15 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		if len(r.After) > 0 && len(r.Sort) == 1 {
 			r.Page = 2
 		}
-		res, err := sqlD.BrowseRows(ctx, "", p.Table, r)
+		// The scope rides the connection, not the wire: ConnBrowseParams has no
+		// schema field (dbcore/plugindriver/connproto.go), so the host's schema
+		// argument never arrives. Pass the connection's own scope instead of "":
+		// Trino is the engine that cannot tolerate an empty one — tableRef renders
+		// ""."nation" and the parser rejects it with "Zero-length delimited
+		// identifier" — so browsing a Trino table failed on every page. The other
+		// engines resolve an empty scope themselves, and catalogScope returns ""
+		// for them, so this changes nothing where it already worked.
+		res, err := sqlD.BrowseRows(ctx, s.scopeOf(req), p.Table, r)
 		if err != nil {
 			fail(err)
 			return

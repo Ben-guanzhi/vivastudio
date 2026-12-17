@@ -24,7 +24,7 @@ DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明
 「复刻计划实施」与 P0/P1/P2 各节。能力矩阵与差距分类见
 `docs/dbeaver-ce-gap-analysis.md` §3 与 §10.2（结论：可做的已做完，剩余按阻塞原因分三类）。
 
-## M9 · 市场安装链落地 —— ✅ 代码完成（2026-12-17），**待提交**
+## M9 · 市场安装链落地 —— ✅ 完成（2026-12-17），**已提交**
 
 来源：BUILD.md 2026-12-15 已知限制②。
 
@@ -36,7 +36,11 @@ DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明
 - [x] i18n 覆盖清单 +3 文件
 
 验收：`plugintrust_test.go` 8 个测试（真 Ed25519 端到端、真 conformance 门禁、越界零残留）。
-**收尾动作**：把 12-15/12-16/12-17 三批按 BUILD.md 分节切成 5 个 commit 提交。
+**收尾动作（已完成）**：原计划切成 5 个 commit，实际只能切成 2 个——`app.go` 同时含
+绑定批与 M13 市场批的调用点，按文件切分会产出**不可编译的中间态**（已实测：
+第一版切法里的 commit `dc380b7` 编译失败，报 `undefined: catalogLanding` /
+`undefined: pluginTrust`）。现为 `58a6336`（docs）+ `fd17b81`（代码），两个提交
+各自 `go build` 通过。教训记下：**分批提交必须逐个验证可编译，不能只按文件分组**。
 
 ## M10 · 八引擎真机回归复跑 —— ✅ 完成（2026-12-17，25 项 live 全绿，9 台引擎）
 
@@ -169,7 +173,7 @@ DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明
 
 验收：一次目录读取只发一个请求（httptest 计数断言）；信任决策成文进 `docs/plugin-market.md`。
 
-## M14 · 方言事实补全 —— 🟡 进行中（2026-12-17 完成首批：会话视图与 kill）
+## M14 · 方言事实补全 —— 🟡 进行中（2026-12-17：首批会话/kill + connector 分层与分页语法）
 
 来源：`docs/dialect-facts.md` §9「待验证」（不许当事实用）。
 
@@ -187,8 +191,17 @@ DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明
       长度为正整数的定长 `nchar`/`nvarchar` 生效（`nvarchar(200)`→`nvarchar(100)`、
       `nchar(20)`→`nchar(10)`）；`nvarchar(max)` 与 `varchar` 不折。回填
       `dialect-facts.md` §9 与 `upstream-dbcore-issues.md` 缺陷 2「触发条件」小节。
-- [ ] Trino 除 `memory` 外的 connector（Hive/Iceberg）行为；Trino/ClickHouse 主键与 `ORDER BY`
-      语义是否需在向导区分（需另起 connector 或更多真机数据）
+- [x] Trino 除 `memory` 外的 connector 行为 → **2026-12-17 真机实测**（tpch / tpcds）：
+      读路径全 catalog 一致，**写路径逐 connector 而定**（tpch/tpcds 的 CREATE/INSERT/DROP
+      全拒，memory 全通）；非 memory 的 `information_schema` 里**没有** `table_constraints`。
+      回填 `dialect-facts.md` §8.1。**探测顺带查出两个缺陷**：① 插件的浏览 handler 把
+      schema 硬编码成空串（Trino 每一页都失败）——已修，有回归证明；
+      ② **浏览线协议没有翻页腿，翻页静默重复第一页**（不报错）——属内核，登记为
+      缺陷 5，客户端不绕过。另测出 Trino 的分页是 `OFFSET n ROWS FETCH FIRST m ROWS ONLY`，
+      内核渲染的 `LIMIT m OFFSET n` 被解析器拒（§8.2）。
+- [ ] Trino / ClickHouse 的「主键」与 `ORDER BY` 语义是否需在向导区分
+      （Trino 侧已有结论：无 `PRIMARY KEY` 语法、无约束目录 → 按 `keyClauseSupported`
+      隐藏勾选，不是缺文案；**待补的是 ClickHouse 排序键与“主键”的差异**）
 
 验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
 
@@ -205,6 +218,11 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
 
 ## 新发现待归位
 
+- **插件引擎的翻页静默重复第一页**（2026-12-17 发现，不报错）：`ConnBrowseParams` 没有
+  page/offset 字段，插件端把 Page 恒当 1。影响面包括**整库同步与导出的分页循环**
+  （它们走 `readTableRows`）——源表超过一页时会反复读到第一页。
+  已登记为内核缺陷 5（`docs/upstream-dbcore-issues.md`），但**导出/同步路径的端到端
+  复现未做**，只按代码路径推断——待做一次多页源表的同步实测，确认影响面属实。
 - 工作区根目录 09:21 生成的 `vivastudio.exe` 权限拒绝写入，`go build ./...` 的产物拷贝步骤因此
   失败（编译本身正常，写 `build\` 正常）。属环境残留，待清理后复验。
  - ~~**一次未复现的红**：11:2x 那轮全套报 FAIL 且耗时 126.6s~~ → **已归因**：就是 M10
