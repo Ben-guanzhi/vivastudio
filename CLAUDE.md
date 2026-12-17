@@ -28,7 +28,7 @@ UI 框架在 `viva-local/`（go.mod replace，改动须留 README）。
 go build ./... && go vet ./...
 go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .   # 版本以 CI 锁的为准
 
-# 判绿用这条（剪贴板竞态的 skip 原因与三轮实测见下；名单以 ci.yml 为准）
+# 判绿用这条（剪贴板竞态的 skip 原因与两组实测见下；名单以 ci.yml 为准）
 go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder" ./...
 
 (cd cmd/viva-sqlplugin && GOWORK=off go vet ./... && GOWORK=off go test -count=1 ./...)
@@ -40,12 +40,18 @@ go.mod，根目录的 `go test ./...` **永远进不去它**，所以最后那�
 `TestCopyTableName` / `TestCopySelectedRowOnly` / `TestCopyResultAsClipboard` /
 `TestCopyResultAsKinds` / `TestSortThenCopyMatchesDisplayOrder`
 直接读写操作系统剪贴板，在无头/高负载环境下有写后读竞态（读到上一次复制的内容，
-甚至 `Access is denied`），**单跑又通过**。2026-12-17 连续三轮裸 `go test -count=1 ./...`
-实测：第 1 轮 `--- FAIL: TestCopySelectedRowOnly`（`27.4s`）、第 2 轮 `ok 26.4s`、
-第 3 轮又是 `--- FAIL: TestCopySelectedRowOnly`（`26.8s`）——**红→绿→红，同一命令、同一份
-代码、紧挨着的三轮**，所以它是环境竞态，不是真缺陷。
-三轮里报的**都是同一个测试**，这一点也有用：若某轮报的是其它测试，先当真缺陷查，
-别往这五个里归。
+甚至 `Access is denied`），**单跑又通过**。2026-12-17 同一命令、同一份代码、紧挨着跑的
+**两组独立样本都红绿交替**（所以它是环境竞态，不是真缺陷）：
+
+- 样本 A（3 轮）：`FAIL TestCopySelectedRowOnly`（`27.4s`）→ `ok 26.4s` →
+  `FAIL TestCopySelectedRowOnly`（`26.8s`）。
+- 样本 B（14 轮）：8 红 6 绿；`TestCopyResultAsKinds` 与 `TestCopySelectedRowOnly`
+  各出现多次，**有一轮同时红两个**。
+
+这五个里的**任意一个**都可能单独或同时红，所以报在这五个之内就按竞态处理；
+**报在这五个之外**才当真缺陷查，别往这五个里归——否则这张 skip 名单会变成新的假绿
+入口（铁律一）。反过来说，不要因为“报的不是 `TestCopySelectedRowOnly`”就怀疑
+名单——样本 B 里它只占一半。
 
 判绿的名单**以 `ci.yml` 为权威源**（它同时用于 `-skip` 与 `-race` 两个步骤），本文件只是引用。
 `BUILD.md` 与 `build-release.ps1` 已与之对齐。**不再往第三处复制这份名单**：历史上分叉过
