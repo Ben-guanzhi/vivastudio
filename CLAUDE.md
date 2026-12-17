@@ -24,11 +24,34 @@ UI 框架在 `viva-local/`（go.mod replace，改动须留 README）。
 
 ## DoD
 ```bash
+# 前两条无条件全绿。
 go build ./... && go vet ./...
 go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .   # 版本以 CI 锁的为准
-go test -count=1 ./...
+
+# 判绿用这条（剪贴板竞态的 skip 原因与三轮实测见下；名单以 ci.yml 为准）
+go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder" ./...
+
 (cd cmd/viva-sqlplugin && GOWORK=off go vet ./... && GOWORK=off go test -count=1 ./...)
 ```
+裸 `go test -count=1 ./...` 也会跑，但它不是判绿依据（下面有实测）。插件 module 是独立的
+go.mod，根目录的 `go test ./...` **永远进不去它**，所以最后那行不是重复，是必需。
+
+**五个剪贴板测试可以 skip，但它们不是“可忽略的失败”**：
+`TestCopyTableName` / `TestCopySelectedRowOnly` / `TestCopyResultAsClipboard` /
+`TestCopyResultAsKinds` / `TestSortThenCopyMatchesDisplayOrder`
+直接读写操作系统剪贴板，在无头/高负载环境下有写后读竞态（读到上一次复制的内容，
+甚至 `Access is denied`），**单跑又通过**。2026-12-17 连续三轮裸 `go test -count=1 ./...`
+实测：第 1 轮 `--- FAIL: TestCopySelectedRowOnly`（`27.4s`）、第 2 轮 `ok 26.4s`、
+第 3 轮又是 `--- FAIL: TestCopySelectedRowOnly`（`26.8s`）——**红→绿→红，同一命令、同一份
+代码、紧挨着的三轮**，所以它是环境竞态，不是真缺陷。
+三轮里报的**都是同一个测试**，这一点也有用：若某轮报的是其它测试，先当真缺陷查，
+别往这五个里归。
+
+判绿的名单**以 `ci.yml` 为权威源**（它同时用于 `-skip` 与 `-race` 两个步骤），本文件只是引用。
+`BUILD.md` 与 `build-release.ps1` 已与之对齐。**不再往第三处复制这份名单**：历史上分叉过
+（`build-release.ps1` 曾只跳 3 个、CI 跳 5 个），那时发布构建与 CI 不再等价。若名单变了，
+改 `ci.yml` 并同步本文件与 `BUILD.md`，而不是新增一份。
+
 live 测试默认 skip；布防方式与变量名以代码里的 `os.Getenv` 为准，别凭记忆写。
 交付必须含：改动文件 / 测试数量变化 / 真机证据 / **已知限制与未做清单**。
 
