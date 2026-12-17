@@ -1,0 +1,217 @@
+# VivaStudio 里程碑（Roadmap）
+
+**状态**：2026-12-17 建档。建档原因：本文件此前是 **0 字节**，而 `CLAUDE.md` 要求
+「里程碑明细见 docs/roadmap.md：按序推进，不跨里程碑顺手实现」——没有它，"按序"无从判定。
+**内容全部来自既有记录**（BUILD.md 各批「已知限制」、`docs/dbeaver-ce-gap-analysis.md` §10.2、
+`docs/upstream-dbcore-issues.md`、`docs/dialect-facts.md` §9、`docs/upstream-viva-prs.md`），
+不新增任何未经确认的范围。改动本文需说明来源条目。
+
+## 读法与纪律
+
+- **按序推进**：一次只做一个里程碑；顺手发现的缺陷记进本文末尾「新发现待归位」，不当场改。
+- **验收必须可证伪**：每个里程碑给出「什么算绿」，且绿必须是**读回数据库/读回真实响应**，
+  不接受"断言没失败"（铁律一）。
+- **真机优先**：引擎配方（会话视图、kill、EXPLAIN、类型映射）一律先探测后接线，
+  探针测完即删，结论回填 `docs/dialect-facts.md`（铁律四）。
+- **内核缺陷不绕过**：定位到 dbcore 的问题只登记 `docs/upstream-dbcore-issues.md`（铁律五）。
+- **每批交付四件套**：改动文件 / 测试数量变化 / 真机或端到端证据 / 已知限制与未做清单。
+- **布防方式以代码为准**：live 门禁用 `os.Getenv` 与标记文件（现为 `build/.ddl-live`），
+  别凭记忆写变量名。
+
+## 已完成（M0–M8）
+
+DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明细见 BUILD.md 的
+「复刻计划实施」与 P0/P1/P2 各节。能力矩阵与差距分类见
+`docs/dbeaver-ce-gap-analysis.md` §3 与 §10.2（结论：可做的已做完，剩余按阻塞原因分三类）。
+
+## M9 · 市场安装链落地 —— ✅ 代码完成（2026-12-17），**待提交**
+
+来源：BUILD.md 2026-12-15 已知限制②。
+
+- [x] 落盘名路径穿越拒绝（解析期 + 落点二次复核）
+- [x] market 形状 `engine` 归一，与 legacy 一致
+- [x] 兼容窗口从硬编码 `true` 改为 `settings.pluginRequireSignature`
+- [x] 信任根装配点落地（`plugintrust.go`），装配失败 fail-closed 且在下载之前
+- [x] `directoryDigest` 更正为「客户端不可复算」并如实标注
+- [x] i18n 覆盖清单 +3 文件
+
+验收：`plugintrust_test.go` 8 个测试（真 Ed25519 端到端、真 conformance 门禁、越界零残留）。
+**收尾动作**：把 12-15/12-16/12-17 三批按 BUILD.md 分节切成 5 个 commit 提交。
+
+## M10 · 八引擎真机回归复跑 —— ✅ 完成（2026-12-17，25 项 live 全绿，9 台引擎）
+
+来源：BUILD.md 2026-12-16「八引擎真机回归（同日，欠账补齐）」——该批之后宿主又改了
+绑定/导出/DDL/树三层，live 套件至今**未再跑过**（`build/.ddl-live` 不存在，全部 skip）。
+
+1. 从 **Windows 侧真实建连**逐个确认端口可用（`Test-NetConnection` 会命中过期转发条目而误报可达）。
+2. 布防并复跑：`TestDDLLiveCreateTable` / `Sync` / `IndexRecipe` / `CommentRecipe` /
+   `DesignerAlter`（五引擎）+ `TestDDLLiveCatalogScopeThreeEngines` / `DesignerThreeEngines`
+   （DuckDB/ClickHouse/Trino）+ `TestDDLLiveSyncIntoTrino` + `dm_live_test` +
+   `oracle_plan_live_test` + `mongo_live_test` + `syncdb_cross_live_test`。
+3. 任一红项：先判定是引擎事实、客户端缺陷还是内核缺陷，分别回填事实表 / 修复 / 登记 issues。
+
+验收：live 全绿或每个红项都有归属结论；BUILD.md 记录服务器版本与实测输出。
+
+### M10 结果
+
+布防 → 跑 → 撤防闭环已完成；标记文件已删除并复验（未布防时相关套件回到 SKIP）。
+
+| 套件 | 结果 |
+|---|---|
+| `TestDDLLiveCreateTable` / `SyncToEachEngine` / `IndexRecipe` / `CommentRecipe` / `DesignerAlter` | 五引擎（MySQL 8.4 / SQL Server 2022 / Oracle Free 23 / DM8 20241022 / PostgreSQL 16）**全 PASS** |
+| `TestDDLLiveCatalogScopeThreeEngines` / `DesignerThreeEngines` / `SyncIntoTrino` | DuckDB / ClickHouse / Trino **全 PASS** |
+| `TestDMLive*`（Checks / Partitions / Sessions / Locks / KillSyntax / Monitor / Grants / Isolation） | DM8 **8/8 PASS** |
+| `TestOraclePlanLive` | **PASS**（图形化执行计划经真 Oracle 读回） |
+| `TestMongoLiveThroughThePlugin` / `TestClickHouseLive*` / `TestTrinoLive*` | **PASS** |
+| `TestSyncCrossPostgresToMySQL` | **PASS**（跨引擎同步 + 重跑去重） |
+| `TestBundledPlugin*` | **PASS** |
+
+### 本轮真发现的代码缺陷：两条「永久 skip」的 live 测试
+
+它们不报错、不失败，只是一直连不上——最容易被当成"已覆盖"：
+
+1. `oracle_plan_live_test.go` 写死 `Port: 1521` + 口令 `"oracle"`；真机容器发布在 **51521**、
+   口令是 `dbcore`。于是「Oracle 图形化执行计划」在真机在线的日子**也永远 skip**。
+   已改为 `VIVASTUDIO_LIVE_HOST` / `VIVASTUDIO_ORACLE_PORT` / `VIVASTUDIO_ORACLE_PWD` 可覆盖、
+   缺省对齐真机容器；仍连不上才 skip。
+2. `syncdb_cross_live_test.go` 写死 PG `5432` **且没有口令**；真机是 **55432** + 口令 `dbcore`。
+   跨引擎 PG→MySQL 同步因此同样从未真跑过。已改为环境变量优先、缺省对齐真机。
+
+### 环境侧结论（推翻旧推测）
+
+- 上一轮整片红**确认是环境**：WSL 发行版被空闲回收 → 9 个容器集体重启 →
+  `mysqld` 与 Trino `LifeCycleManager` 各走一遍 shutdown → 端口转发生效前全部拒连。
+- **不是内存压力**：15Gi 总 / 9.2Gi 空闲、Swap 0、`dmesg` 无 OOM。
+  与 BUILD.md 2026-12-15 的旧推测不同，已改记。
+- 有效对策：WSL 内挂 `sleep infinity` 常驻进程 + 等各服务自报就绪
+  （`pg_isready` / `mysqladmin ping` / `sqlcmd SELECT 1` / Trino `/v1/info`=200）→
+  8/8 端口从 Windows 侧全通，跑批 17–32s。
+- `viva-mongo` 曾 `Exited (0)` 44 小时，需 `docker start viva-mongo`；不影响其他引擎。
+
+### M10 中间记录（保留作反面证据）
+
+按上面的步骤布防跑了三轮，标记文件已删除（已复验：未布防时八个 `TestDDLLive*` 全部 SKIP，
+不会把红项留给下一次普通 `go test ./...`）。观测到的事实：
+
+- **容器 Up 但 `StartedAt` 同一个时刻**（`restart=unless-stopped` 集体拉起），
+  WSL 内 `free -h` 显示 15Gi 总 / 9.2Gi 空闲 / Swap 0 使用，`dmesg` 无 OOM 记录
+  ——**不是内存压力**，与 BUILD.md 2026-12-15 那条「WSL 内存压力」的旧推测不同。
+- **Windows→WSL 的 localhost 转发在分钟级闪断**：同一批端口一次探测 6/8 通（9000/5236/51433/53306/51521/8123），
+  下一轮 go 测试全部 `connectex: 目标机器拒绝`；改用 VM 地址 `172.31.5.209` 则**全部超时**（不可路由）。
+  已按 BUILD.md 的对策在 WSL 内挂 `sleep infinity` 常驻进程，仍然闪断。
+- **容器内的服务自己在重启循环**：`dbcore-mysql` 日志给出 `mysqld: Shutdown complete` 之后
+  entrypoint 又起一遍；`trino-probe` 日志给出 `LifeCycleManager Shutdown Hook … JVM is shutting down`
+  之后重新 `exec launcher run`。所以 MySQL 的 `mysqladmin ping` 报 socket 不存在、
+  Trino 的 `localhost:8080` curl 返回 000。
+- 唯一稳定通过的是不需要网络的 DuckDB 子用例（`TestDDLLiveCatalogScopeThreeEngines/duckdb`、
+  `TestDDLLiveDesignerThreeEngines/duckdb` 三轮均 PASS）。
+
+**当时的结论**：没有任何一项红是客户端代码的证据，**也不许把它当作通过**。
+后续处置见上面的「M10 结果」——环境弄稳后 25 项 live 全绿。
+
+## M11 · 内核四条缺陷推进 —— ⬜ 报告已成文，待提交上游（需另行授权）
+
+来源：`docs/upstream-dbcore-issues.md` 跟踪表（四条状态均为「待提交」）。
+
+- 缺陷 1 DM8 列目录 `ToUpper`（`dm/catalog.go:34-35`）
+- 缺陷 2 MSSQL nvarchar 长度折半（`mssql/mssql.go:502`）
+- 缺陷 3 插件连接 `ListIndexes`/`ListForeignKeys` 恒 `ErrNotSupported`（`plugindriver/conndriver.go:404-412`）
+- 缺陷 4 连接态线协议不带 schema（宿主已用 `catalogScope` 绕过，内核修好后删除该映射）
+
+验收：上游 issue 链接登记进表；内核发版后按各条「移除条件」清理宿主侧记录与测试注释。
+**边界**：dbcore 是兄弟仓库，改它超出本仓库授权范围。
+
+## M12 · i18n 分批扩清单 —— ✅ 完成（2026-12-17，非测试文件全部纳入）
+
+来源：BUILD.md 2026-12-15 已知限制③（覆盖清单外仍有约 48 个含 CJK 的源文件，
+`monitor.go` 的指标标签直接上屏不经 `tr()`）。
+
+**结果**：六批做完，**所有含 CJK 字面量的非测试源文件都已纳入门禁**（复核：清单外的
+非测试文件里，唯一剩下的缺口是 `aifix.go` 的一条空字符串 `""` —— 正则误匹配，已在
+门禁里跳过空串）。覆盖清单从 62 → **110 个文件**。
+
+| 批次 | 文件 | 补的词条 |
+|---|---|---|
+| 一 | 19 个「缺 0 条」文件（highlight/sessions/aiprivacy/aicommand/… ） | 0（本就齐，只是没入清单） |
+| 二 | 索引/外键/CHECK/建表/ER 导出/模板/连接存储 18 个 | 57 |
+| 三 | 快捷键名、SSH 错误、表设计器预览、注释编辑器 4 个 | 31 |
+| 四 | 代理隧道（SOCKS5/HTTP CONNECT）、VQB 反向解析 2 个 | 35 |
+| 五 | 导入格式解析（XLSX/JSON/XML）、**监控指标标签** 2 个 | 47 |
+| 六 | 连接层错误、CSV 导入、市场授权/结算面板 2 个 | 46 |
+
+**顺带修掉门禁自身的一个缺陷**：`TestTranslationCoverage` 的注释写着「Skip comments」，
+实现却在扫**整个文件**——注释里举的字符串会被当成缺词条的界面文案（`comment.go` 注释里
+的 `"订单表: it's tricky"` 就误报过），逼人把夹具样例塞进词典，正是假绿的反面。
+现在先剥 Go 注释再扫，并新增 `TestStripGoComments` 六条自测钉住两个方向
+（注释里的引号不参与扫描；字符串里的 `//`、转义 `\"`、反引号里的注释符都要原样保留）。
+
+验收：`TestTranslationCoverage` 每次入清单后立即跑绿；**没有为过门禁删过任何文案**。
+剩余未覆盖的全是 `_test.go` 里的夹具数据（测试输入不是界面文案，不应进词典）。
+
+**2026-12-17 后续（遗留③）**：`monitor_ui.go` 的指标标签此前直接 `ui.Text(c, metric.Label)`
+没过 `tr()`——词条补了也用不上。已改为 `tr(metric.Label)` 并加
+`TestMonitorMetricLabelsAreTranslated`（983→984）。曾尝试写一条通行的「有没有过 tr()」
+门禁：跑出 297 条，抽查确认多是 `fmt.Errorf` 错误文案与变量实参，噪声过大，**已删除**，
+结论记在 BUILD.md。其余渲染处未系统排查。
+
+## M13 · 市场收尾：单请求合并与信任引导 —— 🟡 单请求合并已完成；信任引导待产品决策
+
+来源：BUILD.md 2026-12-15 限制④ + M9 已知限制①④。
+
+- [x] `plugCat` / `plugExt` 合并为一次 GET。**做法不是加共享缓存，而是让一次读取带回两半**
+      （`catalogLanding{plugins, extensions}`）：一个 effect、一次请求，两半在同一个结果里
+      落地，天然同进同退，也不会出现「插件列表已刷新、扩展还是旧的」的半新半旧状态。
+      `plugExtKey`/`plugExt` 两个字段删除，`page.go` 少一处 effect 声明。
+      新增断言：httptest 计数**必须恰好 1 次**；并验证过旧形态会数到 2，所以这条断言抓得住回归。
+      与实现不符的旧注释一并删除。
+- [ ] 信任引导策略决定（**属产品决策，需你拍板**）：是否内置发行方公钥、
+      是否提供「首次下载即抓取并核对 `sbom.uri`」的选项。
+
+验收：一次目录读取只发一个请求（httptest 计数断言）；信任决策成文进 `docs/plugin-market.md`。
+
+## M14 · 方言事实补全 —— 🟡 进行中（2026-12-17 完成首批：会话视图与 kill）
+
+来源：`docs/dialect-facts.md` §9「待验证」（不许当事实用）。
+
+- [x] PostgreSQL / MySQL / SQL Server / Oracle 四家的**会话视图与 kill 语句**真机探测并回填
+      （`docs/dialect-facts.md` §7 / §7.1）。**探针顺带查出一个真缺陷并已修**：会话页把服务器
+      自己的后台进程也列了出来（PG 5 行、Oracle 83 行里绝大多数），且它们的 NULL 列显示成 `␀`。
+      修法：PG 加 `backend_type = 'client backend'`、Oracle 加 `TYPE = 'USER'` 并格式化
+      `logon_time`；新增 `TestSessionListExcludesServerBackgroundProcesses`（979→980）。
+- [x] ClickHouse（`system.processes`）与 Trino（`system.runtime.queries`）的会话视图与 kill
+      真机探测并**接入**（`docs/dialect-facts.md` §7 / §7.2）。关键事实：ClickHouse 没有连接级
+      会话、只有运行中的查询；Trino 的 `system.runtime.queries` 含全部历史（实测 52 行 vs
+      1 行 RUNNING），必须按 state 过滤。ClickHouse 对不存在的 query_id **返回成功**，
+      所以「没报错」不等于「kill 到了」。新增 2 个测试（980→982）。
+- [x] MSSQL nvarchar 折半的触发条件（与 M11 缺陷 2 同源）→ **2026-12-17 真机实测**：对所有
+      长度为正整数的定长 `nchar`/`nvarchar` 生效（`nvarchar(200)`→`nvarchar(100)`、
+      `nchar(20)`→`nchar(10)`）；`nvarchar(max)` 与 `varchar` 不折。回填
+      `dialect-facts.md` §9 与 `upstream-dbcore-issues.md` 缺陷 2「触发条件」小节。
+- [ ] Trino 除 `memory` 外的 connector（Hive/Iceberg）行为；Trino/ClickHouse 主键与 `ORDER BY`
+      语义是否需在向导区分（需另起 connector 或更多真机数据）
+
+验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
+
+## M15 · viva 上游 PR 推进 —— ⬜ 四项均「待提交」
+
+来源：`docs/upstream-viva-prs.md`（PaintLine / TableRowTinter / HeaderTooltips+Hint /
+EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本后重新应用；
+**没有实际 PR 链接的项不得标记完成**。
+
+## 非目标（沿用差距分析 §6）
+
+Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、PL/SQL 与 T-SQL 调试器、
+像素级视觉复刻。
+
+## 新发现待归位
+
+- 工作区根目录 09:21 生成的 `vivastudio.exe` 权限拒绝写入，`go build ./...` 的产物拷贝步骤因此
+  失败（编译本身正常，写 `build\` 正常）。属环境残留，待清理后复验。
+ - ~~**一次未复现的红**：11:2x 那轮全套报 FAIL 且耗时 126.6s~~ → **已归因**：就是 M10
+   查明的 WSL 回收/容器重启窗口，套件里若干用例卡在超时上把时长拖到 126s。环境弄稳后
+   M10 全套与普通全套各跑多轮均绿（27–32s），不再复现。教训保留：当时把输出截断成最后三行、
+   没抓到测试名，是取证失误。
+- 仓库内仍有约 18 个文件 `gofmt -l` 报差异，逐文件看是 CRLF/行内空格造成的整文件重写；
+  与 M12 的扩批不同类，是否统一 normalize 需一次独立决定（会污染功能 diff）。
+ - live 跑批会在 `build\` 留 DuckDB 数据文件（`zz_cat.duckdb`），本轮已删。**待做**：
+   让 `TestDDLLive*` 的清理覆盖这个产物（现在每次跑完都要手工删）。

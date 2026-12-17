@@ -1,0 +1,346 @@
+# dbcore 上游缺陷报告（待提交）
+
+本文档存放要提给 `github.com/Ben-guanzhi/dbcore` 的缺陷报告全文，每条都带真机复现步骤与
+定位到行的根因。提交后在下面表格登记链接与状态；上游合并发版后按"移除条件"清理本仓库侧的
+对应记录（BUILD.md 已知限制、受影响的测试注释）。
+
+- 内核版本：`github.com/Ben-guanzhi/dbcore v0.21.0`（go.mod）
+- 发现途径：vivastudio 的 MSSQL/Oracle/DM8 同步与 DDL 端到端真机验证（2026-12-15，
+  SQL Server 2022 CU27 / Oracle Free 23 / DM8 20241022 / PostgreSQL 16 / MySQL 8.4，
+  全部为 WSL Docker 容器，记录见 BUILD.md 修复日志）
+- 三条的共同点：**内核侧的既有测试都抓不到**——一条被测试夹具自身的假设遮住，
+  一条是纯文本断言从不碰真服务器，一条是协议层缺口而底层驱动明明实现了能力。
+
+| # | 缺陷 | 内核位置 | 严重度 | 状态 | 移除条件 |
+|---|---|---|---|---|---|
+| 1 | DM8 列目录强制大写化表名参数，带引号小写名的表查不到列 | `dm/catalog.go:34-35` | 高 | 待提交 | 内核发版包含修复；vivastudio 侧 DM8 网格编辑/同步重跑恢复后，撤掉 `ddl_live_test.go` 里对应的记录性注释 |
+| 2 | MSSQL 上报的 nchar/nvarchar 长度被折半 | `mssql/mssql.go:502` | 高 | 待提交 | 同上；撤掉 `ddl_live_test.go` 中"目录长度折半"的说明 |
+| 3 | 插件连接一律读不到索引与外键（协议无通道，底层驱动明明实现了） | `plugindriver/conndriver.go:404-412` | 中高 | 待提交 | 内核补 `viva.indexes` / `viva.foreignkeys` 通道（或 bless 宿主侧等价方案）后，结构页两页签恢复，撤掉 BUILD.md 对应条目 |
+| 4 | 连接态线协议不携带 schema，导致把空名解析不到默认作用域的引擎目录恒为空（**宿主已自行绕过**，此处仍建议内核改进） | `plugindriver/conndriver.go:387`、`connproto.go:104-112` | 中（宿主可绕） | 待提交 | 内核在两处请求里带上调用方传入的 schema，宿主侧 `catalogScope` 的替代逻辑即可删除 |
+
+---
+
+## 缺陷 1：DM8 列目录强制大写化表名参数，带引号小写名的表查不到列
+
+**英文标题**：DM8 ListColumns upper-cases the table argument and cannot find tables created with quoted lowercase names
+
+**严重级别：高**。不丢数据，但本客户端在 DM8 上用设计器/同步建出的表**网格增删改全部不可用**，
+整库同步对已有表的重跑也会被拒——一个核心功能在第五大引擎上事实上失效。
+
+### 根因
+
+`dm/catalog.go:33-35`（`columnsRecipe`）：
+
+```go
+func columnsRecipe(schema, table string) string {
+	s := sqltext.QuotedLiteral("oracle", strings.ToUpper(schema))
+	t := sqltext.QuotedLiteral("oracle", strings.ToUpper(table))
+```
+
+发出的查询以 `WHERE c.OWNER = <大写schema> AND c.TABLE_NAME = <大写table>` 结尾
+（`catalog.go:68`）。
+
+DM8 的标识符语义与 Oracle 一致：**不带引号折叠为大写，带引号按原样区分大小写存储**。
+真机实测（DM8 20241022 容器）：
+
+```sql
+CREATE TABLE "zz_ddl" ("id" INT PRIMARY KEY, "note" VARCHAR(50));
+SELECT TABLE_NAME FROM USER_TABLES WHERE TABLE_NAME LIKE 'zz%';
+-- 返回 zz_ddl（小写，按引号内原样存储）
+```
+
+此后**无论调用方传什么拼写都查不到**，因为驱动无条件大写化参数：
+
+| 调用 | `ListColumns(schema, "zz_ddl")` | `ListColumns(schema, "ZZ_DDL")` |
+|---|---|---|
+| 实际发出的条件 | `TABLE_NAME = 'ZZ_DDL'` | `TABLE_NAME = 'ZZ_DDL'` |
+| 返回列数 | **0** | **0** |
+
+而字典里明明有：`SELECT COUNT(*) FROM USER_TAB_COLUMNS WHERE TABLE_NAME = 'zz_ddl'` → 2。
+
+### 为什么调用方传进来的拼写本来就查得到
+
+调用链是 `ListTables` → 宿主拿到字典里的**存储拼写** → 原样传回 `ListColumns`。宿主侧实测
+（`vivastudio` 的 `tableColumns`，db.go:1020-1039）：先 `ListTables` 拿到表清单，用
+`strings.EqualFold` 按名匹配（所以无论哪种拼写都能确认表存在），再把**调用方原拼写**传给
+`ListColumns`。实测 `tableColumns(ctx, "", "zz_ddl")` 返回 `ok=true, 列数=0`
+——表确认存在、随后被配方大写化弄丢。由于配方**无条件**大写化参数，两种拼写实测都返回 0，
+所以这不是"调用方传错了名字"，而是**参数在进配方之前是对的，配方把它改坏的**。
+
+### 同一驱动内部自相矛盾（证明这不是有意设计）
+
+`columnsRecipe` 的注释说它是 "Oracle's columns query minus the identity join"、列顺序与 Oracle
+配方保持一致——但只在**列顺序**上一致。Oracle 驱动自己的目录查询**不做大写化**
+（`oracle/` 包内无任何对 schema/table 参数的 `ToUpper`，真机实测 Oracle 对 `ora_quoted` 精确
+匹配、对 `ORA_QUOTED` 返回 0，行为正确）。而 DM 驱动的 `ListIndexes` 走的是
+`oracleRecipe` → `oracle.OracleDialect.CatalogQuery`（`dm/dm.go:60-63`），**同样不大写化**。
+
+结果：同一张带引号小写表，在 DM 驱动里**索引能匹配、列匹配不到**。两条路径对大小写的处理
+不一致，说明 `ToUpper` 是笔误而非约定。
+
+### 为什么既有测试抓不到
+
+`dm/contract_test.go:53-56` 的夹具把大小写规范化做在了测试侧：
+
+```go
+// Unquoted DM identifiers fold to upper case (Oracle-compatible), so every
+// reference has to use the stored name.
+TableName:  strings.ToUpper,
+ColumnFold: strings.ToUpper,
+```
+
+夹具自建的表名先经过 `strings.ToUpper`，等于**只测了不带引号的世界**；带引号小写名这条路径
+在现有契约下不可达，缺陷因此对内核自己的测试套件不可见。
+
+### 建议修复
+
+参数**原样下发**，不做 `ToUpper`——调用方传回的正是 `ListTables` 给出的存储拼写，这与 Oracle
+驱动的现有行为完全一致，也是最小改动。
+
+如需兼容"调用方手里是不带引号建表后被折叠的大写名"的旧调用方，可做**精确匹配优先、
+零行时再用大写名重试一次**：
+
+```sql
+WHERE c.OWNER = :s AND c.TABLE_NAME = :t        -- 第一遍，精确
+-- 0 行时：
+WHERE c.OWNER = :s AND c.TABLE_NAME = UPPER(:t) -- 第二遍，兼容折叠名
+```
+
+不建议直接改成 `UPPER(c.TABLE_NAME) = UPPER(:t)`：同一 schema 下 `ZZ_DDL` 与 `zz_ddl`
+是两个不同的标识符、可以共存，盲匹配会把两张表都当命中，返回双份列。
+
+### 对宿主（vivastudio）的影响面
+
+- `describeTable` 列为空 → 网格的加行/删行/批量编辑全部拒绝（定位不到主键）；
+- 整库同步：首跑正常（用源端列建表），**重跑读不到目标列**而被拒绝——宿主侧已把该拒绝
+  断言为正确行为（宁可拒绝不可静默重复写入），但同步因此对 DM8 不具备增量性；
+- 结构页列类型显示为空。
+
+---
+
+## 缺陷 2：MSSQL 上报的 nchar/nvarchar 长度被折半
+
+**英文标题**：MSSQL type expression halves CHARACTER_MAXIMUM_LENGTH for nchar/nvarchar, but that column is already in characters
+
+**严重级别：高**。目录里所有 nchar/nvarchar 列的宽度都是真实值的一半，并且存在一条
+**经结构迁移脚本造成数据截断**的路径（见影响面）。
+
+### 根因
+
+`mssql/mssql.go:493-494` 的注释给出前提，`:502` 据此除以 2：
+
+```go
+// store UTF-16, so INFORMATION_SCHEMA reports byte length and the type length
+// is half of it (P1-2).
+const sqlTypeExpr = `CASE
+	...
+	WHEN c.DATA_TYPE IN (N'nchar', N'nvarchar') THEN
+		c.DATA_TYPE + N'(' + CASE WHEN c.CHARACTER_MAXIMUM_LENGTH = -1 THEN N'max'
+			ELSE CAST(c.CHARACTER_MAXIMUM_LENGTH / 2 AS nvarchar(10)) END + N')'
+```
+
+前提不成立：`INFORMATION_SCHEMA.COLUMNS.CHARACTER_MAXIMUM_LENGTH` 是**字符数**，
+不是字节数；按字节计的是 `sys.columns.max_length`。真机实测（SQL Server 2022 CU27）：
+
+| 声明 | `sys.columns.max_length`（字节） | `CHARACTER_MAXIMUM_LENGTH`（内核实际读的列） |
+|---|---|---|
+| `nvarchar(200)` | 400 | **200** |
+| `varchar(200)` | 200 | 200 |
+| `nchar(10)` | 20 | **10** |
+| `nvarchar(max)` | -1 | -1 |
+
+内核查询用的正是 `INFORMATION_SCHEMA.COLUMNS c`（`mssql.go` CatalogColumns 分支），
+所以 `/2` 把字符数又除了一遍。经驱动实测：声明 `nvarchar(80)` 的列上报为 `nvarchar(40)`，
+`nvarchar(200)` 上报为 `nvarchar(100)`。
+
+注意第一条分支（char/varchar/binary/varbinary）**不除**是对的：二进制类型的
+`CHARACTER_MAXIMUM_LENGTH` 就是字节数，char/varchar 在单字节排序规则下字符数等于字节数。
+错的只有 nchar/nvarchar 这一支。
+
+### 触发条件（2026-12-17 真机实测补充）
+
+把「具体在什么条件下折半」测全了——**对所有定长 `nchar` / `nvarchar` 列生效，无一例外**；
+判断依据只看类型分支，与排序规则/长度大小无关：
+
+| 声明类型 | 是否折半 | 真实类型表达式（经 `describeTable` 读回） |
+|---|---|---|
+| `nvarchar(200)` | 是 → `nvarchar(100)` | ❌ |
+| `nchar(20)` | 是 → `nchar(10)` | ❌ |
+| `varchar(200)` | 否 | ✅ `varchar(200)` |
+| `nvarchar(max)` | 否（`-1` 走 `max` 分支） | ✅ `nvarchar(max)` |
+
+即：长度值是**正整数**的定长 N 类型都会被 `÷2`；`max`（`CHARACTER_MAXIMUM_LENGTH = -1`）
+不经过 `/2` 分支，所以不折。`char` 在非 Unicode 排序规则下按单字节处理，不折（上面谓的
+「单字节排序规则」前提成立时）；`nchar` 一律是双字节字符，故总折。真机复现命令：在 SQL
+Server 2022 CU27 建 `CREATE TABLE ... (a nvarchar(200), b varchar(200), c nchar(20), d nvarchar(max))`，
+对比 `INFORMATION_SCHEMA.COLUMNS.CHARACTER_MAXIMUM_LENGTH` 与驱动 `ListColumns` 回报即可。
+
+### 为什么既有测试不仅没抓到、还把错误锁死了
+
+`mssql/mssql_test.go` 的 `TestSqlTypeExprUnicodeLengthHalved` 是**纯文本断言**：检查
+`sqlTypeExpr` 字符串里含 `"CHARACTER_MAXIMUM_LENGTH / 2"`、且 nchar/nvarchar 落在除 2 的
+分支。它从不连服务器执行，因此把错误前提固化成了回归目标——谁修掉 `/2`，这个测试反而会失败。
+
+### 建议修复
+
+去掉 `/2`，保留 `-1 → max`；同步把 `TestSqlTypeExprUnicodeLengthHalved` 改为断言**不**除 2，
+并把 `mssql.go:493-494` 的注释更正为"`CHARACTER_MAXIMUM_LENGTH` 已是字符数；按字节计的是
+`sys.columns.max_length`"。更稳妥的做法是给该表达式补一个**真机断言**（或至少录制一个
+SQL Server 的固定目录结果做夹具），避免再靠对文档语义的记忆写配方。
+
+### 对宿主（vivastudio）的影响面
+
+- 结构页/网格列头显示的宽度是真实值的一半；
+- `describeTable` 的类型进入设计器草稿——设计器对比的是同一份目录读出的两侧，所以不会
+  误生成 ALTER（这点实测过），但用户看到的类型是错的；
+- **数据截断路径**：vivastudio 的结构迁移脚本生成器把目录上报的类型原样写进目标 DDL
+  （`ddlgen.go` 的 `generateMigrationSQL` 使用 `c.LeftType`）。源端 `nvarchar(200)` 被上报为
+  `nvarchar(100)`，生成的目标列就是 `nvarchar(100)`——超过 100 字符的值在传输时被截断或报错。
+  此路径系代码级分析，未单独做端到端真机复现，特此注明。
+
+---
+
+## 缺陷 3：插件连接一律读不到索引与外键（协议无通道，底层驱动明明实现了）
+
+**英文标题**：Plugin connections report ErrNotSupported for ListIndexes/ListForeignKeys although the underlying drivers implement both
+
+**严重级别：中高**。无数据风险，但结构页的**索引页签与外键页签在除内置 SQLite 外的所有引擎上
+都是空的**——用户建了索引却看不到，容易误以为没建成。
+
+### 现象（真机实测）
+
+同一张表，索引确实存在于服务器字典，应用的结构页却报 0 个：
+
+```sql
+-- PostgreSQL 16：字典里有
+SELECT indexname FROM pg_indexes WHERE tablename = 'zz_idx';
+-- → zz_idx_pkey, zz_idx_x
+```
+
+```
+describeTable("public", "zz_idx") → cols=2 idx=0     ← 应用目录读
+describeTable("dbo",    "zz_idx") → cols=2 idx=0     ← SQL Server 同样
+```
+
+### 根因
+
+`plugindriver/conndriver.go:404-412`，两个方法无条件返回 `ErrNotSupported`：
+
+```go
+func (c *Conn) ListIndexes(ctx context.Context, schema, table string) ([]dbcore.IndexInfo, error) {
+	// Indexes are not part of the connection-oriented protocol; a host that
+	// needs them uses the statement-oriented one.
+	return nil, fmt.Errorf("%w: a plugin connection does not report indexes", dbcore.ErrNotSupported)
+}
+
+func (c *Conn) ListForeignKeys(ctx context.Context, schema, table string) ([]dbcore.ForeignKeyInfo, error) {
+	return nil, fmt.Errorf("%w: a plugin connection does not report foreign keys", dbcore.ErrNotSupported)
+}
+```
+
+注释说宿主可以走"statement-oriented"路径，但那意味着宿主自己按引擎写目录 SQL 并复刻索引分组的
+装配逻辑（如 `postgres.go` 的 `ListIndexes` 把索引部件聚合成分组索引）——这些方言配方与装配
+逻辑正是内核的职责，宿主复刻一份等于把方言知识搬出内核。
+
+协议层的现状：插件元数据通道共 14 个——`viva.triggers` / `triggerdef` / `routines` /
+`routinedef` / `sequences` / `viewdef` / `enumtypes` / `checks` / `partitions` / `packages` /
+`packagedef` / `jobs` / `synonyms` / `servervars`——**没有 indexes，也没有 foreignkeys**。
+触发器、CHECK、分区都因为有通道而工作正常，恰好反衬这两个是漏掉的。
+
+这不是 Trino 那类"引擎不建模"的诚实 `ErrNotSupported`：底层驱动（MSSQL/Oracle/DM8/PG/MySQL）
+全都实现了 `ListIndexes`/`ListForeignKeys`，是 wire 层把它拒掉的。宿主侧把错误吞掉、按"该引擎
+不报"降级是正确行为（半面板不该弹错误框），但能力缺失发生在内核协议层。
+
+### 建议修复
+
+`Call` 机制本身是通用的（`plugindriver.Driver.Call(ctx, method, params, result)`、
+`ConnDriver.Call(ctx, method, params)` 都收任意 method 名），补两个通道是纯增量：
+
+1. 内核把 `viva.indexes` / `viva.foreignkeys` 纳入插件元数据通道契约（与 checks/partitions 同形：
+   参数 `{ConnID, Schema, Name}`，引擎无该能力时回 `ErrNotSupported`，绝不挂起调用方）；
+2. 插件端 handler 就是一行直通：解码后调真实驱动的 `ListIndexes` / `ListForeignKeys`，编码返回；
+3. 宿主在 `describeTable` 里对插件连接优先走通道、失败再落到 `sqlD.ListIndexes`（保持内置连接
+   直连路径不变）。
+
+第 3 步即使内核不动也能在宿主侧做（通道分发是通用 Call），但通道本身应当由内核纳入契约，
+否则各宿主自造通道名会 fragmentation。
+
+### 对宿主（vivastudio）的影响面
+
+结构页索引页签、外键页签在 MySQL/MSSQL/Oracle/DM8/PG/ClickHouse/DuckDB 上均为空
+（Trino 的空是引擎语义，属正确行为）；索引/外键的**创建与删除**不受影响（那走执行路径，
+真机验证通过），受影响的只是"读回来"。
+
+---
+
+## 提交时的附注（四条共用）
+
+- 四条都在 vivastudio 的真机验证中被发现。缺陷 1 与 3 宿主按"诚实降级"处理并在测试里记录，
+  **未做绕过**（能力在内核，硬绕等于把方言知识搬出内核）；缺陷 2 宿主**无法**自愈
+  （宽度在内核查询里就错了，宿主拿到的已经是折半值）；缺陷 4 宿主**已**自行绕过
+  （`catalogScope`），原因是它卡住了三个引擎的全部目录功能，而在插件里补属同一进程的最小修法——
+  内核修好后可整体删除，见跟踪表的移除条件。
+- 如需复现环境：容器均为 WSL Docker（`mcr.microsoft.com/mssql/server:2022-latest`、
+  `container-registry.oracle.com/database/free`、DM8 20241022 官方镜像、`trinodb/trino:476`、
+  `clickhouse/clickhouse-server:24.8-alpine`，DuckDB 为进程内文件库），vivastudio 仓库的
+  `ddl_live_test.go` 与 `ddl_catalog_live_test.go`（门控文件 `build/.ddl-live`）可一键复跑。
+- **一个环境坑值得一并记录**：WSL 发行版空闲回收会让全部容器端口同时失效，而容器内部自检
+  （`docker exec … client`）**仍然通过**——只有从宿主侧真实建连才能判断可用性。本轮
+  ClickHouse 就出现过"容器内正常、宿主 9000 握手 EOF"；其官方镜像的 `default` 用户默认只允许
+  容器内回环，宿主映射端口得到的是**误导性的 "password incorrect"**。
+
+---
+
+## 缺陷 4：连接态线协议不携带 schema，目录查询对部分引擎恒为空
+
+**英文标题**：The connection-oriented wire carries no schema, so catalog reads return nothing on the engines that do not resolve an empty name
+
+**严重级别：中**。宿主侧已自行绕过（`cmd/viva-sqlplugin/main.go` 的 `catalogScope`），但这是协议层的不对称，任何宿主/插件都会再踩一次。
+
+### 现象
+
+经插件连接的三家引擎，`ListTables`/`ListColumns` **返回 0 行且 `err == nil`**，而同一台服务器上表就在那里（2026-12-16 真机，DuckDB / ClickHouse 24.8 / Trino 476）：
+
+- DuckDB：`information_schema.tables` 按空 `table_schema` 过滤 → 0 行（默认作用域是 `main`）
+- ClickHouse：`system.tables` 按空 `database` 过滤 → 0 行（作用域是连接打开的库）
+- Trino：`ListTables` 直接报 `trino: 需要一个 catalog 名`
+
+对 PG / MySQL / MSSQL / Oracle / DM8 无影响——它们的驱动把空名解析成连接的默认作用域，所以这条缺陷长期不可见。
+
+### 根因
+
+`plugindriver/conndriver.go:387`（连接态）只发 `ConnRef{ConnID}`：
+
+```go
+raw, err := c.driver.callConn(ctx, connMethodTables, ConnRef{ConnID: c.connID})
+```
+
+`connproto.go:104-106` 的 `ConnRef` 没有 schema 字段，`ConnTableRef`（`:109-112`）只有 `ConnID`+`Table`。于是插件侧 `ListTables(ctx, "")` / `ListColumns(ctx, "", table)` 只能拿到空串。
+
+**同一内核的语句态路径是对称的**：`driver.go:504` 的 `Driver.ListTables` 发的是 `SchemaArgs{Schema: schema}`——调用方传什么就送什么。同一个 `ListTables(schema string)` 契约，两条线一个带 schema、一个丢掉，属于协议层漏项而非设计取舍。
+
+### 建议修复
+
+给两处请求补上调用方已有的参数（纯增量，`ConnRef`/`ConnTableRef` 加字段即可，旧插件忽略未知 JSON 字段仍可工作）：
+
+```go
+type ConnRef struct {
+    ConnID string `json:"connId"`
+    Schema string `json:"schema,omitempty"`   // 新增
+}
+type ConnTableRef struct {
+    ConnID string `json:"connId"`
+    Schema string `json:"schema,omitempty"`   // 新增
+    Table  string `json:"table"`
+}
+```
+
+插件的 handler 改成把 `ref.Schema` 透传给驱动即可（**不再需要**空串兜底）。若担心旧插件只认 `ConnID`，可用同一份 `SchemaArgs` 结构转发，两条线就彻底一致了。
+
+### 宿主侧现在的绕过方式（供内核评估）
+
+`cmd/viva-sqlplugin/main.go` 在 `Open` 时记录 `catalogScope(spec)`（DuckDB → `main`、ClickHouse → 连接的库或 `default`、Trino → `catalog[.schema]`），列表/列查询用它替代空串；未列出的引擎仍发空串。内核修好后这段映射即可整体删除——本文件顶部的跟踪表已写明该移除条件。
+
+### 为什么既有测试抓不到
+
+内核的 `plugindriver` 测试用假插件回放固定帧，不连真实服务器；而真实服务器测试（各引擎的 `*_live_test.go`）走的是**语句态** API（`Open(dsn)` → `ListTables(schema)`），恰好是携带 schema 的那条线。连接态这条线只有宿主在用，所以缺陷在宿主侧才现形。
