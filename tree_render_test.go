@@ -56,7 +56,7 @@ func TestTreeRendersEnumTypesAndPartitions(t *testing.T) {
 			Schema: "app", Name: "events", Type: "table",
 			Partitions: []dbcore.PartitionInfo{{Name: "events_2024", Bound: "FOR VALUES FROM ('2024-01-01')"}},
 		}},
-		EnumTypes: []dbcore.EnumTypeInfo{{Name: "mood", Labels: []string{"ok"}}},
+		EnumTypes:   []dbcore.EnumTypeInfo{{Name: "mood", Labels: []string{"ok"}}},
 		ExtraLoaded: true,
 	}}
 	m.catalogVersion++

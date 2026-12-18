@@ -144,7 +144,7 @@ func TestColumnsOutcomeCarriesMeta(t *testing.T) {
 	}
 	// Store it on the catalog node and re-derive: every group must appear.
 	m.schemas = []schemaNode{{
-		Name:  "app",
+		Name:   "app",
 		Tables: []tableNode{{Schema: "app", Name: "users", Type: "table"}},
 	}}
 	m.catalogVersion++

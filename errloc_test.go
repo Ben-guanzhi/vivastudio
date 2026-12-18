@@ -98,10 +98,10 @@ func TestLocateErrorPinsTheFragment(t *testing.T) {
 func TestParseErrorLine(t *testing.T) {
 	cases := map[string]int{
 		"at line 3: syntax error": 3,
-		"Line 12, column 4":        12,
-		"line 7":                   7,
-		"第 5 行":                    5,
-		"no line here":             0,
+		"Line 12, column 4":       12,
+		"line 7":                  7,
+		"第 5 行":                   5,
+		"no line here":            0,
 	}
 	for msg, want := range cases {
 		if got := parseErrorLine(msg); got != want {
@@ -112,10 +112,10 @@ func TestParseErrorLine(t *testing.T) {
 
 func TestParseErrorFragment(t *testing.T) {
 	cases := map[string]string{
-		`no such column: "name"`:  "name",
-		"no such column: 'name'":  "name",
+		`no such column: "name"`:      "name",
+		"no such column: 'name'":      "name",
 		`syntax error at or near "b"`: "b",
-		"nothing quoted here":     "",
+		"nothing quoted here":         "",
 	}
 	for msg, want := range cases {
 		if got := parseErrorFragment(msg); got != want {

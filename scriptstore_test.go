@@ -149,10 +149,10 @@ func TestScriptNameSanitizing(t *testing.T) {
 		{"  spaced  ", "spaced"},
 		{"", "untitled"},
 		{"   ", "untitled"},
-		{"..", ".."},                       // dots alone are a legal name segment, no separator
-		{`..\..\evil`, "....evil"},         // separators removed -> stays inside scripts/
-		{"../../evil", "....evil"},         // forward-slash traversal removed
-		{"a\tb\nc", "abc"},                 // control characters removed
+		{"..", ".."},               // dots alone are a legal name segment, no separator
+		{`..\..\evil`, "....evil"}, // separators removed -> stays inside scripts/
+		{"../../evil", "....evil"}, // forward-slash traversal removed
+		{"a\tb\nc", "abc"},         // control characters removed
 		{strings.Repeat("x", 130), strings.Repeat("x", maxScriptNameBytes)},
 	}
 	for _, tc := range tests {

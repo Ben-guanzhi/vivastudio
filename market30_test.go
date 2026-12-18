@@ -239,4 +239,3 @@ func TestRegionVerdict(t *testing.T) {
 		t.Errorf("bad region verdict = %s, want 不符合", got)
 	}
 }
-

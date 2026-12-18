@@ -17,8 +17,8 @@ import (
 
 // cachedCatalog is one persisted snapshot.
 type cachedCatalog struct {
-	Signature string      `json:"signature"`
-	SavedAt   time.Time   `json:"savedAt"`
+	Signature string       `json:"signature"`
+	SavedAt   time.Time    `json:"savedAt"`
 	Schemas   []schemaNode `json:"schemas"`
 }
 

@@ -30,10 +30,10 @@ type sqlRunStyle struct {
 // looks the same as any other field between the highlighted tokens.
 func sqlRunStyles() map[int]sqlRunStyle {
 	return map[int]sqlRunStyle{
-		tokKeyword: {Color: tokenColor(tokKeyword)},
-		tokString:  {Color: tokenColor(tokString)},
-		tokNumber:  {Color: tokenColor(tokNumber)},
-		tokComment: {Color: tokenColor(tokComment), Italic: true},
+		tokKeyword:  {Color: tokenColor(tokKeyword)},
+		tokString:   {Color: tokenColor(tokString)},
+		tokNumber:   {Color: tokenColor(tokNumber)},
+		tokComment:  {Color: tokenColor(tokComment), Italic: true},
 		tokVariable: {Color: tokenColor(tokVariable)},
 	}
 }

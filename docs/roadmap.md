@@ -347,8 +347,19 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
    查明的 WSL 回收/容器重启窗口，套件里若干用例卡在超时上把时长拖到 126s。环境弄稳后
    M10 全套与普通全套各跑多轮均绿（27–32s），不再复现。教训保留：当时把输出截断成最后三行、
    没抓到测试名，是取证失误。
-- 仓库内仍有约 18 个文件 `gofmt -l` 报差异，逐文件看是 CRLF/行内空格造成的整文件重写；
-  与 M12 的扩批不同类，是否统一 normalize 需一次独立决定（会污染功能 diff）。
+- ~~仓库内仍有约 18 个文件 `gofmt -l` 报差异，逐文件看是 CRLF/行内空格造成的整文件重写；
+  与 M12 的扩批不同类，是否统一 normalize 需一次独立决定（会污染功能 diff）。~~
+  → **2026-12-19 查清并分流**，两类问题性质不同，别再混为一谈：
+  - **工作树里 `gofmt -l` 报 91 个文件，但其中 79 个是 checkout 假象，不是债**：
+    `core.autocrlf=true` 把仓库里（LF）的文件检出成 CRLF，`gofmt` 要 LF，于是整文件
+    报差异。逐个取 `git show HEAD:<file>` 的**已提交 blob** 复跑 `gofmt -l`，这 79 个
+    **blob 全是 clean 的**。所以「normalize 会污染功能 diff」这一顾虑对这 79 个成立——
+    动它们只会把 CRLF 假象写成一次无意义的大 diff。**处置：不动**。
+  - **另 12 个是真格式债**（blob 级 `gofmt -l` 也红），纯对齐/空格/缺末尾换行：
+    `catalog_objects_test.go er_test.go errloc_test.go exportfmt_test.go importfmt.go
+    importfmt_test.go kv_test.go market30_test.go metacache.go scriptstore_test.go
+    sqlruns.go tree_render_test.go`。已 `gofmt -w` 修掉（28+/29-，无语义），
+    `go build`/`vet`/DoD 测试全绿后单独提交。CI 无 gofmt 步骤，所以这条债此前只能靠人工发现。
  - ~~live 跑批会在 `build\` 留 DuckDB 数据文件（`zz_cat.duckdb`），**待做**：
    让 `TestDDLLive*` 的清理覆盖这个产物~~ → **2026-12-18 查出真问题，比原待做严重**。
    残渣已不复现（代码已改成 `t.TempDir()`），但**那个改动把三条 live 测试改红了，

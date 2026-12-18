@@ -53,7 +53,7 @@ func TestERDLayoutAndEdges(t *testing.T) {
 func TestERDSelfReferenceAndCaseInsensitive(t *testing.T) {
 	fks := []dbcore.ForeignKeyInfo{{Name: "fk_parent", Columns: []string{"parent_id"}, RefTable: "NODE", RefColumns: []string{"id"}}}
 	schemas := []schemaNode{{Name: "main", Tables: []tableNode{
-		{ Schema: "main", Name: "node", Type: "table", Columns: []dbcore.ColumnInfo{{Name: "id", Type: "int"}}, Foreigns: fks },
+		{Schema: "main", Name: "node", Type: "table", Columns: []dbcore.ColumnInfo{{Name: "id", Type: "int"}}, Foreigns: fks},
 	}}}
 	entities, edges := buildERD(schemas, defaultERDOptions())
 	if len(entities) != 1 || len(edges) != 1 {

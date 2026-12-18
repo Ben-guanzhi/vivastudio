@@ -31,11 +31,11 @@ type kvStubDriver struct {
 	cmds [][]string
 }
 
-func (d *kvStubDriver) Kind() dbcore.DatabaseKind      { return dbcore.KindRedis }
-func (d *kvStubDriver) Ping(context.Context) error     { return nil }
-func (d *kvStubDriver) Close() error                   { return nil }
-func (d *kvStubDriver) AsSQL() (dbcore.SQLDriver, bool) { return nil, false }
-func (d *kvStubDriver) AsKV() (dbcore.KVDriver, bool)   { return d, true }
+func (d *kvStubDriver) Kind() dbcore.DatabaseKind           { return dbcore.KindRedis }
+func (d *kvStubDriver) Ping(context.Context) error          { return nil }
+func (d *kvStubDriver) Close() error                        { return nil }
+func (d *kvStubDriver) AsSQL() (dbcore.SQLDriver, bool)     { return nil, false }
+func (d *kvStubDriver) AsKV() (dbcore.KVDriver, bool)       { return d, true }
 func (d *kvStubDriver) SelectDB(context.Context, int) error { return nil }
 func (d *kvStubDriver) ScanKeys(context.Context, uint64, string, int) (*dbcore.RedisScanPage, error) {
 	return &dbcore.RedisScanPage{}, nil

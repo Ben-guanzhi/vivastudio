@@ -52,7 +52,7 @@ func TestHTMLExport(t *testing.T) {
 		t.Error("NULL cell did not become an empty <td>")
 	}
 	// Well-formed enough for encoding/xml to parse the table fragment.
-	frag := got[strings.Index(got, "<table>"):strings.Index(got, "</table>")+len("</table>")]
+	frag := got[strings.Index(got, "<table>") : strings.Index(got, "</table>")+len("</table>")]
 	if err := xml.Unmarshal([]byte(frag), new(struct {
 		XMLName xml.Name `xml:"table"`
 	})); err != nil {
