@@ -1,0 +1,7 @@
+# Vendored viva copies and all Go source: LF in the repo and in every checkout,
+# or the byte-for-byte parity gate (check-viva-parity.ps1) fails on Windows
+# (core.autocrlf=true turns LF blobs into CRLF, and the upstream module cache is LF).
+* text=auto eol=lf
+*.go text eol=lf
+*.sum text eol=lf
+*.mod text eol=lf
