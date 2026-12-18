@@ -215,11 +215,14 @@ DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明
       所以交付的是**告知而非拆字段**：`create_table_ui.go` 在 CH 且勾了主键时显示
       一行说明，`TestCreateTableClickHouseKeyIsSortingNotUniqueness` 钉住语句形态
       （主键进 `ORDER BY`、不出 `PRIMARY KEY`）与「只在 CH 出现」两个方向。
-      顺带测出 `NOT NULL` 在 CH 是**静默忽略**（不是报错）：建表语句里写了等于没写，
-      连 `INSERT … NULL` 都会被接受并静默改写成 `0`（§6.1 末）。
-      **本轮未做**：`createTableDDL` 在 CH 上仍拼 `NOT NULL`，于是「可空」勾选在 CH 上
-      对建表毫无作用（两种草稿建出同一张表）。修法要在「用 `Nullable(T)` 包装表达」
-      与「接受 CH 无空值约束并在预览里说明」之间拍板，已记进 §6.1 末。
+      顺带测出 CH 的空值性走 `DEFAULT NULL`（读回 `Nullable(T)`）而 `NOT NULL` 是空操作
+      （§6.1 末）。**2026-12-18 重测推翻了本项初版的两个说法**：初版写「`NOT NULL`
+      静默忽略所以「可空」勾选在 CH 上无效」——错，客户端在可空列上发的是
+      `DEFAULT NULL`，而 CH 把它解析成可空标记，所以勾选**是生效的**，两种草稿
+      建出的是不同的表；初版又写「`INSERT … NULL` 被静默改写成 `0`」——只对数值列
+      成立，`Nullable(String)` 列上 NULL 原样存下（读回 `\N`）。
+      **本轮未做**：建表/同步路径靠 `DEFAULT NULL` 副作用生效，而设计器路径用
+      `wrapNullable` 显式包装，两条路该不该归一需拍板（§6.1 末）。
 
 验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
 
@@ -259,14 +262,19 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
   - 一处未查清的：同步循环在 2500 行源表上 120s 只推进到 7.46M 行读（其中大部分是
     缺陷 5 造成的重复读）。它本身是不是瓶颈，得等缺陷 5 修好、循环真能收敛后重测才能
     下结论——现在把「慢」归给同步循环会是错的归因。
-- **建表向导的「可空」勾选在 ClickHouse 上无效**（2026-12-17 实测附带查出，未修）：
-  `createTableDDL` 对 `!Nullable` 的列拼 `NOT NULL`，而 CH 静默忽略这个关键字
-  （`docs/dialect-facts.md` §6.1 末），所以 CH 上可空/不可空两种草稿建出同一张表，
-  且 `INSERT … NULL` 被接受并静默写成 `0`。设计器路径已经用 `wrapNullable`（`Nullable(T)`
-  包装）避开了它，只有建表/同步共用的这条路径没有。**未当场改**：两种修法
-  （包装 vs 如实说明无约束）对用户可见的行为不同，需拍板，按本文纪律不当场改。
-  影响面限于建表向导与整库同步到 CH 的路径（后者靠 `portableColumnType` 映射类型，
-  空值性同样不落地）。
+- ~~**建表向导的「可空」勾选在 ClickHouse 上无效**~~ → **2026-12-18 重测推翻，本条作废**。
+  初版写「`createTableDDL` 拼的 `NOT NULL` 被 CH 静默忽略，所以可空勾选无效」，
+  错在只对照了 `String NOT NULL` 与 `String`，**漏了客户端在可空列上实际发的是
+  `DEFAULT NULL`**——而 CH 把它解析成可空标记（读回 `Nullable(String)`，
+  `default_kind=DEFAULT`）。实测：可空/不可空两种草稿建出**不同的表**，且
+  `INSERT … NULL` 在 `Nullable(String)` 列上存的是真 NULL（读回 `\N`）。
+  完整事实与对照表见 `docs/dialect-facts.md` §6.1 末。
+  **留下的真问题小得多**：同一条空值性有两条表达路径——设计器用 `wrapNullable`
+  显式包 `Nullable(T)`，建表/同步靠 `DEFAULT NULL` 副作用。今天两者结果一致，
+  但后者是**依赖副作用而非意图**，该不该归一属体验/一致性问题，不是缺陷。
+  （另：初版还写「同步靠 `portableColumnType` 映射类型，空值性同样不落地」，
+  也不成立——`syncTargetType` 虽无 CH 分支，但 `TEXT`/`BIGINT`/`DOUBLE PRECISION`
+  在 CH 上实测都能建（它们是别名），`TEXT` 读回 `Nullable(String)`。）
   建议归位：前两条属**工程约束**（可进 CLAUDE.md 的「工程约束」或 BUILD.md），
   第三条是**待测项**，不应急着改代码。
 - 工作区根目录 09:21 生成的 `vivastudio.exe` 权限拒绝写入，`go build ./...` 的产物拷贝步骤因此

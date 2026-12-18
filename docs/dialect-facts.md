@@ -97,34 +97,55 @@ position 0 is ts, not id. (BAD_ARGUMENTS)`。
 - 无主键草稿 → `ORDER BY tuple()`（实测目录里 `sorting_key` 与 `primary_key` 均为空，
   `length(sorting_key)=0`），表能建、能查，只是无排序。
 
-### 顺带查出：`NOT NULL` 在 CH 是**静默忽略**，不是报错
+### 顺带查出：CH 的空值性走 `DEFAULT NULL`，`NOT NULL` 确实是空操作
 
-`dialect-facts.md` §4 已记「ClickHouse 没有 NOT NULL 关键字」，但措辞容易被读成
-「写了会报错」。实测不是：
+> **更正（2026-12-18）**：本节初版写的是「`NOT NULL` 静默忽略，所以建表向导的
+> 「可空」勾选在 CH 上无效」。**后半句是错的**，已重测推翻。错因：初版只对照了
+> `String NOT NULL` 与 `String`（两者确实读回同为 `String`），**漏了客户端在可空列上
+> 实际发的是 `DEFAULT NULL`**——而那才是 CH 认出可空的那一种。下表是重测结果。
 
-| 写法 | 服务器存的建表语句（`system.tables.create_table_query`） |
-|---|---|
-| `id Int32 NOT NULL` | ``CREATE TABLE default.zz_a (`id` Int32, `name` String) …`` |
-| `id Int32`（对照） | 完全相同 |
+`dialect-facts.md` §4 已记「ClickHouse 没有 NOT NULL 关键字」。实测它确实不产生约束，
+但**可空性在 CH 上仍然能表达出来**，走的是另一条路（ClickHouse 24.8.14.39，
+读回 `system.columns.type` / `default_kind`）：
 
-**`NOT NULL` 被接受但不进入存储的定义**，两表列定义逐字相同。更重的一步：
-`INSERT INTO zz_a (id, name) VALUES (NULL, 'x')` **被接受**，读回 `id = 0`——
-静默把 NULL 改写成零值。这比报错危险：用户以为拿到了空值约束，实际没有。
-**但设计器路径之外还有一条**：`createTableDDL`（建表向导与整库同步共用）对每个
-`!Nullable` 的列拼 `NOT NULL`（`createtable.go`），**没有走 `wrapNullable`**，也没有 CH 分支。
-所以在 ClickHouse 上它发出去的是**被静默忽略**的那种子句：
-
-| 草稿 | 发出的子句 | CH 实际存成 |
+| 写法 | 读回的 `type` | `default_kind` |
 |---|---|---|
-| `Nullable = false` | `"id" Int32 NOT NULL` | `Int32`（可空，NULL 落 0） |
-| `Nullable = true` | 无 | `Int32` |
+| `a String` | `String` | （空） |
+| `a String NOT NULL` | `String` | （空） |
+| `a String DEFAULT NULL` | **`Nullable(String)`** | `DEFAULT` |
 
-即**这个引擎上「可空」勾选对建表毫无作用**——两种草稿建出同一张表。这不是新发现的
-缺陷而是同一条事实的第二处落点，且**本轮未修**（见下「未做」）：修它要决定 CH 的可空性
-到底该由 `Nullable(T)` 包装表达（设计器的做法），还是干脆接受「CH 没有空值约束」并在
-预览里说明。两个答案对用户可见的行为不同，属需要拍板的取舍，不在本轮范围。
-记下它是为了防两件事：后人按其它引擎的习惯在 CH 分支补 `NOT NULL`（不会有任何效果），
-以及把「建表向导的可空勾选在 CH 上生效」当成事实写进文档。
+所以：**`NOT NULL` 是空操作（写了等于没写），但 `DEFAULT NULL` 不是「默认值」，
+CH 把它解析成了可空标记。** 两者都不是报错，建表均成功。
+
+**而客户端恰好在可空列上发 `DEFAULT NULL`**（`createTableDDL`：`!Nullable` 发 `NOT NULL`，
+`Nullable` 发 `DEFAULT NULL`），所以建表向导的「可空」勾选在 CH 上**是生效的**，
+只是经由默认值而不是类型包装：
+
+| 草稿 | 发出的子句 | CH 读回 |
+|---|---|---|
+| `Nullable = false` | `"id" Int32 NOT NULL` | `Int32` |
+| `Nullable = true` | `"note" String DEFAULT NULL` | `Nullable(String)` |
+
+两种草稿建出的是**不同的表**（初版说「同一张表」，错）。
+
+NULL 也真的存得下去：用同步形态建表后 `INSERT … VALUES (2, NULL, 3.5)` 成功，
+读回 `note` 为 `\N`（真 NULL）。初版引的「NULL 被静默改写成 `0`」**只对数值列成立**
+（`Int32` 列插 NULL 读回 `0`），对 `String` 列读回的是空串而不是 `0`；对真的可空列
+（`Nullable(String)`）则是 NULL 原样存下。把它写成普遍规律是过度推广。
+
+### 仍未解决的一条（与上面两件事分开）
+
+`createTableDDL` 没有 CH 分支，空值性靠 `DEFAULT NULL` **碰巧**生效。碰巧的意思是：
+设计器路径用 `wrapNullable` 显式表达 `Nullable(T)`，而建表/同步共用的这条路靠的是
+默认值副作用。两者对同一列可能给出不同的类型串（`Nullable(String)` 一致，但
+`Nullable(Int32)` 与 `Int32` 在向导那条路上取决于用户有没有勾「可空」）。
+是否该让建表路径也走 `wrapNullable`，仍需拍板，本轮未改。
+
+另一条与可空无关、但同一个探针顺带测到的：**CH 拒绕 `ORDER BY` 一个可空列**——
+`Code 44: Sorting key contains nullable columns, but merge tree setting
+allow_nullable_key is disabled`。建表向导目前把主键列写进 `ORDER BY`，而主键列
+按代码约定是不可空的，所以**当前路径碰不到这个限制**；但如果将来允许用户自选
+排序列，就得先处理它。
 
 ## 7. 会话视图与 kill
 | 引擎 | 会话视图 | kill 语句 |
@@ -262,13 +283,14 @@ position 0 is ts, not id. (BAD_ARGUMENTS)`。
       Trino 无 `PRIMARY KEY` 语法、`information_schema` 也无约束目录，故勾选按
       `keyClauseSupported` 隐藏（不是缺文案）；
       ClickHouse 见 **§6.1**——排序键与主键是两个概念，但向导的映射落在两者相等的
-      特例上，**不需拆成两个输入**，需告知「它不是主键、不去重」。顺带测出
-      `NOT NULL` 在 CH 是静默忽略（§6.1 末）。
+      特例上，**不需拆成两个输入**，需告知「它不是主键、不去重」。
       告知文案**已落地**（`create_table_ui.go`：CH 且勾了主键时在 DDL 预览上方显示
       Accent 色说明；`TestCreateTableClickHouseKeyIsSortingNotUniqueness` 钉住语句形态
       与「只在 CH 出现」两个方向）。
-      **未做**：`createTableDDL` 在 CH 上仍拼 `NOT NULL`（被静默忽略，见 §6.1 末）——
-      修法要在「用 `Nullable(T)` 包装」与「接受 CH 无空值约束并说明」之间拍板。
+      顺带测出 CH 的空值性走 `DEFAULT NULL`（读回 `Nullable(T)`）而 `NOT NULL` 是
+      空操作（§6.1 末；**2026-12-18 重测推翻了本节初版「可空勾选无效」的说法**）。
+      **未做**：建表/同步路径靠 `DEFAULT NULL` 副作用而非 `wrapNullable` 显式表达
+      可空性，两条路该不该归一需拍板（§6.1 末）。
 - [x] ~~MSSQL nvarchar 长度折半的具体触发条件（属内核缺陷 2）~~ → 2026-12-17 真机实测：
       **对所有定长 `nchar`/`nvarchar`（非 `max`）生效**。`INFORMATION_SCHEMA.COLUMNS.CHARACTER_MAXIMUM_LENGTH`
       已是字符数（nvarchar(200)→200、nchar(20)→20），内核却 `/2` 当成字节 → 读成

@@ -1166,31 +1166,45 @@ position 0 is ts, not id. (BAD_ARGUMENTS)`。
   同一份草稿在 PG/MySQL/MSSQL/SQLite 上必须出 `PRIMARY KEY` 且**不**出 `ORDER BY`——
   这才使披露是「CH 专属」而不是到处都有的泛泛警告。
 - `i18n_extra.go`：披露文案的英文译项（+1 条，覆盖门禁要求）。
-- `docs/dialect-facts.md`：新增 §6.1（四条依据 + 对向导的结论 + `NOT NULL` 静默忽略），
+- `docs/dialect-facts.md`：新增 §6.1（四条依据 + 对向导的结论 + 空值性怎么走），
   §9 勾掉该项。
-- `docs/roadmap.md`：M14 该项打勾并写清交付物；`NOT NULL` 那条记进「新发现待归位」。
+- `docs/roadmap.md`：M14 该项打勾并写清交付物。
 
-### 顺带查出：`NOT NULL` 在 CH 是**静默忽略**，不是报错（未修）
+### 顺带查出的一条，以及它被自己推翻的过程（2026-12-18 重测）
 
-§4 原有「ClickHouse 没有 NOT NULL 关键字」，措辞容易被读成「写了会报错」。实测不是：
+本轮最初写下的是「`NOT NULL` 在 CH 静默忽略，所以建表向导的「可空」勾选无效」。
+**那句话的后半段是错的，2026-12-18 重测推翻了它。** 保留这段过程是因为错因可复用。
 
-| 写法 | 服务器存的建表语句 |
-|---|---|
-| `id Int32 NOT NULL` | ``CREATE TABLE default.zz_a (`id` Int32, `name` String) …`` |
-| `id Int32`（对照） | **完全相同** |
+错因：只对照了 `String NOT NULL` 与 `String`（两者确实读回同为 `String`），
+**漏了客户端在可空列上实际发的是 `DEFAULT NULL`**——而那才是 CH 认出可空的那一种。
+重测（同版本 24.8.14.39，读回 `system.columns.type` / `default_kind`）：
 
-`NOT NULL` 被接受但不进入存储的定义。更重的一步：`INSERT INTO zz_a (id, name)
-VALUES (NULL, 'x')` **被接受**，读回 `id = 0`——静默把 NULL 改写成零值。
+| 写法 | 读回的 `type` | `default_kind` |
+|---|---|---|
+| `a String` | `String` | （空） |
+| `a String NOT NULL` | `String` | （空） |
+| `a String DEFAULT NULL` | **`Nullable(String)`** | `DEFAULT` |
 
-**当前代码里两条路径的处境不同**：设计器走 `wrapNullable`（CH 的空值性是 `Nullable(T)`
-包装，从不拼子句），所以避开了；但 `createTableDDL`（建表向导与整库同步**共用**）
-对每个 `!Nullable` 列拼 `NOT NULL`，没有 CH 分支。后果是**这个引擎上「可空」勾选对
-建表毫无作用**：两种草稿建出同一张表。
+所以：`NOT NULL` 确实是空操作，但**可空性在 CH 上仍然表达得出来**，走的是
+`DEFAULT NULL`。而客户端恰好就在可空列上发它，所以「可空」勾选**是生效的**，
+两种草稿建出的是**不同的表**（初版说「同一张表」，错）。
 
-**本轮没修**，因为它要拍板：修法是「CH 也用 `Nullable(T)` 包装」还是「接受 CH 无空值
-约束、在预览里如实说明」。两者对用户可见的行为不同（前者会让类型变成 `Nullable(Int32)`，
-影响读回的类型串），按本文纪律不当场改。已记进 `dialect-facts.md` §6.1 末与
-`roadmap.md`「新发现待归位」。
+初版还写了「`INSERT … NULL` 被静默改写成 `0`」，也是**过度推广**：那只对数值列成立
+（`Int32` 插 NULL 读回 `0`），`String` 列读回的是空串，而真的 `Nullable(String)` 列上
+NULL **原样存下**（用同步形态建表实测：`INSERT … (2, NULL, 3.5)` 读回 `\N`）。
+
+另推翻一句推测：初版说同步路径「靠 `portableColumnType` 映射类型，空值性同样不落地」。
+实测 `syncTargetType` 虽无 CH 分支，但 `portable=true` 发出的 `TEXT` / `BIGINT` /
+`DOUBLE PRECISION` 在 CH 上**都能建**（它们是别名），`TEXT` 读回 `Nullable(String)`。
+
+留下的真问题小得多，且**本轮仍未改**：同一条空值性有两条表达路径——设计器用
+`wrapNullable` 显式包 `Nullable(T)`，建表/同步靠 `DEFAULT NULL` 副作用。今天两者结果
+一致，但后者是**依赖副作用而非意图**；要不要归一属一致性取舍，不是缺陷。
+
+顺带测到一条与可空无关的事实：**CH 拒绕 `ORDER BY` 一个可空列**
+（`Code 44: Sorting key contains nullable columns, but merge tree setting
+allow_nullable_key is disabled`）。当前路径碰不到（主键列按约定不可空），
+但将来若允许用户自选排序列，得先处理它。
 
 ### 验证
 
@@ -1209,10 +1223,67 @@ VALUES (NULL, 'x')` **被接受**，读回 `id = 0`——静默把 NULL 改写�
 
 ### 已知限制与未做
 
-1. **`createTableDDL` 在 CH 上仍拼 `NOT NULL`**（静默忽略），所以建表向导与整库同步到 CH
-   的路径上「可空」勾选无效。未修，理由见上（需拍板）。
+1. **同一条空值性有两条表达路径**：设计器用 `wrapNullable` 显式包 `Nullable(T)`，
+   建表/同步靠 `DEFAULT NULL` 副作用。今天结果一致，未归一（属一致性取舍，需拍板）。
+   注意本项曾被写成「可空勾选在 CH 上无效」，**那句已于 2026-12-18 重测推翻**。
 2. 披露文案只在**建表向导**里。整库同步到 CH 走同一个 `createTableDDL` 但**没有 UI**，
    所以那边的用户看不到这行说明——它的答案在 `dialect-facts.md` §6.1，不在界面上。
 3. 只测了 `MergeTree`。`ReplacingMergeTree` 仅用于证明「去重与排序键无关」，
    没有系统比较各 MergeTree 家族对主键/排序键的处理差异。
 4. 未测 CH 的 `TTL` / `PARTITION BY` 与排序键的交互——不在本轮问题范围内。
+
+## 更正日志（2026-12-18）：推翻自己上一轮写下的两条 ClickHouse 事实
+
+上一轮（`eb9bf92`）在 §6.1 末写了两条「顺带查出」的事实。本轮为查另一件事重测，
+**两条都不成立**，已在 `docs/dialect-facts.md` §6.1、`docs/roadmap.md`、本节上方原地更正。
+这里记更正本身，因为**错因比结论更值得留**。
+
+### 错的两条，与它们为什么不成立
+
+| 上一轮写的 | 重测结果 |
+|---|---|
+| `NOT NULL` 静默忽略 → 建表向导的「可空」勾选在 CH 上**无效**（两种草稿建出同一张表） | **勾选是生效的**。客户端在可空列上发的是 `DEFAULT NULL`，而 CH 把它解析成可空标记：读回 `Nullable(String)`、`default_kind=DEFAULT`。两种草稿建出**不同的表** |
+| `INSERT … NULL` 被静默改写成 `0` | **只对数值列成立**。`Nullable(String)` 列上 NULL 原样存下（同步形态实测读回 `\N`）；`String`（非可空）列读回空串而不是 `0` |
+
+外加一句**推测**被推翻：上一轮写同步路径「靠 `portableColumnType` 映射类型，空值性同样
+不落地」。实测 `syncTargetType` 虽无 CH 分支，但 `portable=true` 发出的
+`TEXT` / `BIGINT` / `DOUBLE PRECISION` 在 CH 上都能建（它们是别名），`TEXT` 读回
+`Nullable(String)`。
+
+### 错因（可复用的那条）
+
+**对照实验少了一格。** 我测了 `String NOT NULL` 与 `String`，看到两者读回相同，
+就推出「CH 不认空值性」——但**客户端在可空列上发的根本不是 `NOT NULL`，是
+`DEFAULT NULL`**。我用一个客户端不会发出的形态，去否定客户端实际行为的后果。
+
+推广是第二层错：一条在 `Int32` 上观察到的现象（NULL → `0`）被写成了普遍规律，
+而它在 `String` 与 `Nullable(String)` 上是两种不同结果。这与本文反复记的那类错同源：
+**局部证据下全局判断**。
+
+### 怎么做对的
+
+重测时先写了一张**三方对照**（`String` / `String NOT NULL` / `String DEFAULT NULL`），
+而不是继续补单点；读回一律取 `system.columns.type` **加** `default_kind`
+（上一轮只读了 `type`，`default_kind` 恰好是揭示真相的那一列）。另外用
+**同步的真实形态**（`createTableDDL` 实际输出的三列）建表、插 NULL、读回，
+而不是用手搓的最小语句——最小语句省掉的那一列正是问题所在。
+
+### 验证
+
+- 真机：ClickHouse **24.8.14.39**（`ch-probe` 容器，与上一轮同版本）。
+  逐条独立执行（`--multiquery` 一遇错即停，上一轮踩过）；
+  结论全部来自 `system.columns` / `system.tables` 读回。
+- 探针脚本与探针表已删（铁律四）；清理后 `system.tables` 里 `zz_%` 只剩别人留下的
+  `zz_blob` / `zz_exp`（`ENGINE=Memory`），非本轮产物。
+- 代码未改（本轮只更正事实）：`go build` 0 / `go vet` 0 / `viva vet` 0 /
+  全套 `-skip` ok。测试数不变（987）。
+- 一处新事实、未接线：**CH 拒绕 `ORDER BY` 一个可空列**
+  （`Code 44: Sorting key contains nullable columns, but merge tree setting
+  allow_nullable_key is disabled`）。当前路径碰不到（主键列按约定不可空），
+  但将来允许用户自选排序列时得先处理。已记进 §6.1 末。
+
+### 已知限制
+
+1. 两条表达路径（`wrapNullable` vs `DEFAULT NULL` 副作用）仍未归一——今天结果一致，
+   属一致性取舍，需拍板。
+2. `allow_nullable_key` 这个 setting 只测到「默认关闭时会拒」，没测打开后的行为。
