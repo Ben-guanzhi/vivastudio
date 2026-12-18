@@ -289,7 +289,9 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
   但后者是**依赖副作用而非意图**，该不该归一属体验/一致性问题，不是缺陷。
   （另：初版还写「同步靠 `portableColumnType` 映射类型，空值性同样不落地」，
   也不成立——`syncTargetType` 虽无 CH 分支，但 `TEXT`/`BIGINT`/`DOUBLE PRECISION`
-  在 CH 上实测都能建（它们是别名），`TEXT` 读回 `Nullable(String)`。）
+  在 CH 上实测都能建（别名，分别展开为 `String`/`Int64`/`Float64`）。
+  **2026-12-18 复核更正**：这里曾写「`TEXT` 读回 `Nullable(String)`」——那个
+  `Nullable` 来自同一行的 `DEFAULT NULL`，不是 `TEXT`；纯 `TEXT` 读回 `String`。）
   建议归位：前两条属**工程约束**（可进 CLAUDE.md 的「工程约束」或 BUILD.md），
   第三条是**待测项**，不应急着改代码。
 - **ClickHouse 的 `allow_nullable_key` 打开后行为未测**（2026-12-18 附带测到）：

@@ -1195,7 +1195,17 @@ NULL **原样存下**（用同步形态建表实测：`INSERT … (2, NULL, 3.5)
 
 另推翻一句推测：初版说同步路径「靠 `portableColumnType` 映射类型，空值性同样不落地」。
 实测 `syncTargetType` 虽无 CH 分支，但 `portable=true` 发出的 `TEXT` / `BIGINT` /
-`DOUBLE PRECISION` 在 CH 上**都能建**（它们是别名），`TEXT` 读回 `Nullable(String)`。
+`DOUBLE PRECISION` 在 CH 上**都能建**（它们是别名）。别名展开成什么（2026-12-18 复核）：
+
+| 发出 | 读回的 `type` |
+|---|---|
+| `BIGINT` | `Int64` |
+| `TEXT` | `String` |
+| `DOUBLE PRECISION` | `Float64` |
+
+三列都不带 `Nullable` 包装、`default_kind` 均为空。所以**空值性确实不落地**，
+初版那句推测在这一点上反而对了；它错在把原因归给 `portableColumnType`（真正的原因是
+`syncTargetType` 无 CH 分支、而 `NOT NULL` 又被静默忽略）。
 
 留下的真问题小得多，且**本轮仍未改**：同一条空值性有两条表达路径——设计器用
 `wrapNullable` 显式包 `Nullable(T)`，建表/同步靠 `DEFAULT NULL` 副作用。今天两者结果
@@ -1247,8 +1257,14 @@ allow_nullable_key is disabled`）。当前路径碰不到（主键列按约定�
 
 外加一句**推测**被推翻：上一轮写同步路径「靠 `portableColumnType` 映射类型，空值性同样
 不落地」。实测 `syncTargetType` 虽无 CH 分支，但 `portable=true` 发出的
-`TEXT` / `BIGINT` / `DOUBLE PRECISION` 在 CH 上都能建（它们是别名），`TEXT` 读回
-`Nullable(String)`。
+`TEXT` / `BIGINT` / `DOUBLE PRECISION` 在 CH 上都能建（它们是别名，分别展开为
+`String` / `Int64` / `Float64`，均**不带** `Nullable` 包装）。
+
+> 这里曾写成「`TEXT` 读回 `Nullable(String)`」，**2026-12-18 复核推翻**：那个
+> `Nullable` 来自同一行的 `DEFAULT NULL`，不是 `TEXT` 这个别名。纯 `TEXT`（无
+> `DEFAULT NULL`）读回的是 `String`。错因是把两个原因归成了一个 ——
+> 而「分清哪个子句带来哪个效果」正是上一轮刚学到的教训，同一个坑又踩了一次。
+> 详参本节末的三方对照表。
 
 ### 错因（可复用的那条）
 
