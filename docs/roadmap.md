@@ -306,5 +306,47 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
    没抓到测试名，是取证失误。
 - 仓库内仍有约 18 个文件 `gofmt -l` 报差异，逐文件看是 CRLF/行内空格造成的整文件重写；
   与 M12 的扩批不同类，是否统一 normalize 需一次独立决定（会污染功能 diff）。
- - live 跑批会在 `build\` 留 DuckDB 数据文件（`zz_cat.duckdb`），本轮已删。**待做**：
-   让 `TestDDLLive*` 的清理覆盖这个产物（现在每次跑完都要手工删）。
+ - ~~live 跑批会在 `build\` 留 DuckDB 数据文件（`zz_cat.duckdb`），**待做**：
+   让 `TestDDLLive*` 的清理覆盖这个产物~~ → **2026-12-18 查出真问题，比原待做严重**。
+   残渣已不复现（代码已改成 `t.TempDir()`），但**那个改动把三条 live 测试改红了，
+   而没人发现** —— live 默认 skip，于是「消除手工残渣」的改动静态地弄坏了一条
+   本来能跑的测试。详见下一条。
+- **DuckDB 在 `t.TempDir()` 里打不开库，而在项目目录下能开**（2026-12-18 实测，
+  未修、根因未定）：布防跑 `TestDDLLiveCatalogScopeThreeEngines` / `TestDDLLiveDesignerThreeEngines`
+  时，三个子测试全红，DuckDB 那条报
+  `duckdb error: IO Error: Cannot open file "C:\Users\…\AppData\Local\Temp\…\001\zz_cat.duckdb": 拒绍访问`。
+
+  **已收窄到「目录位置」这一个变量**（对照实验，同一个插件二进制、同一段代码）：
+
+  | 路径 | 结果 |
+  |---|---|
+  | `t.TempDir()` 下的文件 | ❌ 拒绍访问 |
+  | Temp 下**普通已有目录**（非 `t.TempDir()` 建的） | ❌ 同样失败 |
+  | 正斜杠 / 反斜杠 / 预建空文件 | ❌ 三种形态全失败（所以不是路径格式） |
+  | `build\`（项目目录） | ✅ 打开成功 |
+
+  即变量是 **C: 的 Temp vs D: 的项目目录**，不是目录本身、也不是路径写法。
+
+  **已排除的因**：① 不是 ACL —— 当前用户对 `Temp` 有完全控制权（`icacls` 复核），
+  且 `os.OpenFile(O_RDWR|O_CREATE)` / 写入 / 重开 / 建 `.wal` / `os.Rename`
+  在同一目录里**全部成功**，只有 DuckDB 失败；② 不是宿主没驱动（驱动在插件里，
+  报的是 DuckDB 自己的错而非 `no factory`）；③ 不是传递链丢路径
+  （`engines.go:385` → `main.go:785` 两端都核过）。
+
+  **未定的是根因**，所以没登记成内核缺陷 —— 按铁律五登记的前提是「定位到行」，
+  而我还差一步（试过重定向 `TEMP`/`TMP` 到可写目录，无效，但不确定子进程是否
+  真的继承到了；DuckDB 绑定是 `marcboeker/go-duckdb v1.8.5`，CGO）。
+  搜到的同型现象（Java 绑定报 `AccessDeniedException: …\temp\libduckdb_java*.so`）
+  指向「DuckDB 在 Windows 上要往 temp 写它的库文件」，但**那是推测不是实测**，
+  不当事实用。
+
+  **下一步该做的（不是改代码，是先把它修回可验）**：把 DuckDB 的 live 路径换回
+  项目目录下的固定名（像其它引擎那样用容器），并在测试结束时删除；或给
+  `t.TempDir()` 那个改动补上真机验证。
+
+  **影响面的准确边界**（实跑数出来的，不是估的）：受影响的是**一条子测试跨两个
+  测试函数**——`TestDDLLiveCatalogScopeThreeEngines/duckdb` 与
+  `TestDDLLiveDesignerThreeEngines/duckdb`，各红一次。它们各自的孞生引擎
+  （ClickHouse / Trino）同时红是**因为容器没起**，与本条无关，别混在一起归因。
+  其余 6 个 `TestDDLLive*`（`ddl_live_test.go`）经 `grep` 确认不用 DuckDB，不受影响。
+  而因为 live 默认 skip，**红色不会自己被发现**——这正是它能默默变红的原因。
