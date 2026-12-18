@@ -179,9 +179,24 @@ DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明
 
 验收：一次目录读取只发一个请求（httptest 计数断言）；信任决策成文进 `docs/plugin-market.md`。
 
-## M14 · 方言事实补全 —— 🟡 进行中（2026-12-17：首批会话/kill + connector 分层与分页语法）
+## M14 · 方言事实补全 —— ✅ 完成（2026-12-17 → 12-18，五项全部真机测完）
 
 来源：`docs/dialect-facts.md` §9「待验证」（不许当事实用）。
+**§9 现已全部勾完（无 `- [ ]` 残留）**，所以本里程碑收口。五批的标题与日期：
+① 会话视图与 kill（四家）② CH/Trino 会话 ③ MSSQL nvarchar 折半触发条件
+④ Trino connector 分层与分页语法 ⑤ CH/Trino 主键与 `ORDER BY` 语义。
+期间附带查出并处置了三个真缺陷（会话页列出后台进程、插件浏览丢 schema、
+翻页静默重复第一页）与一批事实更正。
+
+验收（按本文自己的标准「服务器 + 版本 + 读回什么」）逐节核过：
+§7.1 带 PG 16 / MySQL 8.4.13 / SQL Server 2022 / Oracle Free 23，§7.2 带
+ClickHouse 24.8.14.39 / Trino 476，§6.1 带 24.8.14.39，§8.1/§8.2 带 Trino 476；
+每节的结论都写着读回了什么（行数 / 列值 / 错码），不是「命令没报错」。
+探针脚本全部测完即删（铁律四）。
+
+**遗留两项，不属本里程碑范围**（已记入本文「新发现待归位」）：
+建表/同步路径的空值性靠 `DEFAULT NULL` 副作用而非 `wrapNullable`，两者要不要归一
+需拍板；CH 的 `allow_nullable_key` 打开后的行为未测。
 
 - [x] PostgreSQL / MySQL / SQL Server / Oracle 四家的**会话视图与 kill 语句**真机探测并回填
       （`docs/dialect-facts.md` §7 / §7.1）。**探针顺带查出一个真缺陷并已修**：会话页把服务器
@@ -277,6 +292,12 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
   在 CH 上实测都能建（它们是别名），`TEXT` 读回 `Nullable(String)`。）
   建议归位：前两条属**工程约束**（可进 CLAUDE.md 的「工程约束」或 BUILD.md），
   第三条是**待测项**，不应急着改代码。
+- **ClickHouse 的 `allow_nullable_key` 打开后行为未测**（2026-12-18 附带测到）：
+  默认关闭时 CH 拒绕 `ORDER BY` 一个可空列（`Code 44: Sorting key contains nullable
+  columns, but merge tree setting allow_nullable_key is disabled`）。**当前路径碰不到**
+  （建表向导把主键列写进 `ORDER BY`，而主键列按约定不可空），所以不是缺陷。
+  记下它是因为：**将来若允许用户自选排序列，得先测这个 setting 再接线**，
+  否则会在用户那边报一个看不懂的错码。已同步进 `docs/dialect-facts.md` §6.1 末。
 - 工作区根目录 09:21 生成的 `vivastudio.exe` 权限拒绝写入，`go build ./...` 的产物拷贝步骤因此
   失败（编译本身正常，写 `build\` 正常）。属环境残留，待清理后复验。
  - ~~**一次未复现的红**：11:2x 那轮全套报 FAIL 且耗时 126.6s~~ → **已归因**：就是 M10
