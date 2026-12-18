@@ -1,0 +1,80 @@
+From ddf1af71a7e5a562cbe1d71404689fe830625e55 Mon Sep 17 00:00:00 2001
+From: Ben-guanzhi <ben4922@yeah.net>
+Date: Fri, 18 Dec 2026 16:06:19 +0800
+Subject: [PATCH] fix(plugindriver): carry the schema on the
+ connection-oriented wire
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ConnRef/ConnTableRef had no schema field, so Conn.ListTables/ListColumns
+could only forward an empty scope. Engines that do not resolve an empty
+name to their default scope (DuckDB, ClickHouse, Trino — measured on live
+servers 2026-12-16) then saw an empty catalog with err == nil, while the
+statement-oriented path (SchemaArgs) has always carried the caller's
+schema. The same ListTables(schema string) contract, one wire carries it,
+the other drops it.
+
+Both request structs gain Schema (omitempty: old plugins ignore unknown
+JSON fields and keep working). Callers' schema is now forwarded verbatim.
+
+Host-side note: vivastudio's plugin currently substitutes its own
+catalogScope (main / connection database / catalog[.schema]) for the
+empty name; once this lands, that mapping can be deleted.
+
+See vivastudio docs/upstream-dbcore-issues.md defect 4.
+---
+ plugindriver/conndriver.go | 6 +++++-
+ plugindriver/connproto.go  | 7 +++++++
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/plugindriver/conndriver.go b/plugindriver/conndriver.go
+index 138243c..8adcfca 100644
+--- a/plugindriver/conndriver.go
++++ b/plugindriver/conndriver.go
+@@ -384,7 +384,10 @@ func (c *Conn) ListSchemas(ctx context.Context) ([]dbcore.SchemaInfo, error) {
+ }
+ 
+ func (c *Conn) ListTables(ctx context.Context, schema string) ([]dbcore.TableInfo, error) {
+-	raw, err := c.driver.callConn(ctx, connMethodTables, ConnRef{ConnID: c.connID})
++	// The schema the caller passed is forwarded verbatim (see ConnRef.Schema):
++	// the statement-oriented path has always done this (SchemaArgs), and the
++	// two wires must not disagree about the same contract.
++	raw, err := c.driver.callConn(ctx, connMethodTables, ConnRef{ConnID: c.connID, Schema: schema})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -394,6 +397,7 @@ func (c *Conn) ListTables(ctx context.Context, schema string) ([]dbcore.TableInf
+ func (c *Conn) ListColumns(ctx context.Context, schema, table string) ([]dbcore.ColumnInfo, error) {
+ 	raw, err := c.driver.callConn(ctx, connMethodColumns, ConnTableRef{
+ 		ConnID: c.connID,
++		Schema: schema,
+ 		Table:  table,
+ 	})
+ 	if err != nil {
+diff --git a/plugindriver/connproto.go b/plugindriver/connproto.go
+index 780b376..58c98a2 100644
+--- a/plugindriver/connproto.go
++++ b/plugindriver/connproto.go
+@@ -103,11 +103,18 @@ type OpenResult struct {
+ // ConnRef identifies one connection on a plugin.
+ type ConnRef struct {
+ 	ConnID string `json:"connId"`
++	// Schema is the scope the caller asked for. The connection-oriented wire
++	// used to carry no schema at all, so engines that do not resolve an empty
++	// name to their default scope (DuckDB, ClickHouse, Trino) saw an empty
++	// catalog. omitempty keeps old plugins working: they ignore unknown fields.
++	Schema string `json:"schema,omitempty"`
+ }
+ 
+ // ConnTableRef names one object of one connection.
+ type ConnTableRef struct {
+ 	ConnID string `json:"connId"`
++	// Schema is the scope the caller asked for (see ConnRef.Schema).
++	Schema string `json:"schema,omitempty"`
+ 	Table  string `json:"table"`
+ }
+ 
+-- 
+2.31.1.windows.1
+

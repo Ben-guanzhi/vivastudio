@@ -1,0 +1,45 @@
+From 7dd370099d6bc0c0aab2ea846d11d46abec933bd Mon Sep 17 00:00:00 2001
+From: Ben-guanzhi <ben4922@yeah.net>
+Date: Fri, 18 Dec 2026 16:03:06 +0800
+Subject: [PATCH] fix(dm): ListColumns no longer upper-cases the table argument
+
+DM8 stores quoted identifiers case-sensitively (Oracle-compatible), but
+columnsRecipe unconditionally applied strings.ToUpper to schema/table, so
+tables created with quoted lowercase names ("zz_ddl") could never be
+found: the dictionary holds zz_ddl, the query asked for ZZ_DDL. ListIndexes
+in the same driver (oracleRecipe path) did not upper-case and matched fine,
+proving this was a typo, not a design decision.
+
+Pass the identifiers through verbatim; callers hand back the stored spelling
+that ListTables returned. Verified against DM8 20241022 (quoted-lowercase
+table now returns its 2 columns; unquoted tables unaffected).
+
+See vivastudio docs/upstream-dbcore-issues.md defect 1.
+---
+ dm/catalog.go | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/dm/catalog.go b/dm/catalog.go
+index 64b9980..76a5ad6 100644
+--- a/dm/catalog.go
++++ b/dm/catalog.go
+@@ -31,8 +31,14 @@ import (
+ // stays one code path: name, type, nullable, default, pk flag, comment, column id,
+ // identity flag. The identity slot is the literal 0.
+ func columnsRecipe(schema, table string) string {
+-	s := sqltext.QuotedLiteral("oracle", strings.ToUpper(schema))
+-	t := sqltext.QuotedLiteral("oracle", strings.ToUpper(table))
++	// Pass the identifiers through verbatim: DM8 stores quoted names
++	// case-sensitively, exactly like Oracle, and callers hand back the stored
++	// spelling that ListTables returned. Unconditionally upper-casing made
++	// ListColumns find nothing for tables created with quoted lowercase names
++	// (the dictionary holds "zz_ddl", the query asked for 'ZZ_DDL'), while
++	// ListIndexes in the same driver matched fine — the two paths disagreed.
++	s := sqltext.QuotedLiteral("oracle", schema)
++	t := sqltext.QuotedLiteral("oracle", table)
+ 	return `SELECT c.COLUMN_NAME, c.DATA_TYPE ||
+ 		CASE
+ 			WHEN c.DATA_TYPE IN ('VARCHAR2','NVARCHAR2','CHAR','NCHAR','RAW','VARCHAR') THEN
+-- 
+2.31.1.windows.1
+

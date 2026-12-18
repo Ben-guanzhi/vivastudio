@@ -1,0 +1,98 @@
+From ed658ee893765729c168cdc277394514db177808 Mon Sep 17 00:00:00 2001
+From: Ben-guanzhi <ben4922@yeah.net>
+Date: Fri, 18 Dec 2026 16:04:19 +0800
+Subject: [PATCH] fix(mssql): stop halving CHARACTER_MAXIMUM_LENGTH for
+ nchar/nvarchar
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+INFORMATION_SCHEMA.COLUMNS.CHARACTER_MAXIMUM_LENGTH is already in
+characters; the byte-oriented column is sys.columns.max_length. The
+sqlTypeExpr comment claimed otherwise and divided by 2, so every
+fixed-length nchar/nvarchar column was reported at half its real width
+(measured on SQL Server 2022 CU27: nvarchar(200) → nvarchar(100),
+nchar(20) → nchar(10); varchar and nvarchar(max) unaffected).
+
+Downstream impact includes a data-truncation path: hosts that write the
+reported type verbatim into target DDL (vivastudio's migration-script
+generator) would create nvarchar(100) targets for nvarchar(200) sources.
+
+The old test TestSqlTypeExprUnicodeLengthHalved asserted the halving
+itself and would fail on any fix; replaced by
+TestSqlTypeExprDoesNotHalveUnicodeLength, which also pins that
+nchar/nvarchar keep their own branch (the -1 → max case).
+
+See vivastudio docs/upstream-dbcore-issues.md defect 2.
+---
+ mssql/mssql.go      |  9 +++++----
+ mssql/mssql_test.go | 25 ++++++++++++++++---------
+ 2 files changed, 21 insertions(+), 13 deletions(-)
+
+diff --git a/mssql/mssql.go b/mssql/mssql.go
+index 76eba3d..d56f600 100644
+--- a/mssql/mssql.go
++++ b/mssql/mssql.go
+@@ -490,16 +490,17 @@ func (l MSSQLDialect) appendWhere(b *strings.Builder, req *dbcore.TableRowsReque
+ }
+ 
+ // sqlTypeExpr renders a full T-SQL type from INFORMATION_SCHEMA.COLUMNS aliased
+-// as c, including length/precision that DATA_TYPE alone drops. nchar/nvarchar
+-// store UTF-16, so INFORMATION_SCHEMA reports byte length and the type length
+-// is half of it (P1-2).
++// as c, including length/precision that DATA_TYPE alone drops.
++// CHARACTER_MAXIMUM_LENGTH is already in CHARACTERS (the byte-oriented column
++// is sys.columns.max_length), so no type divides it. Measured on SQL Server
++// 2022 CU27: nvarchar(200) reports 200 here, 400 in sys.columns.max_length.
+ const sqlTypeExpr = `CASE
+ 	WHEN c.DATA_TYPE IN (N'char', N'varchar', N'binary', N'varbinary') THEN
+ 		c.DATA_TYPE + N'(' + CASE WHEN c.CHARACTER_MAXIMUM_LENGTH = -1 THEN N'max'
+ 			ELSE CAST(c.CHARACTER_MAXIMUM_LENGTH AS nvarchar(10)) END + N')'
+ 	WHEN c.DATA_TYPE IN (N'nchar', N'nvarchar') THEN
+ 		c.DATA_TYPE + N'(' + CASE WHEN c.CHARACTER_MAXIMUM_LENGTH = -1 THEN N'max'
+-			ELSE CAST(c.CHARACTER_MAXIMUM_LENGTH / 2 AS nvarchar(10)) END + N')'
++			ELSE CAST(c.CHARACTER_MAXIMUM_LENGTH AS nvarchar(10)) END + N')'
+ 	WHEN c.DATA_TYPE IN (N'decimal', N'numeric') THEN
+ 		c.DATA_TYPE + N'(' + CAST(c.NUMERIC_PRECISION AS nvarchar(10)) + N','
+ 			+ CAST(c.NUMERIC_SCALE AS nvarchar(10)) + N')'
+diff --git a/mssql/mssql_test.go b/mssql/mssql_test.go
+index 6799195..cb7ea92 100644
+--- a/mssql/mssql_test.go
++++ b/mssql/mssql_test.go
+@@ -169,17 +169,24 @@ func TestBuildRowsQueryNilRequest(t *testing.T) {
+ 	}
+ }
+ 
+-// P1-2 回归：nchar/nvarchar 是 UTF-16，INFORMATION_SCHEMA 的
+-// CHARACTER_MAXIMUM_LENGTH 是字节数，类型长度必须除 2；char/varchar/
+-// binary/varbinary 保持字节语义，不能除。
+-func TestSqlTypeExprUnicodeLengthHalved(t *testing.T) {
+-	if !strings.Contains(sqlTypeExpr, "CHARACTER_MAXIMUM_LENGTH / 2") {
+-		t.Error("sqlTypeExpr must divide CHARACTER_MAXIMUM_LENGTH by 2 for unicode types")
+-	}
+-	// nchar/nvarchar 必须落在除 2 的分支，不能留在不除 2 的首个分支。
++// P1-2 回归（2026-12-17 真机更正）：CHARACTER_MAXIMUM_LENGTH 已经是字符数
++// （按字节计的是 sys.columns.max_length），任何类型都不该再除 2。
++// 真机实测 SQL Server 2022 CU27：nvarchar(200) 在该列报 200、在
++// sys.columns.max_length 报 400；nchar(20) 报 10 / 20；varchar(200) 报
++// 200 / 200；nvarchar(max) 报 -1 / -1。旧的「除以 2」前提来自对文档语义的
++// 记忆，把目录宽度砍半，经迁移脚本路径还能造成数据截断。
++func TestSqlTypeExprDoesNotHalveUnicodeLength(t *testing.T) {
++	if strings.Contains(sqlTypeExpr, "CHARACTER_MAXIMUM_LENGTH / 2") {
++		t.Error("sqlTypeExpr must not divide CHARACTER_MAXIMUM_LENGTH: it is already in characters")
++	}
++	// nchar/nvarchar 必须仍在自己的分支（保留 -1 → max 的处理），
++	// 不能混进首个分支。
+ 	branches := strings.SplitN(sqlTypeExpr, "WHEN", 3)
+ 	firstBranch := branches[1]
+ 	if strings.Contains(firstBranch, "N'nchar'") || strings.Contains(firstBranch, "N'nvarchar'") {
+-		t.Error("nchar/nvarchar must not sit in the non-halving branch")
++		t.Error("nchar/nvarchar must keep their own branch (with the -1 → max case)")
++	}
++	if !strings.Contains(branches[2], "N'nchar'") || !strings.Contains(branches[2], "N'nvarchar'") {
++		t.Error("nchar/nvarchar branch missing")
+ 	}
+ }
+-- 
+2.31.1.windows.1
+
