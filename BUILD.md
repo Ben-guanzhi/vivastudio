@@ -1447,3 +1447,25 @@ DuckDB 数据文件，**待做**：让 `TestDDLLive*` 的清理覆盖这个产�
 2. 时间戳比对依赖文件 mtime，`git checkout` 会刷新它。所以它防的是「源码改了没重建」，
    防不住「checkout 出一棵比二进制新的树」——那种情况下它会多 skip 一次，
    方向是安全的（宁可多 skip，不可拿旧二进制当真）。
+
+### 一个看着像漏洞、实际不是的边界（2026-12-18 实测确认）
+
+`pluginArtifactStale()` 在**二进制不存在**时返回 `(false, "")`，即**不 skip**。读代码时
+这会看着像漏洞：门禁在最该响的时候不响。但追下去是对的，**两个方向都验了**：
+
+| 文件 | 二进制缺失时的实际行为 | 谁拦的 |
+|---|---|---|
+| `ddl_live_test.go` / `ddl_catalog_live_test.go` | `SKIP … no plugin binary` | 门禁**之前**已有的 `os.Stat` |
+| `syncdb_cross_live_test.go` | `FAIL … PostgreSQL 没有插件：设置 VIVASTUDIO_PLUGIN_POSTGRESQL=… 后重启` | `db.go:216` |
+
+后一行是**实测**的（临时改名二进制 + 布防 `build/.cross-sync-live` 后跑）：它走到
+`db.go:216` 并**响亮失败**，不是静默绿。所以三条路径各有归属，没留「安静通过」的缝。
+
+**为何需要记这一笔**：三个文件在二进制缺失时行为不一致（两个 skip、一个报错），
+下一个人读到会以为是漏写。它们确实不同，但两种结果都响亮、都有归属：
+skip 的理由写在文案里，报错的文案直接告诉用户该设哪个环境变量。
+
+另一个实测到的细节：`syncdb_cross_live_test.go` 有自己的布防标记
+（`build/.cross-sync-live`，与 `build/.ddl-live` 不同）。所以**只布防 `.ddl-live`
+跑它是测不到东西的**——它会因自己的标记缺失而 SKIP，看上去像“跑过了”。
+我第一次验就踩了这一步，布防错了标记、得到 SKIP，差点读成“二进制缺失也被门禁拦住了”。
