@@ -46,6 +46,26 @@ jobs:
         with:
           go-version: '1.27.x'
 
+      - name: Authenticate private modules
+        # go.mod requires three modules under github.com/Ben-guanzhi: dbcore is
+        # public, but host-sdk and plugin-runtime are PRIVATE. Without a
+        # credential, `go build` fails at them ("could not read Username for
+        # 'https://github.com'") — this was masked for days by the parity step
+        # failing first. GOPRIVATE keeps the go tool from asking the public
+        # proxy/checksum DB for them; the insteadOf rewrite injects the token
+        # for any git fetch the go tool makes. The secret (GH_PAT, a PAT that
+        # can read those two private repos) is provisioned in repo settings —
+        # if it is absent the step fails loudly rather than silently skipping,
+        # so a missing credential can never look like a green build.
+        shell: bash
+        run: |
+          if [ -z "${{ secrets.GH_PAT }}" ]; then
+            echo "::error::GH_PAT secret is not set; private modules (host-sdk, plugin-runtime) cannot be fetched"
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${{ secrets.GH_PAT }}@github.com/".insteadOf "https://github.com/"
+          echo "GOPRIVATE=github.com/Ben-guanzhi/host-sdk,github.com/Ben-guanzhi/plugin-runtime" >> "$GITHUB_ENV"
+
       - name: Viva local parity
         # AGENTS.md 规则 1 的白名单是有条件的：viva-local/ 须与上游逐文件哈希
         # 一致，只有改动清单列出的文件可以不同。这一步把那句话变成可执行检查，
