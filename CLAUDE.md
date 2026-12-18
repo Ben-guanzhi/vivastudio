@@ -58,7 +58,16 @@ go.mod，根目录的 `go test ./...` **永远进不去它**，所以最后那�
 （`build-release.ps1` 曾只跳 3 个、CI 跳 5 个），那时发布构建与 CI 不再等价。若名单变了，
 改 `ci.yml` 并同步本文件与 `BUILD.md`，而不是新增一份。
 
-live 测试默认 skip；布防方式与变量名以代码里的 `os.Getenv` 为准，别凭记忆写。
+live 测试默认 skip。布防有**两类机制**，本句旧版只提了前者（“以 `os.Getenv` 为准”），
+而我自己就因漏了后者而误读过一次 SKIP（2026-12-18，详 BUILD.md）：
+
+1. **环境变量**（`os.Getenv`）—— 变量名以代码为准，别凭记忆写。
+2. **标记文件**（`os.Stat`）—— **而且有两个，彼此不同**：
+   `build/.ddl-live`（`ddl_live_test.go` / `ddl_catalog_live_test.go`）与
+   `build/.cross-sync-live`（`syncdb_cross_live_test.go`）。
+   **只布防前者跑后者，它会 SKIP 而看上去像「跑过了、被什么东西拦住了」**。
+   两类 skip 的文案现在都点名了原因（`not armed (no build/.xxx-live marker)`
+   vs `plugin binary predates cmd/viva-sqlplugin/...`），**看文案就能分辨，不要猜**。
 交付必须含：改动文件 / 测试数量变化 / 真机证据 / **已知限制与未做清单**。
 
 ## 沟通
