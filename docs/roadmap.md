@@ -124,18 +124,19 @@ DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明
 来源：`docs/upstream-dbcore-issues.md` 跟踪表。**2026-12-18 更新**：五条缺陷（含
 M14 期间新增的缺陷 5）已全部建成上游 issue，链接登记进跟踪表：
 
-- 缺陷 1 DM8 列目录 `ToUpper`（`dm/catalog.go:34-35`）→ [dbcore#2](https://github.com/Ben-guanzhi/dbcore/issues/2)，**patch 已附**（`docs/upstream-patches/0001-fix-dm-*.patch`，本地 `go build`/`vet`/`test` 通过）
-- 缺陷 2 MSSQL nvarchar 长度折半（`mssql/mssql.go:502`）→ [dbcore#3](https://github.com/Ben-guanzhi/dbcore/issues/3)，**patch 已附**（含测试更正：旧测试把错误前提锁死，必须同步改）
+- 缺陷 1 DM8 列目录 `ToUpper`（`dm/catalog.go:34-35`）→ [dbcore#2](https://github.com/Ben-guanzhi/dbcore/issues/2) + [PR #7](https://github.com/Ben-guanzhi/dbcore/pull/7)（**已 push + 提 PR**，本地 `go build`/`vet`/`test` 通过）
+- 缺陷 2 MSSQL nvarchar 长度折半（`mssql/mssql.go:502`）→ [dbcore#3](https://github.com/Ben-guanzhi/dbcore/issues/3) + [PR #8](https://github.com/Ben-guanzhi/dbcore/pull/8)（**已 push + 提 PR**，含测试更正：旧测试把错误前提锁死，必须同步改）
 - 缺陷 3 插件连接 `ListIndexes`/`ListForeignKeys` 恒 `ErrNotSupported`（`plugindriver/conndriver.go:404-412`）→ [dbcore#4](https://github.com/Ben-guanzhi/dbcore/issues/4)，**待上游讨论方案后再附 patch**（需内核+插件+宿主三方同步）
-- 缺陷 4 连接态线协议不带 schema（宿主已用 `catalogScope` 绕过，内核修好后删除该映射）→ [dbcore#5](https://github.com/Ben-guanzhi/dbcore/issues/5)，**patch 已附**（`ConnRef`/`ConnTableRef` 加 `Schema`，`omitempty` 向后兼容）
+- 缺陷 4 连接态线协议不带 schema（宿主已用 `catalogScope` 绕过，内核修好后删除该映射）→ [dbcore#5](https://github.com/Ben-guanzhi/dbcore/issues/5) + [PR #9](https://github.com/Ben-guanzhi/dbcore/pull/9)（**已 push + 提 PR**，`ConnRef`/`ConnTableRef` 加 `Schema`，`omitempty` 向后兼容）
 - 缺陷 5 浏览线协议无翻页腿 + Trino 方言分页语法（`connproto.go:163-171`、`trino/dialect.go:36-44`）→ [dbcore#6](https://github.com/Ben-guanzhi/dbcore/issues/6)，**待上游讨论方案后再附 patch**（同上，三方同步）
 
-中英双语的提交说明草稿：`docs/upstream-patches/cover-email.md`。
+中英双语的提交说明：`docs/upstream-patches/cover-email.md`（草稿），**已作为评论发在
+issue #2 下**（含 PR 对照表与复现环境说明）；#2/#3/#5 下各补了一条指向对应 PR 的评论。
 
-验收（部分达成）：上游 issue 链接已登记进表 ✅；**内核发版后**按各条「移除条件」
-清理宿主侧记录与测试注释（待上游）。
-**边界**：dbcore 是兄弟仓库，改它超出本仓库授权范围——本次只在本地克隆
-（`D:/tools/db/dbcore`）生成 patch 并入库，**未 push、未提 PR**。
+验收（部分达成）：上游 issue 链接已登记进表 ✅；三个 PR 已提出 ✅；**内核发版后**
+按各条「移除条件」清理宿主侧记录与测试注释（待上游）。
+**边界**：dbcore 是兄弟仓库——本次经用户授权 push 了三个分支并提 PR（#7/#8/#9），
+真机复跑（对活服务器读回验证）待容器环境可用后补。
 
 ## M12 · i18n 分批扩清单 —— ✅ 完成（2026-12-17，非测试文件全部纳入）
 

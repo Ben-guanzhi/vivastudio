@@ -15,16 +15,19 @@
 
 | # | 缺陷 | 内核位置 | 严重度 | 状态 | 移除条件 |
 |---|---|---|---|---|---|
-| 1 | DM8 列目录强制大写化表名参数，带引号小写名的表查不到列 | `dm/catalog.go:34-35` | 高 | **已提交** → [dbcore#2](https://github.com/Ben-guanzhi/dbcore/issues/2)（2026-12-18；patch 已附，见下方"提交记录"） | 内核发版包含修复；vivastudio 侧 DM8 网格编辑/同步重跑恢复后，撤掉 `ddl_live_test.go` 里对应的记录性注释 |
-| 2 | MSSQL 上报的 nchar/nvarchar 长度被折半 | `mssql/mssql.go:502` | 高 | **已提交** → [dbcore#3](https://github.com/Ben-guanzhi/dbcore/issues/3)（2026-12-18；patch 已附，含测试更正） | 同上；撤掉 `ddl_live_test.go` 中"目录长度折半"的说明 |
+| 1 | DM8 列目录强制大写化表名参数，带引号小写名的表查不到列 | `dm/catalog.go:34-35` | 高 | **已提交** → [dbcore#2](https://github.com/Ben-guanzhi/dbcore/issues/2) + [PR #7](https://github.com/Ben-guanzhi/dbcore/pull/7)（2026-12-18） | 内核发版包含修复；vivastudio 侧 DM8 网格编辑/同步重跑恢复后，撤掉 `ddl_live_test.go` 里对应的记录性注释 |
+| 2 | MSSQL 上报的 nchar/nvarchar 长度被折半 | `mssql/mssql.go:502` | 高 | **已提交** → [dbcore#3](https://github.com/Ben-guanzhi/dbcore/issues/3) + [PR #8](https://github.com/Ben-guanzhi/dbcore/pull/8)（2026-12-18；含测试更正） | 同上；撤掉 `ddl_live_test.go` 中"目录长度折半"的说明 |
 | 3 | 插件连接一律读不到索引与外键（协议无通道，底层驱动明明实现了） | `plugindriver/conndriver.go:404-412` | 中高 | **已提交** → [dbcore#4](https://github.com/Ben-guanzhi/dbcore/issues/4)（2026-12-18；待上游讨论方案后再附 patch） | 内核补 `viva.indexes` / `viva.foreignkeys` 通道（或 bless 宿主侧等价方案）后，结构页两页签恢复，撤掉 BUILD.md 对应条目 |
-| 4 | 连接态线协议不携带 schema，导致把空名解析不到默认作用域的引擎目录恒为空（**宿主已自行绕过**，此处仍建议内核改进） | `plugindriver/conndriver.go:387`、`connproto.go:104-112` | 中（宿主可绕） | **已提交** → [dbcore#5](https://github.com/Ben-guanzhi/dbcore/issues/5)（2026-12-18；patch 已附） | 内核在两处请求里带上调用方传入的 schema，宿主侧 `catalogScope` 的替代逻辑即可删除 |
+| 4 | 连接态线协议不携带 schema，导致把空名解析不到默认作用域的引擎目录恒为空（**宿主已自行绕过**，此处仍建议内核改进） | `plugindriver/conndriver.go:387`、`connproto.go:104-112` | 中（宿主可绕） | **已提交** → [dbcore#5](https://github.com/Ben-guanzhi/dbcore/issues/5) + [PR #9](https://github.com/Ben-guanzhi/dbcore/pull/9)（2026-12-18） | 内核在两处请求里带上调用方传入的 schema，宿主侧 `catalogScope` 的替代逻辑即可删除 |
 | 5 | 浏览路径的线协议没有翻页腿，且 Trino 方言的 `LIMIT n OFFSET m` 服务器根本不接受——**翻页在插件引擎上静默重复第一页** | `plugindriver/connproto.go:163-171`、`trino/dialect.go:36-44` | **高** | **已提交** → [dbcore#6](https://github.com/Ben-guanzhi/dbcore/issues/6)（2026-12-18；待上游讨论方案后再附 patch） | 内核给 `ConnBrowseParams` 加 page/offset、Trino 方言改渲染 `OFFSET n ROWS FETCH FIRST m ROWS ONLY`；随后 `trino_paging_live_test.go` 的第二条翻成正向断言 |
 
 ### 提交记录（2026-12-18）
 
 五条缺陷已全部建成上游 issue（#2–#6），正文即本文档对应章节的英文版（含根因、
-真机复现步骤、建议修复、宿主侧影响）。附带的三个 patch 在本地 dbcore 克隆
+真机复现步骤、建议修复、宿主侧影响）。**三个 patch 已 push 到 dbcore 并提 PR**
+（#7 / #8 / #9，均 open），分支名与 patch 文件名一致；中英双语的提交说明已作为
+评论发在 issue #2 下（含 PR 对照表与复现环境说明），#2/#3/#5 下各补了一条指向
+对应 PR 的评论。附带的三个 patch 在本地 dbcore 克隆
 （`D:/tools/db/dbcore`，v0.21.0-1-g3461718）上生成并通过 `go build` / `go vet` /
 `go test`：
 
