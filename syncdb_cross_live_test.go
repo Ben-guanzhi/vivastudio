@@ -61,6 +61,13 @@ func crossSyncPair(t *testing.T) (*dbConn, *dbConn, string) {
 		t.Setenv("VIVASTUDIO_LIVE_MYSQL", "root:dbcore@tcp("+host+":53306)/dbcore")
 	}
 	plugin := `D:\tools\db\vivastudio\build\vivastudio-sqlplugin.exe`
+	// Same guard as ddl_live_test.go: both halves of a cross-engine sync run in
+	// the plugin process, so a stale binary would test code that no longer exists
+	// while still reporting a clean result.
+	if stale, name := pluginArtifactStale(); stale {
+		t.Skipf("plugin binary predates cmd/viva-sqlplugin/%s: rebuild it before "+
+			"trusting a live result (see BUILD.md)", name)
+	}
 	t.Setenv("VIVASTUDIO_PLUGIN_POSTGRESQL", plugin+";postgresql")
 	t.Setenv("VIVASTUDIO_PLUGIN_MYSQL", plugin+";mysql")
 	src := liveOpen(t, "VIVASTUDIO_LIVE_PG", "postgresql")

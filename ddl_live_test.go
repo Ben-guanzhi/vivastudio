@@ -117,6 +117,17 @@ func ddlOpen(t *testing.T, e ddlLiveEngine) *dbConn {
 	if _, err := os.Stat(plugin); err != nil {
 		t.Skipf("no plugin binary: %v", err)
 	}
+	// A binary older than the plugin module is not evidence about the current
+	// code: every statement this test runs goes through that process. 2026-12-18:
+	// build\vivastudio-sqlplugin.exe was 20 minutes older than main.go and a
+	// DuckDB probe ran against it — the conclusion happened to survive (the only
+	// later change touched BrowseRows, not connOpen), but that was luck, not a
+	// guard. bundled_plugin_e2e_test.go already has this check; reuse it rather
+	// than invent a second opinion that can disagree.
+	if stale, name := pluginArtifactStale(); stale {
+		t.Skipf("plugin binary predates cmd/viva-sqlplugin/%s: rebuild it before "+
+			"trusting a live result (see BUILD.md)", name)
+	}
 	t.Setenv(engineEnvKey(e.kind), plugin+";"+e.kind)
 	t.Setenv(e.env, e.dsn)
 	conn := liveOpen(t, e.env, e.kind)

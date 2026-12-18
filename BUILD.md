@@ -1312,6 +1312,13 @@ DuckDB 数据文件，**待做**：让 `TestDDLLive*` 的清理覆盖这个产�
 
 对照实验（同一个插件二进制、同一段代码，只换路径）：
 
+> 二进制新鲜度已查（否则这整张表不可信）：`build\vivastudio-sqlplugin.exe` 是 12-17 15:37
+> 的，而 `cmd/viva-sqlplugin/main.go` 是 15:51 的——**二进制比源码旧**。但
+> `git log --since` 查到唯一的后续改动是 `db3fd1e`（15:57），而它**只改了
+> `BrowseRows` 那一行**（`git show` 逐行核过）。DuckDB 失败发生在 `connOpen`
+> （打开库文件），不经过浏览路径，所以**本表结论不受过期二进制影响**。
+> 记下它是为了：下次谁看到这两张时间戳会怀疑这组对照，而那个怀疑当时已经做过了。
+
 | 路径 | 结果 |
 |---|---|
 | `t.TempDir()` 下的文件 | ❌ 拒绝访问 |
@@ -1372,3 +1379,63 @@ DuckDB 数据文件，**待做**：让 `TestDDLLive*` 的清理覆盖这个产�
    「给 `t.TempDir()` 补真机验证」，两者都改变 live 测试的行为，属需要拍板的取舍
    （前者会重新引入一点残渣风险，后者要先知道根因）。已记进 roadmap。
 3. `TEMP` 重定向那一步没查实子进程继承性，所以那条观测**既不支持也不推翻**假设。
+
+## 修复日志（2026-12-18）：三个 live 测试文件缺「二进制新鲜度」门禁——已补，双向验过
+
+上一轮那条 DuckDB 探测引出的一个真问题：`build\vivastudio-sqlplugin.exe` 比
+`cmd\viva-sqlplugin\main.go` **旧 20 分钟**，而我拿着它跑了对照实验。
+
+### 仓库里本来就有这个检查，只是三个文件没用
+
+`bundled_plugin_e2e_test.go:98` 的 `pluginArtifactStale()` 会比对二进制与插件模块
+（源码/go.mod/go.sum）的时间戳，过期就 skip 并**点名是哪个文件**。但：
+
+| 文件 | 有无新鲜度检查 |
+|---|---|
+| `bundled_plugin_e2e_test.go` | ✅ 有（skip 并点名原因） |
+| `ddl_live_test.go` | ❌ 无——「有二进制就用」 |
+| `ddl_catalog_live_test.go` | ❌ 无 |
+| `syncdb_cross_live_test.go` | ❌ 无 |
+
+后三个写死了同一个路径、只 `os.Stat` 判存在。**后果**：过期二进制下它们照跑，
+报出的错看起来像引擎或环境事实，而实际上是「在测一份已经不是当前代码的东西」。
+这正是铁律三说的假绿，只是这次假的是「红得莫名其妙」。
+
+### 修法：复用既有函数，不写第二份判断
+
+三处都调 `pluginArtifactStale()`（同包，无需新逻辑）。**刻意不自己写一份**：
+两份判据会分叉，而这份逻辑刚被证明是对的（它点名了 `main.go`）。
+
+### 两个方向都验了（永不变的 guard 是装饰）
+
+1. **会触发**：用当前那个过期二进制布防跑
+   `TestDDLLiveCatalogScopeThreeEngines` → 三个子测试全部
+   `SKIP … plugin binary predates cmd/viva-sqlplugin/main.go: rebuild it before
+   trusting a live result`。**点名了具体文件**，不是笼统的 skip。
+2. **不会误触发**：重建二进制（`GOWORK=off go build`，12-18 13:31）后重跑
+   → guard **不再触发**，DuckDB 报出的是真错（`Cannot open file … 拒绝访问`）。
+   两个方向都过，所以它不是「永远 skip」的装置。
+
+### 顺带得到一条加强证据
+
+第 2 步是用**最新二进制**跑的，DuckDB 仍然打不开 Temp 下的库。所以上一轮那条
+「T2 结论不受过期二进制影响」从**代码路径推断**升级为**实测确认**：
+过期二进制这个变量已经排除，问题依旧在。`docs/roadmap.md` 与本轮日志里那两处
+「已查」的注记因此站得住。
+
+### 验证
+
+- `go build` 0 / `go vet` 0 / 全套 `-skip` ok 27.3s /
+  插件 module `GOWORK=off go vet` + `go test` ok。
+- 三个改动文件 `gofmt -l` 报差异，但**改动前后同样报**（`git stash` 对照过），
+  是仓库既存的 CRLF 现象（roadmap「新发现待归位」记着约 18 个文件），不是本轮引入。
+- 布防已撤（`build\.ddl-live` 不存在），`build\` 无 DuckDB 残渣。
+- 二进制已重建到最新（这本身是好事：下次 live 跑批不会再撞这个坑）。
+
+### 已知限制
+
+1. guard 只在**布防后**才起作用——未布防时这三个文件本来就 SKIP，无从体现。
+   也就是说它防的是「布防了但忘了重建二进制」，不是「忘了布防」。
+2. 时间戳比对依赖文件 mtime，`git checkout` 会刷新它。所以它防的是「源码改了没重建」，
+   防不住「checkout 出一棵比二进制新的树」——那种情况下它会多 skip 一次，
+   方向是安全的（宁可多 skip，不可拿旧二进制当真）。

@@ -256,6 +256,12 @@ func TestDDLLiveSyncIntoTrino(t *testing.T) {
 	if _, err := os.Stat(pluginPath); err != nil {
 		t.Skipf("no plugin: %v", err)
 	}
+	// Same guard as ddl_live_test.go: a stale binary turns a live run into an
+	// opinion about code that no longer exists (see the note there).
+	if stale, name := pluginArtifactStale(); stale {
+		t.Skipf("plugin binary predates cmd/viva-sqlplugin/%s: rebuild it before "+
+			"trusting a live result (see BUILD.md)", name)
+	}
 	plugins.load()
 	os.Setenv(engineEnvKey("trino"), pluginPath+";trino")
 	p, pass := liveProfile("sync-trino", "trino",
