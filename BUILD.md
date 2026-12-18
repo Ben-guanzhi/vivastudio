@@ -1304,9 +1304,17 @@ DuckDB 数据文件，**待做**：让 `TestDDLLive*` 的清理覆盖这个产�
 
 ```
 --- FAIL: TestDDLLiveCatalogScopeThreeEngines/duckdb
-    duckdb connect: … duckdb error: IO Error: Cannot open file
-    "C:\Users\…\AppData\Local\Temp\TestDDLLiveCatalogScope…\001\zz_cat.duckdb": 拒绝访问
+    duckdb connect: database/sql/driver: could not connect to database:
+    duckdb error: IO Error: Cannot open file
+    "C:\Users\<user>\AppData\Local\Temp\TestDDLLiveCatalogScopeThreeEngines2018562793\001\
+    zz_cat.duckdb": 拒绝访问
 ```
+
+路径里的用户名与测试号随机段已略去，其余逐字原样。**故意留两个可搜索的钩子**：
+`拒绝访问`（Windows 的原词）与叶子目录 `001`（`t.TempDir()` 在子测试里的形状）。
+初版这里用 `…` 省略了中段，那段省略会让这条引文 grep 不回来——引文里的省略
+与错字同价：它们都把「下次能搜到」这条路堵上了。
+另：服务器回的是 GBK 字节，UTF-8 终端里显示为乱码，所以搜乱码也搜不到。
 
 ### 收窄过程：变量只有一个——目录位置
 

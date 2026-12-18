@@ -313,8 +313,19 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
    本来能跑的测试。详见下一条。
 - **DuckDB 在 `t.TempDir()` 里打不开库，而在项目目录下能开**（2026-12-18 实测，
   未修、根因未定）：布防跑 `TestDDLLiveCatalogScopeThreeEngines` / `TestDDLLiveDesignerThreeEngines`
-  时，三个子测试全红，DuckDB 那条报
-  `duckdb error: IO Error: Cannot open file "C:\Users\…\AppData\Local\Temp\…\001\zz_cat.duckdb": 拒绍访问`。
+  时，三个子测试全红，DuckDB 那条报（下例路径已略去用户名与测试号的随机段，
+  其余逐字原样）：
+
+  ```
+  duckdb error: IO Error: Cannot open file "C:\Users\<user>\AppData\Local\Temp\
+  TestDDLLiveCatalogScopeThreeEngines2018562793\001\zz_cat.duckdb": 拒绝访问
+  ```
+
+  两个可搜索的钩子故意留着：**`拒绝访问`**（Windows 的原词，不是「拒绍」——
+  引文里的错字会让这条再也 grep 不回来）与叶子目录名 **`001`**
+  （`t.TempDir()` 在子测试里的形状，实测得到）。
+  另注意服务器回的是 **GBK 字节**，在 UTF-8 终端里显示为乱码（`ܡ` 一类），
+  搜乱码也搜不到——要搜就搜 `Cannot open file` 或 `拒绝访问`。
 
   **已收窄到「目录位置」这一个变量**（对照实验，同一个插件二进制、同一段代码；
   该二进制比源码旧 20 分钟，但 `db3fd1e` 只改了 `BrowseRows` 一行、不经过
@@ -322,7 +333,7 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
 
   | 路径 | 结果 |
   |---|---|
-  | `t.TempDir()` 下的文件 | ❌ 拒绍访问 |
+  | `t.TempDir()` 下的文件 | ❌ 拒绝访问 |
   | Temp 下**普通已有目录**（非 `t.TempDir()` 建的） | ❌ 同样失败 |
   | 正斜杠 / 反斜杠 / 预建空文件 | ❌ 三种形态全失败（所以不是路径格式） |
   | `build\`（项目目录） | ✅ 打开成功 |
@@ -355,7 +366,7 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
 
   **影响面的准确边界**（实跑数出来的，不是估的）：受影响的是**一条子测试跨两个
   测试函数**——`TestDDLLiveCatalogScopeThreeEngines/duckdb` 与
-  `TestDDLLiveDesignerThreeEngines/duckdb`，各红一次。它们各自的孞生引擎
+  `TestDDLLiveDesignerThreeEngines/duckdb`，各红一次。它们各自同批的另两个引擎
   （ClickHouse / Trino）同时红是**因为容器没起**，与本条无关，别混在一起归因。
   其余 6 个 `TestDDLLive*`（`ddl_live_test.go`）经 `grep` 确认不用 DuckDB，不受影响。
   而因为 live 默认 skip，**红色不会自己被发现**——这正是它能默默变红的原因。

@@ -226,7 +226,7 @@ allow_nullable_key is disabled`。建表向导目前把主键列写进 `ORDER BY
 | `ALTER COLUMN … SET DATA TYPE` | ❌ `does not support setting column types` | 未测 |
 
 所以「Trino 支不支持 X」**没有单一答案**：读路径全 catalog 一致，写路径逐 connector 而定。
-客户端不得为 Trino 造任何「写一定能成」的假定；connector 的拒绍按原样呈现（既有做法），
+客户端不得为 Trino 造任何「写一定能成」的假定；connector 的拒绝按原样呈现（既有做法），
 不造替代形态。
 
 **列类型原样报告**（与既有结论一致，非 memory 上也成立）：`bigint` / `varchar(25)` /
