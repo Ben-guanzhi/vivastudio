@@ -33,6 +33,8 @@ $changed = @(
     'ui/effects.go'            # 4 EffectState.Cancel
     'ui/focus_bind.go'         # 4 RequestFocus
     'ui/frame.go'              # 4 Box.SingleLine
+    'ui/tree.go'               # 5 行内容回调带 row Box + paintOver 重新声明行 hit
+                                   #   （对象树 hover/点击被内容 hit 遮蔽的修复；README 已记，此处曾漏）
 )
 
 # 重建步骤里被有意删掉的 internal 子包（demo / gallery / 平台后端等）。
