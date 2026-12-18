@@ -248,11 +248,41 @@ ClickHouse 24.8.14.39 / Trino 476，§6.1 带 24.8.14.39，§8.1/§8.2 带 Trino
 
 验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
 
-## M15 · viva 上游 PR 推进 —— ⬜ 四项均「待提交」
+## M15 · viva 上游 PR 推进 —— 🔶 部分提交（2026-12-18）
 
 来源：`docs/upstream-viva-prs.md`（PaintLine / TableRowTinter / HeaderTooltips+Hint /
 EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本后重新应用；
 **没有实际 PR 链接的项不得标记完成**。
+
+**2026-12-18 提交前审计推翻了原前提**：viva 上游 main 已从 v0.6.5 前进到 v0.7.1
+（+50 提交，重构为 `base/`+`components/`），逐项对照 fork 改动后：
+
+| fork 改动（v0.6.5） | 当前 main 状态 |
+|---|---|
+| 导出 `TextareaSnapshot.PaintLine` | **已上游化**（`components` 已有该字段 + 测试）；**但声明式路径设不进去**——`FieldArea` 内部建 snapshot、`Field` 无此字段，钩子仍是死的 |
+| `Field` → `PaintLine` 透传 | **仍缺**（本次提交补上） |
+| `KeyHandler`/`NavKeys`/`OnKeyArea` | 已被 main 的 `Box.OnKey`+`NavigationKeys` 取代（但仅 TextField，TextArea 会 panic） |
+| `bindDone`/`Changed` | **已上游化**（main `Field` 有 `changed` + `Box.Changed`） |
+| `RequestFocus` | **已上游化**（main 有 `Box.RequestFocus()`） |
+| `SingleLine` | **仍缺** |
+| `TableRowTinter` | **仍缺** |
+| `HeaderTooltips` + tooltip 守卫 | **仍缺** |
+| `EffectState.Cancel()` 导出 | **仍缺**（`cancel()` 未导出） |
+| `Tree` content `(i, Box)` | 已被 main 的 `LabelFor(RowID(i))` + `PaintTreeRow` 取代 |
+
+**已提交**：[vivaui/viva#644](https://github.com/vivaui/viva/pull/644)
+`feat(base): let a Field's PaintLine reach the FieldArea it declares`
+（分支 `feat/field-paintline-passthrough`，基于 main 0e902ec8；`Field.PaintLine`
+一个叠加字段 + `FieldArea` 一行透传；新测试 `TestFieldAreaPaintLineReachesTheTextareaSnapshot`
+经可证伪验证——去掉透传即红、加上即绿）。这是原 M15「PaintLine」项在 main 上
+**真正仍缺的那一小块**：上游已导出钩子，缺的是声明式路径的 setter。
+
+**未提交（仍需独立决策，不在本 PR 范围）**：`SingleLine`、`TableRowTinter`、
+`HeaderTooltips`、`EffectState.Cancel` 导出——均是对 main 新架构的 additive 改动，
+但各自更大、需逐个评估（main 已重构，不能照 v0.6.5 补丁直接提）。
+
+**已清理**：fork 上两条基于 v0.6.5 的过时分支 `feat/textarea-paintline`、
+`feat/field-paintline` 已删除（本地 + 远端 API）。
 
 ## 非目标（沿用差距分析 §6）
 
