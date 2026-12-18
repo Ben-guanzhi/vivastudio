@@ -39,13 +39,24 @@ import (
 // ddlCatalogEngines is the three-engine set, with the DSN each is reachable at.
 // DuckDB is a file the test creates; the other two are containers.
 //
-// 2026-12-17：DuckDB 不再写死到 build\zz_cat.duckdb，而是每个测试在 t.TempDir()
-// 里建独立文件（测试结束自动删除）。原先固定路径留下残渣要人手工清，还会让
-// 两次测试之间共享同一份数据库状态（上一次建的表/类型会污染下一次）。
+// 2026-12-17：DuckDB 不再写死到 build\zz_cat.duckdb，而是每个测试建独立文件，
+// 避免两次测试之间共享同一份数据库状态（上一次建的表/类型会污染下一次）。
+//
+// 2026-12-18 更正：独立文件放在 build\ 下，不是 t.TempDir()。实测（对照实验，
+// 同一个插件二进制、同一段代码，只换路径）DuckDB 在 Windows 上打不开 C: 的 Temp
+// 目录里的库文件（IO Error: Cannot open file ... 拒绝访问），而在项目的 build\
+// 下能开；普通已有目录、正斜杠/反斜杠、预建空文件都试过，变量就是 C: Temp vs
+// D: 项目目录，不是目录本身也不是路径写法。t.TempDir() 在 C: 的 Temp 下，所以
+// 那条改动把 DuckDB 的 live 测试静默弄红了（live 默认 skip，红色不会自己被发现）。
+// 文件名带测试名保证互不污染，t.Cleanup 负责删除，不留残渣。
 func ddlCatalogEngines(t *testing.T) []ddlLiveEngine {
 	t.Helper()
 	h := ddlLiveHost()
-	duckFile := filepath.Join(t.TempDir(), "zz_cat.duckdb")
+	// A unique name per test keeps the two callers (catalog scope / designer) from
+	// sharing one database; build\ is where DuckDB can actually open a file on
+	// Windows (measured: C: Temp is refused, the project dir is not).
+	duckFile := filepath.Join("build", "zz_cat_"+strings.ToLower(strings.ReplaceAll(t.Name(), "/", "_"))+".duckdb")
+	t.Cleanup(func() { _ = os.Remove(duckFile) })
 	return []ddlLiveEngine{
 		{"VIVASTUDIO_LIVE_DUCKDB", "duckdb", duckFile, "", ""},
 		{"VIVASTUDIO_LIVE_CLICKHOUSE", "clickhouse",

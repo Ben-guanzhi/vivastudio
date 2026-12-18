@@ -248,7 +248,7 @@ ClickHouse 24.8.14.39 / Trino 476，§6.1 带 24.8.14.39，§8.1/§8.2 带 Trino
 
 验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
 
-## M15 · viva 上游 PR 推进 —— 🔶 部分提交（2026-12-18）
+## M15 · viva 上游 PR 推进 —— [OK] 四项已提交（2026-12-18）
 
 来源：`docs/upstream-viva-prs.md`（PaintLine / TableRowTinter / HeaderTooltips+Hint /
 EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本后重新应用；
@@ -264,22 +264,26 @@ EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本�
 | `KeyHandler`/`NavKeys`/`OnKeyArea` | 已被 main 的 `Box.OnKey`+`NavigationKeys` 取代（但仅 TextField，TextArea 会 panic） |
 | `bindDone`/`Changed` | **已上游化**（main `Field` 有 `changed` + `Box.Changed`） |
 | `RequestFocus` | **已上游化**（main 有 `Box.RequestFocus()`） |
-| `SingleLine` | **仍缺** |
-| `TableRowTinter` | **仍缺** |
-| `HeaderTooltips` + tooltip 守卫 | **仍缺** |
-| `EffectState.Cancel()` 导出 | **仍缺**（`cancel()` 未导出） |
+| `SingleLine` | **已提交** [#646](https://github.com/vivaui/viva/pull/646) |
+| `TableRowTinter` | **已提交** [#647](https://github.com/vivaui/viva/pull/647) |
+| `HeaderTooltips` + tooltip 守卫 | **已提交** [#648](https://github.com/vivaui/viva/pull/648) |
+| `EffectState.Cancel()` 导出 | **已提交** [#645](https://github.com/vivaui/viva/pull/645) |
 | `Tree` content `(i, Box)` | 已被 main 的 `LabelFor(RowID(i))` + `PaintTreeRow` 取代 |
 
-**已提交**：[vivaui/viva#644](https://github.com/vivaui/viva/pull/644)
-`feat(base): let a Field's PaintLine reach the FieldArea it declares`
-（分支 `feat/field-paintline-passthrough`，基于 main 0e902ec8；`Field.PaintLine`
-一个叠加字段 + `FieldArea` 一行透传；新测试 `TestFieldAreaPaintLineReachesTheTextareaSnapshot`
-经可证伪验证——去掉透传即红、加上即绿）。这是原 M15「PaintLine」项在 main 上
-**真正仍缺的那一小块**：上游已导出钩子，缺的是声明式路径的 setter。
+**已提交（五个独立 PR，均按 main 新架构逐个评估，非照 v0.6.5 补丁直接提）**：
 
-**未提交（仍需独立决策，不在本 PR 范围）**：`SingleLine`、`TableRowTinter`、
-`HeaderTooltips`、`EffectState.Cancel` 导出——均是对 main 新架构的 additive 改动，
-但各自更大、需逐个评估（main 已重构，不能照 v0.6.5 补丁直接提）。
+| PR | 改动 | 分支 | 可证伪验证 |
+|---|---|---|---|
+| [#644](https://github.com/vivaui/viva/pull/644) | `Field.PaintLine` 声明式透传到 `FieldArea` | `feat/field-paintline-passthrough` | 去掉透传即红 |
+| [#645](https://github.com/vivaui/viva/pull/645) | `EffectState.Cancel` 导出（用户侧按钮可停运行中的 effect） | `feat/effect-state-cancel` | 去掉 `Cancel` 即编译失败 |
+| [#646](https://github.com/vivaui/viva/pull/646) | `Box.SingleLine` 声明式 setter（补全弹层打开时单行编辑语义） | `feat/textarea-singleline` | 去掉 `SingleLine` 即红 |
+| [#647](https://github.com/vivaui/viva/pull/647) | `base.TableRowTinter` 可选行底色接口（数据网格标记改动/错误行） | `feat/table-row-tinter` | 撤掉消费即红 |
+| [#648](https://github.com/vivaui/viva/pull/648) | `TableSpec.HeaderTooltips` + tooltip 守卫放宽（表头承载 tooltip） | `feat/header-tooltips` | 撤掉守卫即红 |
+
+五项均：`go build`/`go vet` 干净，全量 `base`+`ui` 套件除既有的
+`TestTheGuideMentionsEveryMethod`（`Box.Fit`，与 clean main 同样红、无关）外全绿；
+每项新测试都先做可证伪验证（撤掉改动对应测试必红）再提交。
+`docs/upstream-viva-prs.md` 的跟踪表已同步这五个 PR 号。
 
 **已清理**：fork 上两条基于 v0.6.5 的过时分支 `feat/textarea-paintline`、
 `feat/field-paintline` 已删除（本地 + 远端 API）。
@@ -351,7 +355,8 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
    而没人发现** —— live 默认 skip，于是「消除手工残渣」的改动静态地弄坏了一条
    本来能跑的测试。详见下一条。
 - **DuckDB 在 `t.TempDir()` 里打不开库，而在项目目录下能开**（2026-12-18 实测，
-  未修、根因未定）：布防跑 `TestDDLLiveCatalogScopeThreeEngines` / `TestDDLLiveDesignerThreeEngines`
+  **当日已修并真机验证**，见本条末尾「2026-12-18 已修并真机验证」）：布防跑
+  `TestDDLLiveCatalogScopeThreeEngines` / `TestDDLLiveDesignerThreeEngines`
   时，三个子测试全红，DuckDB 那条报（下例路径已略去用户名与测试号的随机段，
   其余逐字原样）：
 
@@ -409,3 +414,14 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
   （ClickHouse / Trino）同时红是**因为容器没起**，与本条无关，别混在一起归因。
   其余 6 个 `TestDDLLive*`（`ddl_live_test.go`）经 `grep` 确认不用 DuckDB，不受影响。
   而因为 live 默认 skip，**红色不会自己被发现**——这正是它能默默变红的原因。
+
+  **2026-12-18 已修并真机验证**：`ddlCatalogEngines` 的 DuckDB 文件从
+  `t.TempDir()`（在 C: 的 Temp 下，DuckDB 打不开）改到 `build\` 下、文件名带测试名
+  （两个调用方互不污染）、`t.Cleanup` 删除（不留残渣）。布防实跑：
+  `TestDDLLiveCatalogScopeThreeEngines/duckdb` 与 `TestDDLLiveDesignerThreeEngines/duckdb`
+  **均 PASS**（catalog 读回 `id:INTEGER, note:VARCHAR`；designer 空值性按草稿落地），
+  跑完 `build\` 无 `zz_cat*.duckdb` 残渣，撤防后 live 正确 SKIP。DoD 全套
+  （`go build`/`vet` + 带 skip 名单的 `go test ./...`）绿（34.6s）。
+  附带观察到一条**与本条无关**的环境噪声：首次冷启动插件子进程偶发
+  `plugindriver: no banner after 10s`（插件进程预热超时），重跑即过——不是路径问题，
+  是插件冷启动抖动；记在这里以免下次误把它归到 DuckDB 路径上。

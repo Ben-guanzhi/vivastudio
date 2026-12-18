@@ -5,16 +5,20 @@
 
 | # | 改动 | 上游文件 | PR 状态 | 移除期限 |
 |---|---|---|---|---|
-| 1 | 导出 `TextareaSnapshot.PaintLine`（含 `SingleLine`） | `components/textarea.go`、`ui/field.go` | **2026-12-18 审计推翻原前提**：钩子本体已上游化（`components` 已有 `PaintLine` 字段 + 测试），但声明式路径设不进去。已提交仍缺的那块：[vivaui/viva#644](https://github.com/vivaui/viva/pull/644)（`Field.PaintLine` + `FieldArea` 透传）。`SingleLine` 仍缺、未提交 | 上游发布包含该改动后的下一个 minor 版本 |
-| 2 | `TableRowTinter` 可选行底色接口 | `ui/table.go` | 待提交（纯叠加，`TableSource` 不需改）；main 已重构为 `base/`+`components/`，需按新结构重写，不能照 v0.6.5 补丁直接提 | 同上 |
-| 3 | `TableSpec.HeaderTooltips` + hover Hint 放宽 | `ui/table.go`、`ui/tooltip.go` | 待提交；main 的 tooltip 已改走 `components.HoverTooltip`（读任意 hit 的 Hint），需先验证是否仍缺 | 同上 |
-| 4 | `EffectState.Cancel` / `RequestFocus` / `Box.SingleLine` 导出 | `ui/effects.go`、`ui/focus_bind.go`、`ui/frame.go` | `RequestFocus` **已上游化**（main 有 `Box.RequestFocus()`）；`EffectState.Cancel`、`Box.SingleLine` 仍缺、待提交 | 同上 |
+| 1 | 导出 `TextareaSnapshot.PaintLine`（含 `SingleLine`） | `components/textarea.go`、`ui/field.go` | **2026-12-18 审计推翻原前提**：钩子本体已上游化（`components` 已有 `PaintLine` 字段 + 测试），但声明式路径设不进去。已提交：[vivaui/viva#644](https://github.com/vivaui/viva/pull/644)（`Field.PaintLine` + `FieldArea` 透传）；`SingleLine` 声明式 setter 已提交 [vivaui/viva#646](https://github.com/vivaui/viva/pull/646)（`Box.SingleLine` + `Field` 透传，纯叠加） | 上游发布包含该改动后的下一个 minor 版本 |
+| 2 | `TableRowTinter` 可选行底色接口 | `base/table.go`、`ui/table_paint.go` | **已提交** [vivaui/viva#647](https://github.com/vivaui/viva/pull/647)：按 main 新架构（`base.TableSource` + `ui.paintTableRows`）重写为可选 `base.TableRowTinter` 接口，行底色画在行状态之下、条纹之上 | 同上 |
+| 3 | `TableSpec.HeaderTooltips` + hover Hint 放宽 | `base/table.go`、`ui/table_paint.go`、`ui/tooltip_paint.go` | **已提交** [vivaui/viva#648](https://github.com/vivaui/viva/pull/648)：`TableSpec.HeaderTooltips`（hint 骑在表头 hit 上）+ tooltip 守卫放宽（`hitHasHint` 让带 Hint 的 canvas hit 通过；`HoverTooltip.Paint` 本就读 hit 的 Hint） | 同上 |
+| 4 | `EffectState.Cancel` / `RequestFocus` / `Box.SingleLine` 导出 | `base/effects.go`、`ui/focus_bind.go`、`ui/frame.go` | `RequestFocus` **已上游化**（main 有 `Box.RequestFocus()`）；`EffectState.Cancel` 已提交 [vivaui/viva#645](https://github.com/vivaui/viva/pull/645)；`Box.SingleLine` 见 #1（PR #646） | 同上 |
 
 > **2026-12-18 审计结论**：viva 上游 main 已从 v0.6.5 前进到 v0.7.1（+50 提交，重构为
 > `base/`+`components/`）。fork 的多项改动要么已上游化（`PaintLine` 钩子、`bindDone`/`Changed`、
 > `RequestFocus`），要么已被 main 的更好惯用法取代（`Box.OnKey`+`NavigationKeys`、
 > `LabelFor(RowID(i))`+`PaintTreeRow`）。逐项对照表见 `docs/roadmap.md` M15。
-> 真正仍缺且已提交的是 #1 的声明式透传（PR #644）；其余仍缺项需逐个按 main 新架构评估后再提。
+> **2026-12-18 提交完成**：四个仍缺项已逐个按 main 新架构评估并各提一个独立 PR——
+> #645（`EffectState.Cancel` 导出）、#646（`Box.SingleLine` 声明式 setter）、
+> #647（`TableRowTinter` 可选行底色接口）、#648（`HeaderTooltips` + tooltip 守卫放宽）。
+> 每项都先做可证伪验证（撤掉改动对应测试必红），全量 `base`+`ui` 套件除既有的
+> `TestTheGuideMentionsEveryMethod`（`Box.Fit`，与 clean main 同样红，无关）外全绿。
 
 ## 规则
 
