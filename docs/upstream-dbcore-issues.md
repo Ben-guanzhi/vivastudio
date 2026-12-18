@@ -44,6 +44,23 @@ DB3 / DB5 未附 patch：两条都需要内核+插件+宿主三方同步改（�
 （`0001-fix-dm-*.patch` / `0001-fix-mssql-*.patch` / `0001-fix-plugindriver-*.patch` /
 `cover-email.md`）。
 
+### CI 状态（2026-12-18 查证）
+
+三个 PR 的 `Go (fmt / vet / build / test / race)` job **全部红**，但**不是 PR 引入的**：
+
+- 失败点是 gofmt 步骤，点名五个**既有文件**：`consumer_claims_test.go`、
+  `embedded/dispatch.go`、`embedded/dispatch_test.go`、`formparity/formparity_test.go`、
+  `pressure/pressure.go`——三个 PR 都没碰它们。
+- **`main` 自己也是红的**：最近一次 main 的 CI（run 49471972231）同样因这五个文件失败；
+  再往前（47986867621、47771715704、47635912244、47614755685）全红。即 gofmt 漂移
+  早于本次 PR，是上游的既有债。
+- 三个 PR 各自改动的文件（`dm/catalog.go`、`mssql/mssql.go`、`mssql/mssql_test.go`、
+  `plugindriver/connproto.go`、`plugindriver/conndriver.go`）**gofmt 全部干净**
+  （逐分支本地复核）。
+- `Driver Matrix Smoke` 工作流在三个分支上**全绿**。
+- 已在 issue #2 下留言说明（issuecomment-7834766358），并主动提出可以代提一个
+  gofmt 清理 PR（等维护者表态）。
+
 ---
 
 ## 缺陷 1：DM8 列目录强制大写化表名参数，带引号小写名的表查不到列
