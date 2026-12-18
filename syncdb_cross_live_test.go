@@ -36,7 +36,13 @@ func crossSyncPair(t *testing.T) (*dbConn, *dbConn, string) {
 	// starts the containers. Without it (a normal full-suite run) the test
 	// skips, so it never fails merely because no live servers are running.
 	if _, err := os.Stat(`D:\tools\db\vivastudio\build\.cross-sync-live`); err != nil {
-		t.Skip("cross-sync live target not armed (no marker file)")
+		// Name the marker. This said only "no marker file" until 2026-12-18, and
+		// that cost a real misread: the DDL suite arms on build/.ddl-live, so an
+		// operator who armed that one and ran this test got a SKIP that read exactly
+		// like "it ran and something blocked it". A SKIP has two causes (not armed /
+		// the stale-binary guard) and only the wording tells them apart, so the
+		// wording has to name the file to create.
+		t.Skip("cross-sync live target not armed (no build/.cross-sync-live marker)")
 	}
 	// The windowed Go toolchain drops inherited env into its test subprocess
 	// in this environment, so the DSNs and plugin paths are set here.
