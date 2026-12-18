@@ -60,6 +60,12 @@ DB3 / DB5 未附 patch：两条都需要内核+插件+宿主三方同步改（�
 - `Driver Matrix Smoke` 工作流在三个分支上**全绿**。
 - 已在 issue #2 下留言说明（issuecomment-7834766358），并主动提出可以代提一个
   gofmt 清理 PR（等维护者表态）。
+- **gofmt 清理 PR 已提**：[dbcore#10](https://github.com/Ben-guanzhi/dbcore/pull/10)
+  （分支 `chore/gofmt-hygiene`，2026-12-18）。只对这五个文件重跑 gofmt，零语义改动；
+  本地 `gofmt -l .` 清空、`go build ./...` / `go vet` / `go test`（embedded /
+  formparity / pressure / 根包）全过。**上游 CI 实测全绿**：CI run 50256892357
+  `success`、Driver Matrix Smoke run 50256892584 `success`，PR 状态 `clean`。
+  它合入后 main 的 gofmt 步骤应转绿，#7/#8/#9 的 CI 也不再被既有漂移挡住。
 
 ---
 
