@@ -5,6 +5,7 @@ package main
 // from scratch: a name, a list of column drafts and a live DDL preview.
 
 import (
+	"github.com/Ben-guanzhi/dbcore"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -68,6 +69,22 @@ func (m *model) createTableDialog(c ui.C) {
 			if m.createTableErr != "" {
 				ui.Text(c, m.createTableErr).FontSize(11).Color(theme.Danger)
 			}
+			// A drafted key means something different here than everywhere else, and
+			// the user cannot tell from the checkbox. Measured on ClickHouse 24.8.14.39
+			// (docs/dialect-facts.md §6.1): the wizard writes the key columns into
+			// MergeTree's ORDER BY, and a sorting key does NOT deduplicate — three rows
+			// with the same id all landed (total=3, uniqExact(id)=1). Every other engine
+			// with a key checkbox refuses the duplicates. So saying nothing would let
+			// the user believe they got a uniqueness guarantee they did not get.
+			if m.activeEngineKind() == string(dbcore.KindClickHouse) && m.createTableHasKey() {
+				// Accent, not Danger: this is a semantic caveat, not a statement that
+				// will fail. The DDL runs fine — it just does not mean what the checkbox
+				// means on every other engine.
+				// One literal, not a concatenation: TestTranslationCoverage scans source
+				// literals, so a split string is two entries it cannot match.
+				ui.Text(c, tr("ClickHouse：勾选的主键会写进 ORDER BY（排序键 + 前缀索引），它不保证唯一——重复值照写。ClickHouse 没有 UNIQUE 约束。")).
+					FontSize(11).Color(theme.Accent)
+			}
 			ui.Text(c, tr("DDL 预览")).FontSize(12).Bold().Muted()
 			ui.Column(c).FillWidth().Pad(8).Radius(6).Background(theme.Card).Children(func() {
 				ui.Paragraph(c, m.createTablePreview(), 40).FontSize(11).Mono()
@@ -93,6 +110,18 @@ func (m *model) createTableDialog(c ui.C) {
 			}
 		})
 	})
+}
+
+// createTableHasKey reports whether any drafted column is marked as a key. The
+// ClickHouse warning needs it: the checkbox is offered on that engine, so the
+// question is whether the user actually ticked it.
+func (m *model) createTableHasKey() bool {
+	for _, col := range m.createTableCols {
+		if col.IsPrimaryKey {
+			return true
+		}
+	}
+	return false
 }
 
 // refreshCreateTableDDL rebuilds the preview and the error from the draft.

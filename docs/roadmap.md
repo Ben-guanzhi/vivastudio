@@ -205,9 +205,21 @@ DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明
       ② **浏览线协议没有翻页腿，翻页静默重复第一页**（不报错）——属内核，登记为
       缺陷 5，客户端不绕过。另测出 Trino 的分页是 `OFFSET n ROWS FETCH FIRST m ROWS ONLY`，
       内核渲染的 `LIMIT m OFFSET n` 被解析器拒（§8.2）。
-- [ ] Trino / ClickHouse 的「主键」与 `ORDER BY` 语义是否需在向导区分
-      （Trino 侧已有结论：无 `PRIMARY KEY` 语法、无约束目录 → 按 `keyClauseSupported`
-      隐藏勾选，不是缺文案；**待补的是 ClickHouse 排序键与“主键”的差异**）
+- [x] Trino / ClickHouse 的「主键」与 `ORDER BY` 语义是否需在向导区分
+      → **2026-12-17 真机实测（ClickHouse 24.8.14.39）**，结论回填
+      `docs/dialect-facts.md` §6.1：两个概念确实不同（`sorting_key` 与 `primary_key` 是
+      两个独立目录字段，可不同），但**向导的映射落在两者相等的特例上**，所以
+      **不需拆成两个输入**。真正的语义差在另一处：排序键**不去重**（实测 `ORDER BY id`
+      的表灌 3 行同 `id` 全部落地，`total=3, uniqExact(id)=1`），而其它引擎的「主键」
+      会拒重复值；且 CH 根本没有 `UNIQUE`（列级与表级都被解析器拒）。
+      所以交付的是**告知而非拆字段**：`create_table_ui.go` 在 CH 且勾了主键时显示
+      一行说明，`TestCreateTableClickHouseKeyIsSortingNotUniqueness` 钉住语句形态
+      （主键进 `ORDER BY`、不出 `PRIMARY KEY`）与「只在 CH 出现」两个方向。
+      顺带测出 `NOT NULL` 在 CH 是**静默忽略**（不是报错）：建表语句里写了等于没写，
+      连 `INSERT … NULL` 都会被接受并静默改写成 `0`（§6.1 末）。
+      **本轮未做**：`createTableDDL` 在 CH 上仍拼 `NOT NULL`，于是「可空」勾选在 CH 上
+      对建表毫无作用（两种草稿建出同一张表）。修法要在「用 `Nullable(T)` 包装表达」
+      与「接受 CH 无空值约束并在预览里说明」之间拍板，已记进 §6.1 末。
 
 验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
 
@@ -247,6 +259,14 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
   - 一处未查清的：同步循环在 2500 行源表上 120s 只推进到 7.46M 行读（其中大部分是
     缺陷 5 造成的重复读）。它本身是不是瓶颈，得等缺陷 5 修好、循环真能收敛后重测才能
     下结论——现在把「慢」归给同步循环会是错的归因。
+- **建表向导的「可空」勾选在 ClickHouse 上无效**（2026-12-17 实测附带查出，未修）：
+  `createTableDDL` 对 `!Nullable` 的列拼 `NOT NULL`，而 CH 静默忽略这个关键字
+  （`docs/dialect-facts.md` §6.1 末），所以 CH 上可空/不可空两种草稿建出同一张表，
+  且 `INSERT … NULL` 被接受并静默写成 `0`。设计器路径已经用 `wrapNullable`（`Nullable(T)`
+  包装）避开了它，只有建表/同步共用的这条路径没有。**未当场改**：两种修法
+  （包装 vs 如实说明无约束）对用户可见的行为不同，需拍板，按本文纪律不当场改。
+  影响面限于建表向导与整库同步到 CH 的路径（后者靠 `portableColumnType` 映射类型，
+  空值性同样不落地）。
   建议归位：前两条属**工程约束**（可进 CLAUDE.md 的「工程约束」或 BUILD.md），
   第三条是**待测项**，不应急着改代码。
 - 工作区根目录 09:21 生成的 `vivastudio.exe` 权限拒绝写入，`go build ./...` 的产物拷贝步骤因此

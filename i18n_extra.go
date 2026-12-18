@@ -1148,4 +1148,14 @@ func init() {
 	add("不符合", "Non-compliant")
 	add("合规", "Compliant")
 
+	// -----------------------------------------------------------------
+	// M14（2026-12-17）：建表向导的 ClickHouse 主键语义披露。
+	// 实测依据：docs/dialect-facts.md §6.1 —— 勾选的主键在 CH 上写进
+	// ORDER BY（排序键 + 前缀索引），**不保证唯一**（3 行同 id 全部落地）。
+	// -----------------------------------------------------------------
+	add("ClickHouse：勾选的主键会写进 ORDER BY（排序键 + 前缀索引），它不保证唯一——重复值照写。ClickHouse 没有 UNIQUE 约束。",
+		"ClickHouse: a ticked key becomes ORDER BY (the sorting key plus a prefix index). "+
+			"It does not enforce uniqueness — duplicate values are written as-is. "+
+			"ClickHouse has no UNIQUE constraint.")
+
 }

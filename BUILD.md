@@ -1107,3 +1107,112 @@ keyset cursor**——那是把两个正交概念塞进一个字段造成的。
 5. 环境：WSL 本轮又回收了一次（容器 `Up 11 seconds`、Windows 侧全部拒连，容器内部
    `curl` 同样 000）。对策沿用 M10：WSL 内挂 `sleep infinity` + 等各服务自报
    `starting:false` 再跑，之后 Windows 侧一次即通。
+
+## 探测日志（2026-12-17）：ClickHouse 的排序键 vs「主键」——结论是告知，不是拆字段（M14）
+
+`docs/dialect-facts.md` §9 最后一条待验证项：「Trino / ClickHouse 的『主键』与
+`ORDER BY` 语义是否需在向导区分」。Trino 侧此前已有结论（无 `PRIMARY KEY` 语法、
+无约束目录 → 勾选按 `keyClauseSupported` 隐藏），本轮补 ClickHouse。
+**结论：不需要拆成两个输入，需要的是告知用户它不是主键。**
+
+### 探测环境
+
+ClickHouse **24.8.14.39**（`docker run` 的本机容器，探针脚本 `tmp/ch_probe*.sh`
+经 `clickhouse-client` 执行，测完即删——铁律四）。探针踩了自己两个错，都不是引擎事实：
+`clickhouse-client` 没有 `--multi-query`（是 `--multiquery`），以及 `--multiquery`
+**一遇错即停**，第一轮因此把后面十几条静默跳过了；改成逐条独立执行才拿到全部事实。
+另外第一轮残留了表，第二轮开头必须先 `DROP`，否则 `CREATE` 报
+`TABLE_ALREADY_EXISTS`，那些结果不能当证据。
+
+### 四条实测依据
+
+**① `sorting_key` 与 `primary_key` 是两个独立的目录字段，可以不同。**
+`ORDER BY (ts, id) PRIMARY KEY ts` 建成功，`system.tables` 读回
+`sorting_key = "ts, id"`、`primary_key = "ts"`。即 CH 的 `PRIMARY KEY` 是
+**排序键的前缀索引**（只决定跳过粒度），不是唯一性约束。
+
+**② 但 `PRIMARY KEY` 必须是排序键的前缀，否则服务器拒。**
+`ORDER BY ts PRIMARY KEY id` 报
+`Code 36: Primary key must be a prefix of the sorting key, but the column in the
+position 0 is ts, not id. (BAD_ARGUMENTS)`。
+所以不存在「主键与排序键无关」的形态——向导把主键列当 `ORDER BY` 写，永远撞不上这个限制。
+
+**③ 关键差别：排序键不去重。** `ORDER BY id` 的表灌入 3 行同 `id`：**全部成功**，
+读回 `total=3, uniqExact(id)=1`。去重是 `ReplacingMergeTree` + `OPTIMIZE … FINAL`
+的事，与排序键无关。这是本轮最该告诉用户的一条：其它引擎的「主键」勾选得到的是
+**唯一性保证**，在 CH 上得到的是**排序 + 前缀索引**。
+
+**④ CH 根本没有 `UNIQUE`。** 列级 `id Int32 UNIQUE` 报 `SYNTAX_ERROR`（期望列表里无
+`UNIQUE`），表级 `CONSTRAINT u UNIQUE (id)` 报 `Expected one of: CHECK, ASSUME`。
+
+无主键草稿 → `ORDER BY tuple()`：目录里 `sorting_key` 与 `primary_key` 均为空
+（`length(sorting_key)=0`），表能建、能查，只是无排序。
+
+### 因此对向导的结论
+
+- **不拆字段**：客户端只会把草稿的主键列写进 `ORDER BY`，而这个选择恰好落在②允许、
+  且①里两者相等的特例上。拆开会使用户能填出一个客户端用不上的字段。
+- **但必须告知**（③④）：这是语义差不是文案差，沉默会让用户以为拿到了唯一性保证。
+
+### 改动文件
+
+- `create_table_ui.go`：CH 且草稿勾了主键时，在 DDL 预览上方显示一行 Accent 色说明。
+  用 Accent 不用 Danger——**这是语义提示不是会失败的语句**，DDL 跑得通，只是含义不同。
+  新增 `createTableHasKey()` 判断草稿是否真的勾了键（勾选框在 CH 上是给出的，
+  所以要问用户勾没勾，而不是问引擎支不支持）。
+- `createtable_test.go`：`TestCreateTableClickHouseKeyIsSortingNotUniqueness`（+1，986→987）。
+  两半都可证伪：语句形态（主键进 `ORDER BY "id"`、**不**出 `PRIMARY KEY`）与
+  披露条件（`createTableHasKey` 对勾了/没勾两种草稿的判断）。另加一条**反向**断言：
+  同一份草稿在 PG/MySQL/MSSQL/SQLite 上必须出 `PRIMARY KEY` 且**不**出 `ORDER BY`——
+  这才使披露是「CH 专属」而不是到处都有的泛泛警告。
+- `i18n_extra.go`：披露文案的英文译项（+1 条，覆盖门禁要求）。
+- `docs/dialect-facts.md`：新增 §6.1（四条依据 + 对向导的结论 + `NOT NULL` 静默忽略），
+  §9 勾掉该项。
+- `docs/roadmap.md`：M14 该项打勾并写清交付物；`NOT NULL` 那条记进「新发现待归位」。
+
+### 顺带查出：`NOT NULL` 在 CH 是**静默忽略**，不是报错（未修）
+
+§4 原有「ClickHouse 没有 NOT NULL 关键字」，措辞容易被读成「写了会报错」。实测不是：
+
+| 写法 | 服务器存的建表语句 |
+|---|---|
+| `id Int32 NOT NULL` | ``CREATE TABLE default.zz_a (`id` Int32, `name` String) …`` |
+| `id Int32`（对照） | **完全相同** |
+
+`NOT NULL` 被接受但不进入存储的定义。更重的一步：`INSERT INTO zz_a (id, name)
+VALUES (NULL, 'x')` **被接受**，读回 `id = 0`——静默把 NULL 改写成零值。
+
+**当前代码里两条路径的处境不同**：设计器走 `wrapNullable`（CH 的空值性是 `Nullable(T)`
+包装，从不拼子句），所以避开了；但 `createTableDDL`（建表向导与整库同步**共用**）
+对每个 `!Nullable` 列拼 `NOT NULL`，没有 CH 分支。后果是**这个引擎上「可空」勾选对
+建表毫无作用**：两种草稿建出同一张表。
+
+**本轮没修**，因为它要拍板：修法是「CH 也用 `Nullable(T)` 包装」还是「接受 CH 无空值
+约束、在预览里如实说明」。两者对用户可见的行为不同（前者会让类型变成 `Nullable(Int32)`，
+影响读回的类型串），按本文纪律不当场改。已记进 `dialect-facts.md` §6.1 末与
+`roadmap.md`「新发现待归位」。
+
+### 验证
+
+- 四道门禁：`go build` 0 / `go vet` 0 / `viva vet` 0（无输出）/
+  全套 `-skip` 五连跑 **ok**（25.9s / 26.5s / 26.1s / 28.5s）；
+  插件 module `GOWORK=off go vet` + `go test` 通过（54.0s）。
+  改动文件 `gofmt` 干净。测试数 **986 → 987**（+1）。
+- **一条环境 flake 的判据**：不加 `-skip` 的裸跑本轮红过一次
+  （`TestPluginEngineEndToEnd` 28.59s `timed out waiting for the effect to land`），
+  单跑 3.7s 通过，且该测试用的 `settleLong` 预算是 15s、注释里已写明它是负载敏感的
+  真实 I/O。带 `-skip` 的判绿命令连跑三轮全绿。**所以这是负载下的超时，不是本轮改动**
+  ——本轮只动了建表 UI 与一处测试，碰不到插件子进程那条路径。
+- 真机：ClickHouse 24.8.14.39，全部结论来自 `system.tables` / `system.columns` 读回，
+  不是「命令没报错」。探针脚本与探针表已删（清理后 `system.tables` 里只剩别人留下的
+  两张 `zz_blob` / `zz_exp`，`ENGINE=Memory`，非本轮产物）。
+
+### 已知限制与未做
+
+1. **`createTableDDL` 在 CH 上仍拼 `NOT NULL`**（静默忽略），所以建表向导与整库同步到 CH
+   的路径上「可空」勾选无效。未修，理由见上（需拍板）。
+2. 披露文案只在**建表向导**里。整库同步到 CH 走同一个 `createTableDDL` 但**没有 UI**，
+   所以那边的用户看不到这行说明——它的答案在 `dialect-facts.md` §6.1，不在界面上。
+3. 只测了 `MergeTree`。`ReplacingMergeTree` 仅用于证明「去重与排序键无关」，
+   没有系统比较各 MergeTree 家族对主键/排序键的处理差异。
+4. 未测 CH 的 `TTL` / `PARTITION BY` 与排序键的交互——不在本轮问题范围内。

@@ -105,3 +105,65 @@ func TestCreateTableNullability(t *testing.T) {
 		t.Fatalf("nullable column marked NOT NULL:\n%s", stmt)
 	}
 }
+
+// TestCreateTableClickHouseKeyIsSortingNotUniqueness pins the semantic gap the
+// wizard has to disclose, measured on ClickHouse 24.8.14.39
+// (docs/dialect-facts.md §6.1). Two halves, because the bug this guards against
+// is a silent one:
+//
+//   - the statement shape: a drafted key becomes MergeTree's ORDER BY, so the
+//     key columns land in a sorting key and never in a PRIMARY KEY clause;
+//   - the disclosure predicate: the warning shows on ClickHouse when a key is
+//     ticked, and nowhere else. Without it the user reads "主键" as a uniqueness
+//     guarantee — three rows sharing an id all landed on the live server
+//     (total=3, uniqExact(id)=1), where every other engine refuses the rest.
+func TestCreateTableClickHouseKeyIsSortingNotUniqueness(t *testing.T) {
+	draft := []colDraft{
+		{Name: "id", Type: "INT", IsPrimaryKey: true},
+		{Name: "note", Type: "TEXT"},
+	}
+	stmt, err := createTableDDL("", "t", draft, "clickhouse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The key must reach ORDER BY — that is the only clause ClickHouse consumes
+	// for it. A PRIMARY KEY clause here would be a second, redundant source of
+	// truth (and CH requires it to be a prefix of the sorting key anyway).
+	// ANSI double quotes, not backticks: ClickHouse is in the `"` column of
+	// dialect-facts.md §1 (only MySQL/MariaDB use backticks). My first version
+	// of this assertion expected backticks and failed — the test caught my
+	// assumption, not the code.
+	if !strings.Contains(stmt, `ORDER BY "id"`) {
+		t.Fatalf("drafted key did not become ORDER BY:\n%s", stmt)
+	}
+	if strings.Contains(stmt, "PRIMARY KEY") {
+		t.Fatalf("ClickHouse got a PRIMARY KEY clause:\n%s", stmt)
+	}
+
+	// The disclosure predicate. ClickHouse + a ticked key = warn.
+	m := &model{createTableCols: draft}
+	if !m.createTableHasKey() {
+		t.Fatal("a ticked key was not seen by createTableHasKey")
+	}
+	// No key ticked = nothing to disclose.
+	mNoKey := &model{createTableCols: []colDraft{{Name: "id", Type: "INT"}}}
+	if mNoKey.createTableHasKey() {
+		t.Fatal("createTableHasKey claims a key on a key-less draft")
+	}
+	// On every other engine the same draft yields a PRIMARY KEY clause and no
+	// ORDER BY: those engines enforce uniqueness, so the disclosure would be
+	// wrong there. This is what makes the warning ClickHouse-only rather than a
+	// generic caveat — and it is checkable, not a constant.
+	for _, kind := range []string{"postgresql", "mysql", "mssql", "sqlite"} {
+		other, err := createTableDDL("", "t", draft, kind)
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		if !strings.Contains(other, "PRIMARY KEY") {
+			t.Fatalf("%s: expected a real key clause, got:\n%s", kind, other)
+		}
+		if strings.Contains(other, "ORDER BY") {
+			t.Fatalf("%s: sorting key leaked onto an engine that enforces uniqueness:\n%s", kind, other)
+		}
+	}
+}

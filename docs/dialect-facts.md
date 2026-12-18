@@ -58,6 +58,74 @@
 | ClickHouse | 必须带 `ENGINE=MergeTree` + `ORDER BY` |
 | Trino | 无 `PRIMARY KEY` 语法；拒显式 `DEFAULT NULL`；**拒语句末尾分号**；`CREATE` 必须 `catalog.schema` 限定 |
 
+### 6.1 ClickHouse 的排序键 vs「主键」（2026-12-17 真机实测 24.8.14.39）
+
+❗ 这一节回答一个具体问题：建表向导的「主键」勾选在 CH 上被映射成 `ORDER BY`
+（`createtable.go` 的 ClickHouse 分支），**这两个概念差多少？向导要不要分开表达？**
+
+**结论：两个概念确实不同，但向导的映射恰好落在它们相等的特例上，所以不需要分开
+表达；需要的是告知用户它不是主键。** 四条实测依据：
+
+**① 它们是两个独立的目录字段，可以不同。**
+`ORDER BY (ts, id) PRIMARY KEY ts` 建成功，目录里 `sorting_key = "ts, id"`、
+`primary_key = "ts"`。即 `PRIMARY KEY` 在 CH 里是**排序键的前缀索引**（只决定跳过粒度），
+不是唯一性约束。
+
+**② 但 `PRIMARY KEY` 必须是排序键的前缀，否则服务器拒。**
+实测 `ORDER BY ts PRIMARY KEY id` 报
+`Code 36: Primary key must be a prefix of the sorting key, but the column in the
+position 0 is ts, not id. (BAD_ARGUMENTS)`。
+所以**不存在「主键与排序键无关」的形态**——向导把主键列当 `ORDER BY` 写，永远不会撞上这个限制。
+
+**③ 关键差别：排序键不去重。其它引擎的「主键」会拒重复值，CH 的一个都不拒。**
+实测 `ORDER BY id` 的表灌入 3 行同 `id`：**全部成功**，读回
+`total=3, uniqExact(id)=1`。去重是 `ReplacingMergeTree` + `OPTIMIZE … FINAL` 做的，
+与排序键无关（实测未 OPTIMIZE 前就只剩 1 行，OPTIMIZE 后仍 1 行——该引擎自己在
+同批插入内就合了）。
+
+**④ CH 根本没有 `UNIQUE`。** 列级 `id Int32 UNIQUE` 与表级 `CONSTRAINT u UNIQUE (id)`
+都被解析器拒（列级报 `SYNTAX_ERROR`，期望列表里无 `UNIQUE`；表级报
+`Expected one of: CHECK, ASSUME`）。
+
+### 因此对向导的结论（不改代码，改文案）
+
+- **不需要把「主键」与「排序键」拆成两个输入**：客户端只会把草稿的主键列写进
+  `ORDER BY`，而这个选择落在②允许、且①里两者相等的特例上（实测目录读回
+  `sorting_key = primary_key = id`）。拆开会使用户能填出一个客户端用不上的字段。
+- **但必须告知它不是主键**：用户勾了「主键」在其它引擎上得到的是**唯一性保证**，
+  在 CH 上得到的是**排序 + 前缀索引**，重复值照写不误（③）。这是语义差，不是文案差。
+- 无主键草稿 → `ORDER BY tuple()`（实测目录里 `sorting_key` 与 `primary_key` 均为空，
+  `length(sorting_key)=0`），表能建、能查，只是无排序。
+
+### 顺带查出：`NOT NULL` 在 CH 是**静默忽略**，不是报错
+
+`dialect-facts.md` §4 已记「ClickHouse 没有 NOT NULL 关键字」，但措辞容易被读成
+「写了会报错」。实测不是：
+
+| 写法 | 服务器存的建表语句（`system.tables.create_table_query`） |
+|---|---|
+| `id Int32 NOT NULL` | ``CREATE TABLE default.zz_a (`id` Int32, `name` String) …`` |
+| `id Int32`（对照） | 完全相同 |
+
+**`NOT NULL` 被接受但不进入存储的定义**，两表列定义逐字相同。更重的一步：
+`INSERT INTO zz_a (id, name) VALUES (NULL, 'x')` **被接受**，读回 `id = 0`——
+静默把 NULL 改写成零值。这比报错危险：用户以为拿到了空值约束，实际没有。
+**但设计器路径之外还有一条**：`createTableDDL`（建表向导与整库同步共用）对每个
+`!Nullable` 的列拼 `NOT NULL`（`createtable.go`），**没有走 `wrapNullable`**，也没有 CH 分支。
+所以在 ClickHouse 上它发出去的是**被静默忽略**的那种子句：
+
+| 草稿 | 发出的子句 | CH 实际存成 |
+|---|---|---|
+| `Nullable = false` | `"id" Int32 NOT NULL` | `Int32`（可空，NULL 落 0） |
+| `Nullable = true` | 无 | `Int32` |
+
+即**这个引擎上「可空」勾选对建表毫无作用**——两种草稿建出同一张表。这不是新发现的
+缺陷而是同一条事实的第二处落点，且**本轮未修**（见下「未做」）：修它要决定 CH 的可空性
+到底该由 `Nullable(T)` 包装表达（设计器的做法），还是干脆接受「CH 没有空值约束」并在
+预览里说明。两个答案对用户可见的行为不同，属需要拍板的取舍，不在本轮范围。
+记下它是为了防两件事：后人按其它引擎的习惯在 CH 分支补 `NOT NULL`（不会有任何效果），
+以及把「建表向导的可空勾选在 CH 上生效」当成事实写进文档。
+
 ## 7. 会话视图与 kill
 | 引擎 | 会话视图 | kill 语句 |
 |---|---|---|
@@ -189,10 +257,18 @@
       → 见 §7 / §7.2（2026-12-17 实测，两款引擎已接入 `sessionListSQL`/`killSessionSQL`）
 - [x] ~~Trino 除 `memory` 外的 connector 行为~~ → 见 §8.1（2026-12-17 实测 tpch/tpcds：
       读全通、写全拒、无 `table_constraints`）；分页语法另立 §8.2
-- [ ] Trino / ClickHouse 的「主键」与 `ORDER BY` 语义差异，是否需在向导里区分
-      （Trino 侧已有结论：无 `PRIMARY KEY` 语法、`information_schema` 也无约束目录，
-      故向导的「主键」勾选在它上按 `keyClauseSupported` 隐藏，不是缺文案；
-      待补的是 ClickHouse 的排序键与「主键」的差异是否要分开表达）
+- [x] ~~Trino / ClickHouse 的「主键」与 `ORDER BY` 语义差异，是否需在向导里区分~~
+      → **2026-12-17 两侧均已真机测完**：
+      Trino 无 `PRIMARY KEY` 语法、`information_schema` 也无约束目录，故勾选按
+      `keyClauseSupported` 隐藏（不是缺文案）；
+      ClickHouse 见 **§6.1**——排序键与主键是两个概念，但向导的映射落在两者相等的
+      特例上，**不需拆成两个输入**，需告知「它不是主键、不去重」。顺带测出
+      `NOT NULL` 在 CH 是静默忽略（§6.1 末）。
+      告知文案**已落地**（`create_table_ui.go`：CH 且勾了主键时在 DDL 预览上方显示
+      Accent 色说明；`TestCreateTableClickHouseKeyIsSortingNotUniqueness` 钉住语句形态
+      与「只在 CH 出现」两个方向）。
+      **未做**：`createTableDDL` 在 CH 上仍拼 `NOT NULL`（被静默忽略，见 §6.1 末）——
+      修法要在「用 `Nullable(T)` 包装」与「接受 CH 无空值约束并说明」之间拍板。
 - [x] ~~MSSQL nvarchar 长度折半的具体触发条件（属内核缺陷 2）~~ → 2026-12-17 真机实测：
       **对所有定长 `nchar`/`nvarchar`（非 `max`）生效**。`INFORMATION_SCHEMA.COLUMNS.CHARACTER_MAXIMUM_LENGTH`
       已是字符数（nvarchar(200)→200、nchar(20)→20），内核却 `/2` 当成字节 → 读成
