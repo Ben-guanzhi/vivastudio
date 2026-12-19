@@ -237,7 +237,14 @@ func buildConformingPlugin(t *testing.T) []byte {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "testplugin.exe")
-	pkg := filepath.Join("..", "plugin-runtime", "conformance", "testplugin")
+	// Resolve the conformance test plugin from the module cache, not a sibling
+	// checkout (../plugin-runtime/...). A clean CI runner has no sibling repo,
+	// so the old relative path failed there while passing on one workstation.
+	modDir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/Ben-guanzhi/plugin-runtime").Output()
+	if err != nil {
+		t.Fatalf("resolve plugin-runtime module: %v", err)
+	}
+	pkg := filepath.Join(strings.TrimSpace(string(modDir)), "conformance", "testplugin")
 	cmd := exec.Command("go", "build", "-o", bin, ".")
 	cmd.Dir = pkg
 	if out, err := cmd.CombinedOutput(); err != nil {

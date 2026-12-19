@@ -4,7 +4,10 @@ package main
 // survive the plugin protocol and reach the kernel's ConnSpec.File, because
 // for an embedded engine the file IS the address.
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestPluginParamsCarryEmbeddedFilePath(t *testing.T) {
 	p := connProfile{
@@ -29,12 +32,15 @@ func TestValidateFormEmbeddedEngine(t *testing.T) {
 	if hint := m.validateForm(); hint != "" {
 		t.Fatalf("an in-memory DuckDB profile was refused: %s", hint)
 	}
-	m.editing.File = `D:\data\analytics.duckdb`
+	// A file path whose directory exists is valid. Use a temp dir: a hardcoded
+	// absolute path (D:\data\...) only existed on one developer's machine and
+	// made this test red on a clean runner.
+	m.editing.File = filepath.Join(t.TempDir(), "analytics.duckdb")
 	if hint := m.validateForm(); hint != "" {
 		t.Fatalf("a DuckDB file profile was refused: %s", hint)
 	}
 	// A path in a directory that does not exist is a typo, not a connection.
-	m.editing.File = `D:\definitely-not-a-directory\no.duckdb`
+	m.editing.File = filepath.Join(t.TempDir(), "no-such-subdir", "no.duckdb")
 	if hint := m.validateForm(); hint == "" {
 		t.Fatal("a bad directory was accepted")
 	}
