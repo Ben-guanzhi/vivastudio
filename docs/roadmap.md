@@ -248,7 +248,7 @@ ClickHouse 24.8.14.39 / Trino 476，§6.1 带 24.8.14.39，§8.1/§8.2 带 Trino
 
 验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
 
-## M15 · viva 上游 PR 推进 —— [OK] 四项已提交（2026-12-18）
+## M15 · viva 上游 PR 推进 —— [OK] 五项已提交，其中四项已合并（2026-12-19）
 
 来源：`docs/upstream-viva-prs.md`（PaintLine / TableRowTinter / HeaderTooltips+Hint /
 EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本后重新应用；
@@ -287,6 +287,29 @@ EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本�
 
 **已清理**：fork 上两条基于 v0.6.5 的过时分支 `feat/textarea-paintline`、
 `feat/field-paintline` 已删除（本地 + 远端 API）。
+
+**2026-12-19 合并与返工**：
+- **已合并四项**：#644（`Field.PaintLine` 透传）、#645（`EffectState.Cancel`）、
+  #647（`TableRowTinter`，合并提交 `796803c1`）、#648（`HeaderTooltips`，合并提交
+  `d104a382`）。维护者 t8y2 在 #647/#648 确认「will be released in the next version」。
+- **#646 仍 open**，当日完成三件返工：
+  1. **rebase 到最新 main**：原分支基于过时的本地 main（落后 origin 13 提交），
+     与已合并的 #644 在 `base/field_test.go` 同址冲突——解法是让两个测试并存
+     （PaintLine 测试保留 main 侧，SingleLine 测试另起函数），rebase 后两测试均 PASS。
+  2. **补 `cmd/viva/templates/textarea.go.txt` 再生成**：PR 改了 `components/textarea.go`
+     但没跑 `go run ./tools/componentgen`，CI `test (3)` 的
+     `TestGeneratedRecipesAreCurrent`/`TestInstalledRecipesMatchReferenceSource` 红。
+     再生成后两测试绿。
+  3. **修 #648 的 `lint` 红**：`ui/table_header_tooltip_test.go` 缺末尾换行，
+     `gofmt -l .` 不过；补换行后 lint 绿。
+- **CI 结论**：三 PR 现仅剩与 main HEAD 同红的既有项（`darwin`/`web`/`dev-attributes`，
+  即 `TestTheGuideMentionsEveryMethod`（`Box.Fit`）、`TestCoveredWindowPaintsWithoutBlockingOnDrawable`、
+  `TestSwitchHitWithSetsItsCursor`），已逐条与 main 的 check 日志对照确认非本 PR 引入。
+- **dbcore 侧同步**：三个内核修复 PR（#7/#8/#9）当日 rebase 到 `chore/gofmt-hygiene`
+  （该分支修掉 CI `gofmt -l` 报的五个文件），rebase 后三 PR 的
+  `Go (fmt / vet / build / test / race)` 与 `Smoke tier` 全绿。
+- **移除条件未变**：等上游发布包含全部改动的下一个 minor 版本，再删 `replace` 与
+  `viva-local/` 副本；发布前不得提前删补丁（`docs/upstream-viva-prs.md` 规则）。
 
 ## 非目标（沿用差距分析 §6）
 
