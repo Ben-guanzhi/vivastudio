@@ -104,6 +104,25 @@ remains as defence in depth — the publish gate does not replace it.
    - 策略在窗口线程抓取，以不可变快照（`pluginTrust` 指针）随 effect key 进 worker；worker 不回读模型字段、不读包级变量——与 `plugAttestation` 同一份数据竞争教训。
 6. **`directoryDigest` 是溯源信息，不是客户端校验项**：L0 契约规定它由 publishgate v2 在 sign/SBOM/provenance 全过之后，最后一步算在**发布方的构建目录**上（`workspace-spec/schema/supply-chain-attestation.schema.json`、`plugin-runtime/conformance/publishgate/v2.go` 的 `HashDirectory`）。客户端只拿到单个文件，按契约无法复算这个摘要，因此只做格式校验并在「查看溯源」里标注「客户端无法复算」。
 
+## 信任引导策略（2026-12-19 拍板，M13 收口）
+
+三个子决策均为**维持现状**（最保守路线），理由与边界如下：
+
+1. **不内置发行方公钥**：出厂默认不验签，只做 SHA-256 + 结构一致性校验，并在插件管理对话框
+   如实写明「未验签」。用户要验签须自配 `settings.pluginTrustRoot` 指向 Ed25519 白名单文件。
+   **不内置**的理由：公钥一旦编进客户端就成了新的信任单点，且要解决发放/轮换/吊销；当前
+   目录只分发我方构建，威胁模型里「目录被掉包」已由 SHA-256 + 路径复核两道挡住，验签是
+   纵深防御而非必需。若将来要内置，须先定公钥轮换与吊销机制。
+2. **不抓取 `sbom.uri`**：客户端只校验条目里 `sbom.digest` 的**格式**（`plugincatalog.go`），
+   不联网抓 SBOM 文档比对内容。**不抓**的理由：引入对 SBOM 托管地址的运行时依赖（多一次
+   网络往返、多一个可被掉包的远端），而 SBOM 内容核对属发布方流水线（publishgate v2）的
+   职责，客户端拿到的是单文件、无法复算目录摘要（见上条 `directoryDigest`）。
+3. **兼容窗口默认开**：缺 `attestation` 的旧目录条目仍可安装，向后兼容优先。用户可关
+   `settings.pluginRequireSignature` 收紧为「缺信任包一律拒装」。
+
+**结论**：信任引导链已落地（`plugintrust.go` 装配、fail-closed、界面如实区分「验签/未验签」），
+策略上选择「默认不验签、用户可选验签」，M13 无剩余代码工作，收口。
+
 ## 与 DBeaver 的差异（如实说明）
 
 DBeaver 的 Eclipse 市场是插件运行时生态（任意第三方扩展点），VivaStudio 的目录只是**分发我方通用 SQL 插件的构建**。它不支持任意第三方扩展点，这是产品定位取舍，不是技术故障。
