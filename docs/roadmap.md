@@ -258,6 +258,9 @@ CH 的 `allow_nullable_key` 打开后的行为已测并回填 `docs/dialect-fact
       成立，`Nullable(String)` 列上 NULL 原样存下（读回 `\N`）。
       **本轮未做**：建表/同步路径靠 `DEFAULT NULL` 副作用生效，而设计器路径用
       `wrapNullable` 显式包装，两条路该不该归一需拍板（§6.1 末）。
+      **2026-12-21 已拍板归一**：`createTableDDL` 对 CH 改走 `wrapNullable` 显式包装
+      （活 24.8 真机验证读回 `Nullable(String)`、NULL 原样往返，+1 回归测试），
+      详见 BUILD.md 2026-12-21 日志。
 
 验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
 
