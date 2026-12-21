@@ -147,8 +147,13 @@ issue #2 下**（含 PR 对照表与复现环境说明）；#2/#3/#5 下各补�
   与 `TestLiveWriteExecutesOnce` 通过。
 - **缺陷 2（MSSQL nvarchar 折半，PR #8）**：切 `fix/db2-mssql-nvarchar-length`，
   `go build`/`vet` 绿；回归测试 `TestSqlTypeExprDoesNotHalveUnicodeLength` 钉住修复点。
-  **真机 contract 套件未跑**：Windows 侧对 51433/51521 的端口转发持续失效
-  （容器健康、WSL 内部通、docker 重启无效），属已知环境问题，与分支代码无关。
+  ~~**真机 contract 套件未跑**：Windows 侧对 51433/51521 的端口转发持续失效
+  （容器健康、WSL 内部通、docker 重启无效），属已知环境问题，与分支代码无关。~~
+  **2026-12-21 补跑全绿**：重建 PG 容器后 Windows loopback 55432 恢复，MSSQL/Oracle
+  改走 WSL IP（172.31.5.209）直连。`TestMSSQLContract` 20 子测试全绿（`ok 0.786s`，
+  仅 `browse_keyset_filter` 正确 skip）；`TestLiveOpenSQL` 四引擎（mysql/postgres/
+  mssql/oracle）全绿；Oracle 需 `-tags oracle`（go-ora 驱动注册是构建可选项）。
+  **M11 三个 PR 的真机复跑至此全部补齐。**
 
 ## M12 · i18n 分批扩清单 —— ✅ 完成（2026-12-17，非测试文件全部纳入）
 
