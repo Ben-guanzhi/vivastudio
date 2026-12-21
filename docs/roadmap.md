@@ -377,6 +377,8 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
   `Nullable` 来自同一行的 `DEFAULT NULL`，不是 `TEXT`；纯 `TEXT` 读回 `String`。）
   建议归位：前两条属**工程约束**（可进 CLAUDE.md 的「工程约束」或 BUILD.md），
   第三条是**待测项**，不应急着改代码。
+  **2026-12-21 已归位**：前两条进 CLAUDE.md「工程约束」；第三条（`allow_nullable_key`）
+  已测并回填 `docs/dialect-facts.md` §6.1（见下条）。
 - ~~**ClickHouse 的 `allow_nullable_key` 打开后行为未测**~~ → **2026-12-21 已测并回填**
   （活 24.8.14.39 探针，测完即删）：默认关闭时 `ORDER BY` 可空列 `Code 44` 拒绝；
   `SETTINGS allow_nullable_key = 1` 时建表成功（`sorting_key=a`、`primary_key=a`），
