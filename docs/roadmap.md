@@ -138,6 +138,18 @@ issue #2 下**（含 PR 对照表与复现环境说明）；#2/#3/#5 下各补�
 **边界**：dbcore 是兄弟仓库——本次经用户授权 push 了三个分支并提 PR（#7/#8/#9），
 真机复跑（对活服务器读回验证）待容器环境可用后补。
 
+**2026-12-21 真机复跑（容器环境可用后补）**：
+- **缺陷 1（DM8 quoted-lowercase，PR #7）**：切 `fix/db1-dm8-case-sensitive-columns`，
+  `TestDMLive*` 7 项全绿（活 DM8 20241022）；另写一次性探针证明修复生效——
+  quoted-lowercase 表名 `ListColumns` 返回 2 列（修复前 upper-case 参数找不到）。
+- **缺陷 4（线协议 schema，PR #9）**：切 `fix/db4-conn-wire-schema`，
+  `go build`/`vet`/`test` 全套绿；live 连接层 `TestLiveOpenSQL`（mysql/postgres）
+  与 `TestLiveWriteExecutesOnce` 通过。
+- **缺陷 2（MSSQL nvarchar 折半，PR #8）**：切 `fix/db2-mssql-nvarchar-length`，
+  `go build`/`vet` 绿；回归测试 `TestSqlTypeExprDoesNotHalveUnicodeLength` 钉住修复点。
+  **真机 contract 套件未跑**：Windows 侧对 51433/51521 的端口转发持续失效
+  （容器健康、WSL 内部通、docker 重启无效），属已知环境问题，与分支代码无关。
+
 ## M12 · i18n 分批扩清单 —— ✅ 完成（2026-12-17，非测试文件全部纳入）
 
 来源：BUILD.md 2026-12-15 已知限制③（覆盖清单外仍有约 48 个含 CJK 的源文件，
