@@ -202,9 +202,9 @@ ClickHouse 24.8.14.39 / Trino 476，§6.1 带 24.8.14.39，§8.1/§8.2 带 Trino
 每节的结论都写着读回了什么（行数 / 列值 / 错码），不是「命令没报错」。
 探针脚本全部测完即删（铁律四）。
 
-**遗留两项，不属本里程碑范围**（已记入本文「新发现待归位」）：
-建表/同步路径的空值性靠 `DEFAULT NULL` 副作用而非 `wrapNullable`，两者要不要归一
-需拍板；CH 的 `allow_nullable_key` 打开后的行为未测。
+**遗留两项，均已于 2026-12-21 收口**（详见「新发现待归位」与 BUILD.md 2026-12-21 日志）：
+建表/同步路径的空值性已归一到 `wrapNullable` 显式包装（活 24.8 真机验证，+1 回归测试）；
+CH 的 `allow_nullable_key` 打开后的行为已测并回填 `docs/dialect-facts.md` §6.1。
 
 - [x] PostgreSQL / MySQL / SQL Server / Oracle 四家的**会话视图与 kill 语句**真机探测并回填
       （`docs/dialect-facts.md` §7 / §7.1）。**探针顺带查出一个真缺陷并已修**：会话页把服务器
@@ -352,6 +352,9 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
   **留下的真问题小得多**：同一条空值性有两条表达路径——设计器用 `wrapNullable`
   显式包 `Nullable(T)`，建表/同步靠 `DEFAULT NULL` 副作用。今天两者结果一致，
   但后者是**依赖副作用而非意图**，该不该归一属体验/一致性问题，不是缺陷。
+  **2026-12-21 已拍板归一**：`createTableDDL` 对 CH 改走 `wrapNullable` 显式包装
+  （活 24.8 真机验证读回 `Nullable(String)`、NULL 原样往返，+1 回归测试），
+  详见 BUILD.md 2026-12-21 日志。
   （另：初版还写「同步靠 `portableColumnType` 映射类型，空值性同样不落地」，
   也不成立——`syncTargetType` 虽无 CH 分支，但 `TEXT`/`BIGINT`/`DOUBLE PRECISION`
   在 CH 上实测都能建（别名，分别展开为 `String`/`Int64`/`Float64`）。
@@ -359,12 +362,12 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
   `Nullable` 来自同一行的 `DEFAULT NULL`，不是 `TEXT`；纯 `TEXT` 读回 `String`。）
   建议归位：前两条属**工程约束**（可进 CLAUDE.md 的「工程约束」或 BUILD.md），
   第三条是**待测项**，不应急着改代码。
-- **ClickHouse 的 `allow_nullable_key` 打开后行为未测**（2026-12-18 附带测到）：
-  默认关闭时 CH 拒绕 `ORDER BY` 一个可空列（`Code 44: Sorting key contains nullable
-  columns, but merge tree setting allow_nullable_key is disabled`）。**当前路径碰不到**
-  （建表向导把主键列写进 `ORDER BY`，而主键列按约定不可空），所以不是缺陷。
-  记下它是因为：**将来若允许用户自选排序列，得先测这个 setting 再接线**，
-  否则会在用户那边报一个看不懂的错码。已同步进 `docs/dialect-facts.md` §6.1 末。
+- ~~**ClickHouse 的 `allow_nullable_key` 打开后行为未测**~~ → **2026-12-21 已测并回填**
+  （活 24.8.14.39 探针，测完即删）：默认关闭时 `ORDER BY` 可空列 `Code 44` 拒绝；
+  `SETTINGS allow_nullable_key = 1` 时建表成功（`sorting_key=a`、`primary_key=a`），
+  `INSERT … NULL` 成功读回 `\N`。当前路径仍碰不到（主键列按约定不可空），**接线前无需改**；
+  将来若允许用户自选排序列，把该 setting 加进 `ENGINE = MergeTree` 语句即可。
+  已回填 `docs/dialect-facts.md` §6.1「已探测」小节。
 - ~~工作区根目录 09:21 生成的 `vivastudio.exe` 权限拒绝写入，`go build ./...` 的产物拷贝步骤因此
   失败（编译本身正常，写 `build\` 正常）。属环境残留，待清理后复验。~~ →
   **2026-12-19 复验已消**：根目录 `vivastudio.exe` 现可写，`go build -o build\vivastudio.exe .`

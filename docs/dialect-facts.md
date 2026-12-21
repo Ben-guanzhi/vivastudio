@@ -133,19 +133,36 @@ NULL 也真的存得下去：用同步形态建表后 `INSERT … VALUES (2, NUL
 （`Int32` 列插 NULL 读回 `0`），对 `String` 列读回的是空串而不是 `0`；对真的可空列
 （`Nullable(String)`）则是 NULL 原样存下。把它写成普遍规律是过度推广。
 
-### 仍未解决的一条（与上面两件事分开）
+### 建表路径已归一（2026-12-21 拍板并已修）
 
-`createTableDDL` 没有 CH 分支，空值性靠 `DEFAULT NULL` **碰巧**生效。碰巧的意思是：
+原遗留：`createTableDDL` 没有 CH 分支，空值性靠 `DEFAULT NULL` **碰巧**生效——
 设计器路径用 `wrapNullable` 显式表达 `Nullable(T)`，而建表/同步共用的这条路靠的是
-默认值副作用。两者对同一列可能给出不同的类型串（`Nullable(String)` 一致，但
-`Nullable(Int32)` 与 `Int32` 在向导那条路上取决于用户有没有勾「可空」）。
-是否该让建表路径也走 `wrapNullable`，仍需拍板，本轮未改。
+默认值副作用。两种写法在活服务器上读回一致（`Nullable(String)`），但后者是
+**依赖副作用而非意图**。
 
-另一条与可空无关、但同一个探针顺带测到的：**CH 拒绕 `ORDER BY` 一个可空列**——
-`Code 44: Sorting key contains nullable columns, but merge tree setting
-allow_nullable_key is disabled`。建表向导目前把主键列写进 `ORDER BY`，而主键列
-按代码约定是不可空的，所以**当前路径碰不到这个限制**；但如果将来允许用户自选
-排序列，就得先处理它。
+**已拍板归一**：`createTableDDL` 对 `nullableTypeWrapped` 方言（当前只有 CH）改为
+`wrapNullable` 显式包装，与 `designerAddDef`/`designerModifyStmt` 同一条路；同时
+不再对 CH 发 `NOT NULL`（该关键字在 CH 不存在，是死文本）。`wrapNullable` 幂等，
+已包装的草稿保持包装。回归测试 `TestCreateTableClickHouseNullabilityIsTheWrapper`
+（ddl_test.go）钉住语句形状；真机证据见 BUILD.md 2026-12-21 日志：活 24.8.14.39
+上向导生成的 `"note" Nullable(String)` 落地，目录读回 `Nullable(String)`，
+`INSERT … NULL` 原样往返（`ifNull(note,'<NULL>')` = `<NULL>`），`fixed String` /
+`id Int32` 读回不变。
+
+### 已探测：`allow_nullable_key` 打开后的行为（2026-12-21 真机实测）
+
+此前遗留「打开后行为未测」。现在补上（活 24.8.14.39，探针测完即删）：
+
+| 情形 | 结果 |
+|---|---|
+| `ORDER BY a`，`a Nullable(String)`，默认 setting | **拒**：`Code 44: Sorting key contains nullable columns, but merge tree setting allow_nullable_key is disabled` |
+| 同上 + `SETTINGS allow_nullable_key = 1` | **建表成功**，`sorting_key=a`、`primary_key=a` |
+| 该表 `INSERT … VALUES (NULL, 1)` | 成功，读回 `\N`（真 NULL 原样存下） |
+
+结论：可空列进排序键本身可行（开 setting 即可），插入不受影响。当前路径仍碰不到
+这个限制（建表向导把主键列写进 `ORDER BY`，主键列按约定不可空），**接线前无需改**；
+但若将来允许用户自选排序列，把 `SETTINGS allow_nullable_key = 1` 加进生成的
+`ENGINE = MergeTree` 语句即可，语义如上表。
 
 ## 7. 会话视图与 kill
 | 引擎 | 会话视图 | kill 语句 |

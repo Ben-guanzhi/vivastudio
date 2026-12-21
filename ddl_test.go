@@ -588,3 +588,34 @@ func TestCreateTableClickHouseNeedsEngine(t *testing.T) {
 		}
 	}
 }
+
+// TestCreateTableClickHouseNullabilityIsTheWrapper pins the 2026-12-21
+// unification (docs/dialect-facts.md §6.1): on ClickHouse the wizard's CREATE
+// now states nullability the way the designer always did — the Nullable(T)
+// wrapper — instead of relying on the DEFAULT NULL side effect. The two spellings
+// produced the same readback on a live 24.8, so this is an intent fix, not a
+// behavior fix: the statement must now carry the wrapper the engine itself
+// declares, and no NOT NULL / DEFAULT NULL keyword may appear at all (CH has no
+// NOT NULL keyword; the clause there is dead text).
+func TestCreateTableClickHouseNullabilityIsTheWrapper(t *testing.T) {
+	stmt, err := createTableDDL("", "t", []colDraft{
+		{Name: "id", Type: "Int32"},
+		{Name: "note", Type: "String", Nullable: true},
+	}, "clickhouse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stmt, `"note" Nullable(String)`) {
+		t.Fatalf("nullable column must carry the type wrapper:\n%s", stmt)
+	}
+	if strings.Contains(stmt, "DEFAULT NULL") {
+		t.Fatalf("clickhouse must not rely on the DEFAULT NULL side effect:\n%s", stmt)
+	}
+	if strings.Contains(stmt, "NOT NULL") {
+		t.Fatalf("clickhouse has no NOT NULL keyword:\n%s", stmt)
+	}
+	// A non-nullable draft stays the bare type — already the NOT NULL form.
+	if !strings.Contains(stmt, `"id" Int32`) {
+		t.Fatalf("non-nullable column lost its bare type:\n%s", stmt)
+	}
+}

@@ -102,11 +102,24 @@ func createTableDDL(schema, table string, draft []colDraft, dialect string) (str
 		// Nullability follows the DRAFT, not the key flag, when the engine cannot
 		// express a key: a dropped key column must not silently become nullable
 		// just because the key clause could not be written.
-		if !d.Nullable && !(d.IsPrimaryKey && keysOK) {
+		// Engines that carry nullability in the type wrapper never get the clause
+		// (see the branch below): it does not exist there, and the bare type is
+		// already the NOT NULL form.
+		if !d.Nullable && !(d.IsPrimaryKey && keysOK) && !nullableTypeWrapped(dialect) {
 			parts = append(parts, "NOT NULL")
 		}
 		if strings.TrimSpace(d.Default) != "" {
 			parts = append(parts, "DEFAULT "+designerLiteral(d.Default))
+		} else if d.Nullable && !(d.IsPrimaryKey && keysOK) && nullableTypeWrapped(dialect) {
+			// ClickHouse states nullability as the type wrapper, the same single
+			// path the designer uses (designerAddDef/designerModifyStmt): no NOT
+			// NULL keyword exists there at all, and DEFAULT NULL only produces a
+			// nullable column by side effect (docs/dialect-facts.md §6.1). Both
+			// spellings yielded the same readback on a live 24.8, but relying on
+			// the default's side effect was intent-by-accident; the wrapper is the
+			// engine's own declaration. wrapNullable is idempotent, so a draft
+			// whose type is already wrapped stays wrapped.
+			parts = []string{ident(n), wrapNullable(d.Type, d.Nullable, dialect)}
 		} else if d.Nullable && !(d.IsPrimaryKey && keysOK) && explicitNullDefaultSupported(dialect) {
 			// A primary-key column gets no DEFAULT clause. The source can report
 			// its key as nullable — SQLite's INTEGER PRIMARY KEY does exactly that
