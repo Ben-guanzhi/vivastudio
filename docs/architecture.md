@@ -71,7 +71,7 @@ DBeaver 用 JDBC 驱动 jar；VivaStudio 的等价物是把各引擎的 Go 驱�
 | `ui/effects.go` | 导出 `EffectState.Cancel()` |
 | `ui/focus_bind.go` | 导出 `RequestFocus` |
 | `ui/tree.go` | 行内容回调带行 `Box`；`paintOver` 在内容后重声明行 hit（对象树 hover/点击修复） |
-| `gfx/canvas.go` + `app/`（`text_input`/`text_input_js`/`painter`/`driver`）+ `internal/platform/`（`contract`/`darwin`/`linux`/`web`） | `EnterRouting` 标志贯穿 hit→快照→平台契约→painter→按键分发→各平台后端整条链（#646 评审要求保持多行、只路由 Return，故需全栈透传） |
+| `gfx/canvas.go` + `app/`（`text_input`/`text_input_js`/`painter`/`driver`）+ `internal/platform/`（`contract`/`darwin`/`linux`/`windows`/`web`） | `EnterRouting` 标志贯穿 hit→快照→平台契约→painter→按键分发→各平台后端整条链（#646 评审要求保持多行、只路由 Return，故需全栈透传） |
 
 每一处都是**叠加式**：不实现新接口的调用方行为完全不变。`EnterRouting` 亦如此——textarea 命中恒多行，不打开它的字段布局/粘贴/IME/无障碍完全不变。
 

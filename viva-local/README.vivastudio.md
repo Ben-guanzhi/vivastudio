@@ -38,7 +38,7 @@ replace github.com/vivaui/viva => ./viva-local
 | `internal/platform/contract.go` | 平台契约 `TextInput` 增加 `EnterRouting` |
 | `internal/platform/darwin/native.h` | `viva_text_input_config` 增加 `enter_routing`；声明 `viva_text_input_should_interpret_key_ex` |
 | `internal/platform/darwin/native.m` | `should_interpret_key_ex`（带 `enter_routing`，Return 且非组合时不归文本系统）；`_textEnterRouting` ivar 与三处赋值、按键分发改用 `_ex` |
-| `internal/platform/darwin/platform.go` | 每帧重建的 config 填 `enter_routing` |
+| `internal/platform/darwin/platform.go` | 每帧重建的 config 填 `enter_routing`；`sameTextInputPresentation` 纳入 `NavigationKeys`/`EnterRouting`（漏比则文本事件驱动的重绘被 `textInputAlreadyUpdated` 判「无变化」直接返回，`_textEnterRouting` 永不更新） |
 | `internal/platform/linux/text_input_linux.go` | 会话相等纳入 `EnterRouting`；`key()` 在 Return 且非组合时早退（交给应用） |
 | `internal/platform/web/painter.go` | hit→context、input→textInput 两处透传 `EnterRouting` |
 | `internal/platform/web/text_input.go` | web `TextInputContext` 增加 `EnterRouting` |

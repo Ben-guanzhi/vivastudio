@@ -44,6 +44,8 @@
 > `TestDriverEnterRoutingSendsReturnToTheApplication` 一例覆盖四要求。
 > 注意 `app/painter.go` 的 `samePlatformTextInput` 必须比 `EnterRouting`：漏掉它时标志变化被判「无变化」，
 > `nativeText.EnterRouting` 永远是 false，整条链静默失效（首版漏了，端到端测试抓到）。
+> 同类的第二处：darwin `sameTextInputPresentation` 也要比 `NavigationKeys`/`EnterRouting`——它守卫
+> `textInputAlreadyUpdated` 的早退，而这两个标志正是从 `TextInput` 抄进 `_textEnterRouting`/`_textNavigationKeys` 的。
 > **注意**：main 自身 CI 自 `25ba90d7`（find bar tooltips）起 `test (3)` 即红——`cmd/viva/templates/find_bar.go.txt`
 > 未随 `components/find_bar.go` 的 `Hint: name` 再生成，属 main 既有缺陷、与本 PR 无关，未顺手修（按规则只登记）。
 

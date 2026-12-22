@@ -350,11 +350,19 @@ EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本�
   web keydown 各自把 Return 早退给应用，headless driver 以 `enterRoutingKey` 镜像。
   关键坑：`app/painter.go` 的 `samePlatformTextInput` 必须比 `EnterRouting`——漏掉它时标志变化被判「无变化」，
   `nativeText.EnterRouting` 永远是 false，整条链静默失效（首版漏了，`TestCompletionEnterAppliesAndCloses` 抓到）。
+  第二个同类坑（2026-12-22 查全平台会话相等时发现）：darwin 的 `sameTextInputPresentation` 也没比
+  `NavigationKeys`/`EnterRouting`。它决定 `textInputAlreadyUpdated` 是否直接返回，而这两个标志正是从
+  `TextInput` 读进 `_textEnterRouting`/`_textNavigationKeys` 的，漏比时文本事件驱动的重绘会跳更新，
+  native 永远收不到新值。已补；Linux（`sameLinuxTextSession`）本就比了 `EnterRouting`。
 - **测试**：`TestDriverEnterRoutingSendsReturnToTheApplication`（app）一例覆盖评审要求的四例
   （Return 路由、IME 提交候选不路由不换行、关闭后恢复换行；多行粘贴因 `Multiline` 恒真而结构上不受影响）。
+  本仓库只验到 Go 侧：客户端两个端到端用例 `TestCompletionOpenPasteKeepsLineBreaks` /
+  `TestCompletionOpenEnterKeepsTheInputMethod` 走真实 headless driver。
   另补 base（setter 到达快照）、components（hit 携带标志）、reloadwire（codec 往返）、darwin
   （`should_interpret_key_ex`）四组。
 - **验证**：`go build`/`go vet` 干净（linux+windows；darwin cgo 文件解析干净、新 darwin 测试在 macOS CI 跑）；
+  **2026-12-22 本地复验**：`go build`/`go vet`/viva vet 全绿，主套件 + `-race` + 插件 module 全绿，
+  `check-viva-parity.ps1` PASS（22 个文件）；darwin 仍无本地 cgo 工具链（无 clang），两处比较修复只做静态检查。
   `app`/`base`/`components`/`gfx`/`window`/`reloadwire`/`devreload`/`interaction` 全绿，唯一红
   `TestCheckboxCheckIsCenteredInWindowsPixels` 与 clean main 同红、无关。已 force-push 到
   `fork/feat/textarea-singleline`（PR #646 head），PR 标题/正文已更新为重写后的方案。

@@ -275,12 +275,19 @@ func (state *runState) textInputKeepsComposition(next *TextInput) bool {
 		state.textState == next.State.WithoutRedraw()
 }
 
+// sameTextInputPresentation reports whether two updates describe the same field
+// the same way, so a redraw driven by a text event need not hand the native
+// editor its configuration again. The key routing flags are part of the
+// presentation: they are read from this struct into _textEnterRouting and
+// _textNavigationKeys, so a flipped flag that compared equal here would never
+// reach the native key dispatcher.
 func sameTextInputPresentation(left, right TextInput) bool {
 	return left.Target == right.Target && left.X == right.X && left.Y == right.Y &&
 		left.Width == right.Width && left.Height == right.Height &&
 		left.FontSize == right.FontSize && left.FontGeneration == right.FontGeneration &&
 		left.Alignment == right.Alignment && left.Layer == right.Layer && left.Multiline == right.Multiline && left.Secure == right.Secure &&
 		left.Terminal == right.Terminal && left.MonoFace == right.MonoFace && left.AltSendsEscape == right.AltSendsEscape && left.KeyReleases == right.KeyReleases && left.DisableIME == right.DisableIME && left.Color == right.Color &&
+		left.NavigationKeys == right.NavigationKeys && left.EnterRouting == right.EnterRouting &&
 		left.CopyOverride == right.CopyOverride &&
 		left.State == right.State
 }

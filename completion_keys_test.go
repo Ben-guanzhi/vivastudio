@@ -100,8 +100,9 @@ func TestCompletionEnterAppliesAndCloses(t *testing.T) {
 	if !m.completeOpen {
 		t.Fatal("the popup did not open")
 	}
-	// While the popup is open the field is declared single-line, so Enter
-	// reaches the application instead of inserting a newline.
+	// While the popup is open the field routes Return to the application
+	// (EnterRouting), so Enter chooses a candidate instead of inserting a
+	// newline; the field itself stays multi-line.
 	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,7 @@ func TestCompletionEnterAppliesAndCloses(t *testing.T) {
 	if !strings.Contains(got, "sessions") {
 		t.Fatalf("Enter did not apply the choice: %q", got)
 	}
-	// With the popup closed the editor is multi-line again: Enter is a
+	// With the popup closed Return goes back to the text system: Enter is a
 	// newline, not a completion.
 	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
 		t.Fatal(err)
