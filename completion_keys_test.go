@@ -127,3 +127,84 @@ func TestCompletionEnterAppliesAndCloses(t *testing.T) {
 		t.Fatalf("Enter after closing did not insert a newline: %q", m.query.Text())
 	}
 }
+
+// TestCompletionOpenPasteKeepsLineBreaks pins the reason the flag is EnterRouting
+// and not a single-line switch: while the popup is open the editor stays
+// multi-line, so a multi-line paste keeps its line breaks. Declaring the field
+// single-line folded the paste into one line and silently dropped the newlines.
+func TestCompletionOpenPasteKeepsLineBreaks(t *testing.T) {
+	m, driver := completionModel(t)
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == "SQL" {
+			if err := driver.Click(hit.Bounds.X+5, hit.Bounds.Y+5); err != nil {
+				t.Fatalf("click: %v", err)
+			}
+			break
+		}
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("se"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.completeOpen {
+		t.Fatal("the popup did not open")
+	}
+	driver.SetClipboard("SELECT 1;\nSELECT 2;")
+	if _, err := driver.ShortcutChord(gfx.ModifierControl, 'v'); err != nil {
+		t.Fatalf("paste: %v", err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(m.query.Text(), "SELECT 1;\nSELECT 2;") {
+		t.Fatalf("pasting with the popup open lost the line break: %q", m.query.Text())
+	}
+}
+
+// TestCompletionOpenEnterKeepsTheInputMethod pins the second half of the same
+// decision: an input method that is composing owns Return even while the popup
+// is open, so Enter commits the composition instead of choosing a candidate and
+// no newline is inserted.
+func TestCompletionOpenEnterKeepsTheInputMethod(t *testing.T) {
+	m, driver := completionModel(t)
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == "SQL" {
+			if err := driver.Click(hit.Bounds.X+5, hit.Bounds.Y+5); err != nil {
+				t.Fatalf("click: %v", err)
+			}
+			break
+		}
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("se"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.completeOpen {
+		t.Fatal("the popup did not open")
+	}
+	if err := driver.Compose("s"); err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatalf("enter: %v", err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.completeOpen {
+		t.Fatal("Return during composition reached the popup and closed it")
+	}
+	if got := m.query.Text(); !strings.Contains(got, "ses") || strings.Contains(got, "\n") {
+		t.Fatalf("Return during composition did not commit the text and only it: %q", got)
+	}
+}

@@ -26,15 +26,31 @@ $ErrorActionPreference = 'Stop'
 # 改动清单（AGENTS.md 规则 1 例外清单 + docs/upstream-viva-prs.md）。只能由
 # 人类批准后增删，且必须同步那两处文档，否则这个门禁会挡住合法改动。
 $changed = @(
-    'components/textarea.go'   # 1 PaintLine / SingleLine
+    'components/textarea.go'   # 1 PaintLine / EnterRouting（#646 从 SingleLine 重写：恒多行，仅路由 Return）
     'ui/field.go'              # 1 PaintLine 透传 + OnKeyArea
     'ui/table.go'              # 2 TableRowTinter / 3 HeaderTooltips
     'ui/tooltip.go'            # 3 hover Hint 放宽
     'ui/effects.go'            # 4 EffectState.Cancel
     'ui/focus_bind.go'         # 4 RequestFocus
-    'ui/frame.go'              # 4 Box.SingleLine
+    'ui/frame.go'              # 4 Box.EnterRouting（#646 从 Box.SingleLine 重写）
     'ui/tree.go'               # 5 行内容回调带 row Box + paintOver 重新声明行 hit
                                    #   （对象树 hover/点击被内容 hit 遮蔽的修复；README 已记，此处曾漏）
+    # —— 2026-12-21 #646 按维护者评审从 SingleLine 重写为 EnterRouting，标志贯穿全栈 ——
+    # （人类已批准扩白名单；README.vivastudio.md 与 docs/upstream-viva-prs.md 已同步）
+    'gfx/canvas.go'                     # HitOptions/Hit 增加 EnterRouting
+    'app/text_input.go'                 # TextInputContext/TextInput 增加 EnterRouting
+    'app/text_input_js.go'              # web provider 透传 EnterRouting
+    'app/painter.go'                    # context/native 构造 + textEpoch 判定携带 EnterRouting
+    'app/driver.go'                     # enterRoutingKey：IME 组合判断之后把 Return 路由给应用
+    'internal/platform/contract.go'     # 平台契约 TextInput 增加 EnterRouting
+    'internal/platform/darwin/native.h' # config.enter_routing + should_interpret_key_ex 声明
+    'internal/platform/darwin/native.m' # should_interpret_key_ex + _textEnterRouting ivar/赋值/分发
+    'internal/platform/darwin/platform.go'  # config 填 enter_routing
+    'internal/platform/linux/text_input_linux.go' # 会话相等 + Return 早退
+    'internal/platform/web/painter.go'  # context/native 透传 EnterRouting
+    'internal/platform/web/text_input.go' # web TextInputContext 增加 EnterRouting
+    'internal/platform/web/web.go'      # keydown：EnterRouting 时把 Return 交给应用（preventDefault）
+    'internal/platform/windows/keys_windows.go' # textKey：EnterRouting 时 Return 早退给应用
 )
 
 # 重建步骤里被有意删掉的 internal 子包（demo / gallery / 平台后端等）。

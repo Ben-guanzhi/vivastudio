@@ -1254,8 +1254,8 @@ func (painter *painter) focusedTextField() (TextInputContext, gfx.TextPlacement,
 	context := TextInputContext{
 		ID: hit.ID, Bounds: hit.Bounds, Layer: hit.Layer, Terminal: hit.Role == gfx.RoleTerminal, TypeAhead: hit.TypeAhead && hit.Role != gfx.RoleTerminal,
 		Multiline: hit.Multiline, ReadOnly: hit.ReadOnly, Secure: hit.Secure,
-		NavigationKeys: hit.NavigationKeys,
-		TextBounds:     text.Bounds, FontSize: text.Size, FontWeight: text.Weight, TextColor: text.Color, Alignment: text.Alignment,
+		NavigationKeys: hit.NavigationKeys, EnterRouting: hit.EnterRouting,
+		TextBounds: text.Bounds, FontSize: text.Size, FontWeight: text.Weight, TextColor: text.Color, Alignment: text.Alignment,
 		HideNativeOverlays: hit.HideNativeOverlays,
 	}
 	return context, text.Placement, index
@@ -1343,6 +1343,7 @@ func (painter *painter) syncTextInput() platform.TextInputUpdate {
 		Alignment: alignment, Layer: painter.platformLayer(context.Layer), Multiline: context.Multiline, Secure: context.Secure, Terminal: context.Terminal || context.TypeAhead,
 		AltSendsEscape: input.AltSendsEscape, KeyReleases: context.Terminal && input.KeyReleases, DisableIME: input.DisableIME, MonoFace: input.MonoFace, CellWidth: cellWidth, Baseline: baseline,
 		NavigationKeys:     input.NavigationKeys || context.NavigationKeys,
+		EnterRouting:       input.EnterRouting || context.EnterRouting,
 		CopyOverride:       input.CopyOverride,
 		CopyRectangular:    input.CopyRectangular,
 		CopyText:           painter.clipboardText,
@@ -1368,7 +1369,8 @@ func (painter *painter) syncTextInput() platform.TextInputUpdate {
 	if !painter.textEnabled || previousEditor != nextEditor || painter.nativeText.Target != native.Target ||
 		painter.nativeText.Multiline != native.Multiline || painter.nativeText.Secure != native.Secure ||
 		painter.nativeText.Terminal != native.Terminal || painter.nativeText.Placed != native.Placed ||
-		painter.nativeText.DisableIME != native.DisableIME || painter.nativeText.State != native.State {
+		painter.nativeText.DisableIME != native.DisableIME || painter.nativeText.EnterRouting != native.EnterRouting ||
+		painter.nativeText.State != native.State {
 		painter.textEpoch++
 	}
 	if painter.textEnabled && samePlatformTextInput(painter.nativeText, native) {
@@ -1493,7 +1495,7 @@ func samePlatformTextInput(left, right platform.TextInput) bool {
 		left.FontSize == right.FontSize && left.Weight == right.Weight && left.FontGeneration == right.FontGeneration &&
 		left.Alignment == right.Alignment && left.Layer == right.Layer && left.Multiline == right.Multiline && left.Secure == right.Secure && left.Terminal == right.Terminal && left.MonoFace == right.MonoFace && left.CellWidth == right.CellWidth && left.Baseline == right.Baseline &&
 		left.AltSendsEscape == right.AltSendsEscape && left.KeyReleases == right.KeyReleases && left.DisableIME == right.DisableIME &&
-		left.NavigationKeys == right.NavigationKeys &&
+		left.NavigationKeys == right.NavigationKeys && left.EnterRouting == right.EnterRouting &&
 		left.CopyOverride == right.CopyOverride && left.CopyRectangular == right.CopyRectangular &&
 		left.HideNativeOverlays == right.HideNativeOverlays &&
 		left.Placed == right.Placed && left.CaretX == right.CaretX && left.CaretY == right.CaretY &&

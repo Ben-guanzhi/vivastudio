@@ -812,14 +812,15 @@ func (f *frame) checkHits() {
 	}
 }
 
-// SingleLine tells the platform editor behind a TextArea to send Enter as a
-// key event rather than inserting a newline. The multi-line rendering is
-// unchanged. A client toggles this while a completion popup is open so Enter
-// can choose a candidate; when it closes, newline editing resumes.
-func (b Box) SingleLine(value bool) Box {
+// EnterRouting tells the platform editor behind a TextArea to send Return as a
+// key event rather than inserting a newline, while the field stays multi-line.
+// A client toggles this while a completion popup is open so Enter can choose a
+// candidate; when it closes, newline editing resumes. It is a no-op on a
+// TextField, which is already single-line.
+func (b Box) EnterRouting(value bool) Box {
 	n := b.n()
 	if n.kind == kindTextarea && n.aux >= 0 && int(n.aux) < len(b.f.textareas) {
-		b.f.textareas[n.aux].SingleLine = value
+		b.f.textareas[n.aux].EnterRouting = value
 	}
 	return b
 }

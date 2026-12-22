@@ -500,7 +500,7 @@ func (m *model) editorPane(c ui.C) ui.Box {
 		editor := ui.TextArea(c, &m.query, "SQL", tr("SELECT 1   ·   Ctrl+Enter 运行   ·   Ctrl+Space 补全   ·   行首 @ai 让 AI 生成")).Grow(1).FillWidth().Mono().
 			MonoFace(editorMonoFace(m.editorFont())).
 			OnKeyArea(m.completionKey).
-			SingleLine(m.completeOpen)
+			EnterRouting(m.completeOpen)
 		// Autocompletion as you type. The framework's Box.Changed settles
 		// bindings at the END of a paint, so by the time this line runs the
 		// flag is already consumed; the model keeps its own snapshot of the

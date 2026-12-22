@@ -853,6 +853,7 @@ func makeNativeTextInput(input TextInput, value unsafe.Pointer) C.viva_text_inpu
 		key_releases:          C.int(boolInt(input.KeyReleases)),
 		disable_ime:           C.int(boolInt(input.DisableIME)),
 		navigation_keys:       C.int(boolInt(input.NavigationKeys)),
+		enter_routing:         C.int(boolInt(input.EnterRouting)),
 		placed:                C.int(boolInt(input.Placed)),
 		layer:                 C.uint16_t(input.Layer),
 		caret_x:               C.float(input.CaretX),

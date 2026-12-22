@@ -5,10 +5,10 @@
 
 | # | 改动 | 上游文件 | PR 状态 | 移除期限 |
 |---|---|---|---|---|
-| 1 | 导出 `TextareaSnapshot.PaintLine`（含 `SingleLine`） | `components/textarea.go`、`ui/field.go` | **2026-12-18 审计推翻原前提**：钩子本体已上游化（`components` 已有 `PaintLine` 字段 + 测试），但声明式路径设不进去。已提交：[vivaui/viva#644](https://github.com/vivaui/viva/pull/644)（`Field.PaintLine` + `FieldArea` 透传）；`SingleLine` 声明式 setter 已提交 [vivaui/viva#646](https://github.com/vivaui/viva/pull/646)（`Box.SingleLine` + `Field` 透传，纯叠加）。**2026-12-19 状态**：#644 **已合并**（`e9a83f8d`）；#646 **仍 open**（2026-12-19 已 rebase 到最新 main 并补上 `cmd/viva/templates/textarea.go.txt` 再生成，CI 的 `test (3)`/`lint` 已绿） | 上游发布包含该改动后的下一个 minor 版本 |
+| 1 | 导出 `TextareaSnapshot.PaintLine`（含 `EnterRouting`） | `components/textarea.go`、`ui/field.go` | **2026-12-18 审计推翻原前提**：钩子本体已上游化（`components` 已有 `PaintLine` 字段 + 测试），但声明式路径设不进去。已提交：[vivaui/viva#644](https://github.com/vivaui/viva/pull/644)（`Field.PaintLine` + `FieldArea` 透传）；Return 路由声明式 setter 已提交 [vivaui/viva#646](https://github.com/vivaui/viva/pull/646)。**2026-12-21 状态**：#644 **已合并**（`e9a83f8d`）；#646 **仍 open 并已按维护者评审重写**——原 `Box.SingleLine`（翻转 `Multiline`）被 t8y2 以 `CHANGES_REQUESTED` 驳回（会触发单行粘贴折叠、Windows IME 组合取消、AT-SPI 语义翻转），改为**独立 `Box.EnterRouting`**：textarea 保持多行，仅把 Return 路由给应用，多行粘贴/IME/无障碍全部不受影响（详见 roadmap M15 与 PR 正文） | 上游发布包含该改动后的下一个 minor 版本 |
 | 2 | `TableRowTinter` 可选行底色接口 | `base/table.go`、`ui/table_paint.go` | **已合并** [vivaui/viva#647](https://github.com/vivaui/viva/pull/647) → 合并提交 `796803c1`（2026-12-19，维护者 t8y2：「will be released in the next version」）：按 main 新架构（`base.TableSource` + `ui.paintTableRows`）重写为可选 `base.TableRowTinter` 接口，行底色画在行状态之下、条纹之上 | 同上 |
 | 3 | `TableSpec.HeaderTooltips` + hover Hint 放宽 | `base/table.go`、`ui/table_paint.go`、`ui/tooltip_paint.go` | **已合并** [vivaui/viva#648](https://github.com/vivaui/viva/pull/648) → 合并提交 `d104a382`（2026-12-19，维护者 t8y2：「preserves frame ownership for canvas hints」）：`TableSpec.HeaderTooltips`（hint 骑在表头 hit 上）+ tooltip 守卫放宽（`hitHasHint` 让带 Hint 的 canvas hit 通过；`HoverTooltip.Paint` 本就读 hit 的 Hint） | 同上 |
-| 4 | `EffectState.Cancel` / `RequestFocus` / `Box.SingleLine` 导出 | `base/effects.go`、`ui/focus_bind.go`、`ui/frame.go` | `RequestFocus` **已上游化**（main 有 `Box.RequestFocus()`）；`EffectState.Cancel` **已合并** [vivaui/viva#645](https://github.com/vivaui/viva/pull/645)；`Box.SingleLine` 见 #1（PR #646，仍 open） | 同上 |
+| 4 | `EffectState.Cancel` / `RequestFocus` / `Box.EnterRouting` 导出 | `base/effects.go`、`ui/focus_bind.go`、`ui/frame.go` | `RequestFocus` **已上游化**（main 有 `Box.RequestFocus()`）；`EffectState.Cancel` **已合并** [vivaui/viva#645](https://github.com/vivaui/viva/pull/645)；`Box.EnterRouting` 见 #1（PR #646，仍 open，2026-12-21 已按评审从 `SingleLine` 重写） | 同上 |
 
 > **2026-12-18 审计结论**：viva 上游 main 已从 v0.6.5 前进到 v0.7.1（+50 提交，重构为
 > `base/`+`components/`）。fork 的多项改动要么已上游化（`PaintLine` 钩子、`bindDone`/`Changed`、
@@ -30,6 +30,22 @@
 > （`darwin`/`web`/`dev-attributes`，含 `TestTheGuideMentionsEveryMethod` 等）。
 > **移除条件未变**：等上游发布包含全部改动的下一个 minor 版本，再删 `replace` 与
 > `viva-local/` 副本；发布前不得提前删补丁。
+>
+> **2026-12-21 #646 按评审重写**：维护者 t8y2 对原 `Box.SingleLine`（翻转 `Multiline:false`）
+> 给出 `CHANGES_REQUESTED`，三条阻塞理由——① `Multiline:false` 会连带开启单行粘贴折叠
+> （`app/painter.go`、darwin `native.m`、Linux 中键粘贴），补全弹层打开时粘贴多行 SQL 会静默丢换行；
+> ② 逐帧翻转 `Multiline` 会改变平台文本输入状态：Windows 上算「替换输入」并取消进行中的 IME 组合
+> （`ime_windows.go`），AT-SPI / `aria-multiline` 在单/多行间翻转，会打断 CJK 输入；③ 要求保持多行、
+> 另加显式 Enter 路由策略，并覆盖「Return 到达应用 / 多行粘贴保留 / IME 组合提交 / 弹层关闭后恢复换行」四例。
+> 已照此重写为独立 `Box.EnterRouting`（textarea 恒多行，`components/textarea.go:91` 的 `Multiline:true`
+> 不动；新标志贯穿 `gfx.HitOptions`/`Hit`、组件快照与 hit、`window.TextInput*`、平台契约、painter、
+> driver 按键分发与 darwin/Linux/Windows/web 四个后端；darwin 新增 `viva_text_input_should_interpret_key_ex`，
+> Windows `textKey` 与 web keydown 各自把 Return 早退给应用；reloadwire 三处 codec 透传）。
+> `TestDriverEnterRoutingSendsReturnToTheApplication` 一例覆盖四要求。
+> 注意 `app/painter.go` 的 `samePlatformTextInput` 必须比 `EnterRouting`：漏掉它时标志变化被判「无变化」，
+> `nativeText.EnterRouting` 永远是 false，整条链静默失效（首版漏了，端到端测试抓到）。
+> **注意**：main 自身 CI 自 `25ba90d7`（find bar tooltips）起 `test (3)` 即红——`cmd/viva/templates/find_bar.go.txt`
+> 未随 `components/find_bar.go` 的 `Hint: name` 再生成，属 main 既有缺陷、与本 PR 无关，未顺手修（按规则只登记）。
 
 ## 规则
 

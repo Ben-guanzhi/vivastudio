@@ -670,7 +670,8 @@ func (runtime *runtime) bindEvents() {
 		}
 		if runtime.a11y.text.activeElement(event.Get("target")) {
 			if key, ok := webKey(event.Get("key").String()); ok && !event.Get("isComposing").Bool() &&
-				(key == input.KeyTab || placedRowKey(runtime.painter.textInput, key, modifiers)) {
+				(key == input.KeyTab || key == input.KeyEnter && runtime.painter.textInput.EnterRouting ||
+					placedRowKey(runtime.painter.textInput, key, modifiers)) {
 				event.Call("preventDefault")
 				if runtime.painter.keyDown(gfx.KeyEvent{
 					Key:       key,

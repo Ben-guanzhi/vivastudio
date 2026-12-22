@@ -234,6 +234,13 @@ func (state *windowState) textKey(first, second uintptr, mods input.Modifiers) b
 		}
 		return true
 	}
+	// A field that asked for Enter routing sends Return to the application as a
+	// raw key event (a completion popup takes it) while it stays multi-line. A
+	// composing input method never reaches textKey (windowProc keeps its keys),
+	// so Return is the application's here.
+	if editKey.Key == input.KeyEnter && state.textInput.EnterRouting {
+		return false
+	}
 	// Placed editors own visual row navigation (wrapping, scrolling, and so on).
 	if state.textInput.Placed && (editKey.Key == input.KeyHome || editKey.Key == input.KeyEnd) {
 		return false

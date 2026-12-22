@@ -59,19 +59,21 @@ DBeaver 用 JDBC 驱动 jar；VivaStudio 的等价物是把各引擎的 Go 驱�
 
 ### 2.2 本地框架副本
 
-`viva-local/` 是 Viva 的检出副本（729 个 .go），`go.mod` 用 `replace` 指过去。逐文件哈希比对上游 v0.6.5，**只有 7 个文件不同**，全部记录在 [`viva-local/README.vivastudio.md`](../viva-local/README.vivastudio.md)：
+`viva-local/` 是 Viva 的检出副本，`go.mod` 用 `replace` 指过去。逐文件哈希比对上游 v0.6.5，**只有 22 个文件不同**（`check-viva-parity.ps1` 门禁强制，白名单只能由人类批准后增删），全部记录在 [`viva-local/README.vivastudio.md`](../viva-local/README.vivastudio.md)：
 
 | 文件 | 改动动机 |
 |---|---|
-| `components/textarea.go` | 导出 `PaintLine`（原地语法着色）；新增 `SingleLine`（Enter 交给应用） |
+| `components/textarea.go` | 导出 `PaintLine`（原地语法着色）；新增 `EnterRouting`（恒多行，仅把 Return 交给应用） |
 | `ui/field.go` | 透传 `PaintLine`；`OnKeyArea` 键钩子；`bindDone` 让 `Box.Changed` 对文本框生效 |
-| `ui/frame.go` | `Box.SingleLine(bool)` —— 补全弹窗的 Enter 选中 |
+| `ui/frame.go` | `Box.EnterRouting(bool)` —— 补全弹窗的 Enter 选中（原 `SingleLine`，按 #646 评审重写） |
 | `ui/table.go` | `TableRowTinter`（行标记）；`TableSpec.HeaderTooltips`（列头悬浮提示） |
 | `ui/tooltip.go` | 放行带 Hint 的 canvas hit（表头不是 frame 元素） |
 | `ui/effects.go` | 导出 `EffectState.Cancel()` |
 | `ui/focus_bind.go` | 导出 `RequestFocus` |
+| `ui/tree.go` | 行内容回调带行 `Box`；`paintOver` 在内容后重声明行 hit（对象树 hover/点击修复） |
+| `gfx/canvas.go` + `app/`（`text_input`/`text_input_js`/`painter`/`driver`）+ `internal/platform/`（`contract`/`darwin`/`linux`/`web`） | `EnterRouting` 标志贯穿 hit→快照→平台契约→painter→按键分发→各平台后端整条链（#646 评审要求保持多行、只路由 Return，故需全栈透传） |
 
-每一处都是**叠加式**：不实现新接口的调用方行为完全不变。
+每一处都是**叠加式**：不实现新接口的调用方行为完全不变。`EnterRouting` 亦如此——textarea 命中恒多行，不打开它的字段布局/粘贴/IME/无障碍完全不变。
 
 ---
 
@@ -213,6 +215,6 @@ vivastudio/
 ├── store.go / metacache.go 配置、密钥库引用、目录缓存
 ├── i18n.go / i18n_extra.go  词条表 + 覆盖守卫
 ├── cmd/viva-sqlplugin/    驱动插件子进程（14 个 viva.* 方法）
-├── viva-local/            Viva 框架本地副本（7 个文件有改动）
+├── viva-local/            Viva 框架本地副本（22 个文件有改动）
 └── docs/                  BUILD、差距分析、AI 对比、回归报告、本文件
 ```

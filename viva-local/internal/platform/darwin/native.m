@@ -916,6 +916,10 @@ int viva_text_input_navigation_key_is_raw(int navigation_keys, int composing, in
 }
 
 int viva_text_input_should_interpret_key(int enabled, int multiline, int composing, int key) {
+    return viva_text_input_should_interpret_key_ex(enabled, multiline, composing, 0, key);
+}
+
+int viva_text_input_should_interpret_key_ex(int enabled, int multiline, int composing, int enter_routing, int key) {
     if (enabled == 0 || key == VIVA_KEY_TAB || (key == VIVA_KEY_ESCAPE && composing == 0)) {
         return 0;
     }
@@ -925,6 +929,12 @@ int viva_text_input_should_interpret_key(int enabled, int multiline, int composi
     // (a Japanese conversion on F6-F10) holds the keyboard while it composes, so
     // they stay with the text system for as long as it does.
     if (composing == 0 && key >= VIVA_KEY_F1 && key <= VIVA_KEY_F1 + 11) {
+        return 0;
+    }
+    // A field that asked for Enter routing sends Return to the application as a
+    // raw key event (a completion popup takes it), while it stays multi-line and
+    // an input method that is composing keeps Return.
+    if (key == VIVA_KEY_ENTER && enter_routing != 0 && composing == 0) {
         return 0;
     }
     return key != VIVA_KEY_ENTER || multiline != 0 || composing != 0;
@@ -3891,6 +3901,7 @@ static void viva_encode_scene(
     BOOL _textInputMultiline;
     BOOL _textPlaced;
     BOOL _textNavigationKeys;
+    BOOL _textEnterRouting;
     NSRect _textCaretFrame;
     BOOL _textSecure;
     BOOL _textCopyOverride;
@@ -4114,6 +4125,7 @@ static int viva_navigation_command(SEL selector) {
         _textInputMultiline = textInput.multiline != 0;
         _textPlaced = textInput.placed != 0;
         _textNavigationKeys = textInput.navigation_keys != 0;
+        _textEnterRouting = textInput.enter_routing != 0;
         _textLayer = textInput.layer;
         _textCaretFrame = NSMakeRect(textInput.caret_x, textInput.caret_y, textInput.caret_width, textInput.caret_height);
         _textSecure = textInput.secure != 0;
@@ -4819,7 +4831,7 @@ static int viva_navigation_command(SEL selector) {
     if (!_textDisableIME &&
         !viva_text_input_row_key_is_raw(_textInputEnabled && _textPlaced, _hasMarkedText, key, command) &&
         !viva_text_input_navigation_key_is_raw(_textInputEnabled && _textNavigationKeys, _hasMarkedText, key) &&
-        viva_text_input_should_interpret_key(_textInputEnabled, _textInputMultiline, _hasMarkedText, key)) {
+        viva_text_input_should_interpret_key_ex(_textInputEnabled, _textInputMultiline, _hasMarkedText, _textEnterRouting, key)) {
         [self interpretKeyEvent:event];
         return;
     }
@@ -5665,6 +5677,7 @@ static void viva_set_secure_event_input(BOOL on) {
         _textInputMultiline = NO;
         _textPlaced = NO;
         _textNavigationKeys = NO;
+        _textEnterRouting = NO;
         _textLayer = 0;
         _textCaretFrame = NSZeroRect;
         _caretVisible = NO;
@@ -5698,6 +5711,7 @@ static void viva_set_secure_event_input(BOOL on) {
     _textInputMultiline = textInput.multiline != 0;
     _textPlaced = textInput.placed != 0;
     _textNavigationKeys = textInput.navigation_keys != 0;
+    _textEnterRouting = textInput.enter_routing != 0;
     _textLayer = textInput.layer;
     _textCaretFrame = NSMakeRect(textInput.caret_x, textInput.caret_y, textInput.caret_width, textInput.caret_height);
     _textSecure = textInput.secure != 0;

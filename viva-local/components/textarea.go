@@ -38,11 +38,13 @@ type TextareaSemantics struct {
 // DisplayValue starts a row; scrolling follows the caret when Layout is set.
 // Editing and IME state remain owned by the application/runtime.
 type TextareaSnapshot struct {
-	// SingleLine tells the platform editor to treat Enter as a key event
-	// rather than a newline. A client sets it while a completion popup is
-	// open so Enter can choose a candidate instead of inserting a line break;
-	// the multi-line layout and painting are unchanged.
-	SingleLine bool
+	// EnterRouting tells the platform editor behind the textarea to send Return
+	// as a key event rather than inserting a newline, while the field stays
+	// multi-line. A client sets it while a completion popup is open so Enter can
+	// choose a candidate instead of inserting a line break; the multi-line
+	// layout, painting, paste folding and accessibility are unchanged, and an
+	// input method still owns Return while it composes.
+	EnterRouting bool
 	// PaintLine paints one row of the text instead of the ordinary label.
 	// The callback receives the row's text, the rectangle it occupies and the
 	// style it would be drawn in; it draws the row however it likes (runs of
@@ -188,7 +190,7 @@ func paintTextareaContent(canvas *gfx.Canvas, theme gfx.Theme, bounds, area gfx.
 	if !snapshot.ID.IsZero() {
 		options := gfx.HitOptions{
 			Role: gfx.RoleTextField, Cursor: gfx.PointerCursorText, Value: snapshot.Value, Hint: snapshot.Hint,
-			Disabled: snapshot.Disabled, ReadOnly: snapshot.ReadOnly, Multiline: !snapshot.SingleLine,
+			Disabled: snapshot.Disabled, ReadOnly: snapshot.ReadOnly, Multiline: true, EnterRouting: snapshot.EnterRouting,
 			TextBounds: content, TextSize: theme.Metrics.FontSizeM, TextColor: theme.Foreground,
 		}
 		if snapshot.HideEditorText {

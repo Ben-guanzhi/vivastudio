@@ -269,7 +269,7 @@ CH 的 `allow_nullable_key` 打开后的行为已测并回填 `docs/dialect-fact
 
 验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
 
-## M15 · viva 上游 PR 推进 —— [OK] 五项已提交，其中四项已合并（2026-12-19）
+## M15 · viva 上游 PR 推进 —— [OK] 五项已提交，其中四项已合并；#646 于 2026-12-21 按评审重写为 `EnterRouting`
 
 来源：`docs/upstream-viva-prs.md`（PaintLine / TableRowTinter / HeaderTooltips+Hint /
 EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本后重新应用；
@@ -285,7 +285,7 @@ EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本�
 | `KeyHandler`/`NavKeys`/`OnKeyArea` | 已被 main 的 `Box.OnKey`+`NavigationKeys` 取代（但仅 TextField，TextArea 会 panic） |
 | `bindDone`/`Changed` | **已上游化**（main `Field` 有 `changed` + `Box.Changed`） |
 | `RequestFocus` | **已上游化**（main 有 `Box.RequestFocus()`） |
-| `SingleLine` | **已提交** [#646](https://github.com/vivaui/viva/pull/646) |
+| `SingleLine` | **已提交** [#646](https://github.com/vivaui/viva/pull/646)；2026-12-21 按维护者评审重写为 `EnterRouting`（见下「2026-12-21 重写」） |
 | `TableRowTinter` | **已提交** [#647](https://github.com/vivaui/viva/pull/647) |
 | `HeaderTooltips` + tooltip 守卫 | **已提交** [#648](https://github.com/vivaui/viva/pull/648) |
 | `EffectState.Cancel()` 导出 | **已提交** [#645](https://github.com/vivaui/viva/pull/645) |
@@ -297,7 +297,7 @@ EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本�
 |---|---|---|---|
 | [#644](https://github.com/vivaui/viva/pull/644) | `Field.PaintLine` 声明式透传到 `FieldArea` | `feat/field-paintline-passthrough` | 去掉透传即红 |
 | [#645](https://github.com/vivaui/viva/pull/645) | `EffectState.Cancel` 导出（用户侧按钮可停运行中的 effect） | `feat/effect-state-cancel` | 去掉 `Cancel` 即编译失败 |
-| [#646](https://github.com/vivaui/viva/pull/646) | `Box.SingleLine` 声明式 setter（补全弹层打开时单行编辑语义） | `feat/textarea-singleline` | 去掉 `SingleLine` 即红 |
+| [#646](https://github.com/vivaui/viva/pull/646) | `Box.EnterRouting` 声明式 setter（补全弹层打开时把 Return 路由给应用；2026-12-21 按评审从 `SingleLine` 重写） | `feat/textarea-singleline` | 去掉 `EnterRouting` 即红 |
 | [#647](https://github.com/vivaui/viva/pull/647) | `base.TableRowTinter` 可选行底色接口（数据网格标记改动/错误行） | `feat/table-row-tinter` | 撤掉消费即红 |
 | [#648](https://github.com/vivaui/viva/pull/648) | `TableSpec.HeaderTooltips` + tooltip 守卫放宽（表头承载 tooltip） | `feat/header-tooltips` | 撤掉守卫即红 |
 
@@ -332,6 +332,37 @@ EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本�
 - **移除条件未变**：等上游发布包含全部改动的下一个 minor 版本，再删 `replace` 与
   `viva-local/` 副本；发布前不得提前删补丁（`docs/upstream-viva-prs.md` 规则）。
 
+**2026-12-21 #646 按维护者评审重写（`SingleLine` → `EnterRouting`）**：
+- **评审结论**：维护者 t8y2 对原 `Box.SingleLine`（把 `components/textarea.go:91` 的
+  `Multiline` 翻成 `false`）给出 `CHANGES_REQUESTED`，三条阻塞理由：
+  1. `Multiline:false` 连带开启**单行粘贴折叠**（`app/painter.go` 的 `!Multiline` 守卫、
+     darwin `native.m`、Linux 中键粘贴），补全弹层打开时粘贴多行 SQL 会**静默丢换行**；
+  2. 逐帧翻转 `Multiline` 会改变平台文本输入状态——Windows 上算「替换输入」并**取消进行中的
+     IME 组合**（`ime_windows.go`），AT-SPI / `aria-multiline` 在单/多行间翻转，**打断 CJK 输入**；
+  3. 要求**保持多行**、另加**显式 Enter 路由策略**，并覆盖四例：Return 到达应用 / 多行粘贴保留 /
+     IME 组合提交 / 弹层关闭后恢复换行。
+- **重写做法**：删除 `SingleLine`，新增独立 `Box.EnterRouting(on bool)`（`TextField` 上为 no-op）。
+  textarea **恒多行**（`components/textarea.go:91` 的 `Multiline:true` 不动），故粘贴折叠、IME、
+  无障碍全部不受影响。标志贯穿全栈：`gfx.HitOptions`/`Hit` → 组件快照与 hit →
+  `window.TextInputContext`/`TextInput` → 平台契约 → painter → driver 按键分发
+  （`enterRoutingKey`，置于 IME 组合判断**之后**，组合中 Return 仍归 IME）→ darwin/Linux/Windows/web 四个后端。
+  darwin 新增 `viva_text_input_should_interpret_key_ex`（带 `enter_routing`），Windows `textKey` 与
+  web keydown 各自把 Return 早退给应用，headless driver 以 `enterRoutingKey` 镜像。
+  关键坑：`app/painter.go` 的 `samePlatformTextInput` 必须比 `EnterRouting`——漏掉它时标志变化被判「无变化」，
+  `nativeText.EnterRouting` 永远是 false，整条链静默失效（首版漏了，`TestCompletionEnterAppliesAndCloses` 抓到）。
+- **测试**：`TestDriverEnterRoutingSendsReturnToTheApplication`（app）一例覆盖评审要求的四例
+  （Return 路由、IME 提交候选不路由不换行、关闭后恢复换行；多行粘贴因 `Multiline` 恒真而结构上不受影响）。
+  另补 base（setter 到达快照）、components（hit 携带标志）、reloadwire（codec 往返）、darwin
+  （`should_interpret_key_ex`）四组。
+- **验证**：`go build`/`go vet` 干净（linux+windows；darwin cgo 文件解析干净、新 darwin 测试在 macOS CI 跑）；
+  `app`/`base`/`components`/`gfx`/`window`/`reloadwire`/`devreload`/`interaction` 全绿，唯一红
+  `TestCheckboxCheckIsCenteredInWindowsPixels` 与 clean main 同红、无关。已 force-push 到
+  `fork/feat/textarea-singleline`（PR #646 head），PR 标题/正文已更新为重写后的方案。
+- **登记的 main 既有缺陷（未顺手修）**：main 自身 CI 自 `25ba90d7`（find bar tooltips）起 `test (3)` 即红——
+  `cmd/viva/templates/find_bar.go.txt` 未随 `components/find_bar.go` 的 `Hint: name` 再生成
+  （`TestGeneratedRecipesAreCurrent`/`TestInstalledRecipesMatchReferenceSource` 红）。与本 PR 无关，
+  按「不跨里程碑顺手实现」「无关既有失败只登记不修」规则，仅登记于此与 `docs/upstream-viva-prs.md`。
+
 ## 非目标（沿用差距分析 §6）
 
 Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、PL/SQL 与 T-SQL 调试器、
@@ -339,6 +370,12 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
 
 ## 新发现待归位
 
+- ~~**本地副本仍在用被上游驳回的 `SingleLine` 方案，客户端带病上线**~~ → **2026-12-21 已迁移为
+  `EnterRouting`，本条关闭**：`viva-local/` 副本与客户端 `layout.go` 全部改用 `EnterRouting`
+  （textarea 命中恒多行，仅把 Return 路由给应用），`SingleLine` 已从副本与客户端删除；
+  新增两个端到端测试钉住旧方案的病——`TestCompletionOpenPasteKeepsLineBreaks`（弹层打开时粘贴
+  多行 SQL 保留换行）与 `TestCompletionOpenEnterKeepsTheInputMethod`（组合中 Return 提交候选文本、
+  不关闭弹层、不插换行）。白名单扩到 22 个文件（新增 `web/web.go` 与 `windows/keys_windows.go`）。
 - **插件引擎的翻页静默重复第一页**（2026-12-17 发现，不报错）：`ConnBrowseParams` 没有
   page/offset 字段，插件端把 Page 恒当 1。影响面包括**整库同步与导出的分页循环**
   （它们走 `readTableRows`）——源表超过一页时会反复读到第一页。
