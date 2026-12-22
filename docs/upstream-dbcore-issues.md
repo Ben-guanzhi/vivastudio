@@ -67,6 +67,21 @@ DB3 / DB5 未附 patch：两条都需要内核+插件+宿主三方同步改（�
   `success`、Driver Matrix Smoke run 50256892584 `success`，PR 状态 `clean`。
   它合入后 main 的 gofmt 步骤应转绿，#7/#8/#9 的 CI 也不再被既有漂移挡住。
 
+### CI 状态（2026-12-22 复验）
+
+- **四个 PR 现在全绿**：#7/#8/#9 已 rebase 到 `chore/gofmt-hygiene`（各自头上多出
+  `bd7cd58`），三个分支的 `Go (fmt / vet / build / test / race)` 与 `Smoke tier`
+  均 `success`（check-runs 于 2026-12-19T10:5xZ 完成）；#10 自己也是全绿。
+  此前 12-18 记录的「三个 PR 全红」只对 rebase 前的旧 head 成立。
+- **main 本身仍红**：上游 main 在 12-22 前进到 `6544015`（只删掉了误提交的 27 MB
+  `cmd/dbcore-bridge/dbcore-bridge.exe`）；该提交的 CI run 50994654819 仍倒在
+  `gofmt` 步骤（vet/build/test/race 全部 skipped）。即 **#10 未合入前，main 的 gofmt
+  步骤仍会挡住任何新 PR**。
+- **与移动后的 main 无文本冲突**：本地对 `origin/main` 逐个跑 `git merge-tree`，
+  四个 PR 各自改的文件与 main 删掉的 exe 无交集（#7/#8/#9 因含 `bd7cd58` 也改了
+  那五个 gofmt 文件，与 main 无交集）。GitHub API 的 `mergeable` 在 main 移动后
+  暂返 `null/unknown`（重算中），不作判据。
+
 ---
 
 ## 缺陷 1：DM8 列目录强制大写化表名参数，带引号小写名的表查不到列

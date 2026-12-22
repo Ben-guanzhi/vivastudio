@@ -1668,6 +1668,7 @@ PR #646 已于 2026-12-22 以 `c59034a9` 合入上游 main(五项 PR 至此全�
 | 带 skip 名单 `go test ./...` | ok 34.1s |
 | viva vet | rc=0 |
 | 插件 module `GOWORK=off vet && test` | ok 60.2s |
+| push origin/main (`10ed475..6d2c532`) | CI run 50993824213 `success`(`build-test` / `channel policy` 双绿) |
 
 ### 已知限制
 - darwin 修饰键判定在 `native.m` 里,本地无 clang,只做静态检查;上游自带
