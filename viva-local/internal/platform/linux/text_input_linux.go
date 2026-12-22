@@ -469,11 +469,12 @@ func (state *linuxTextInput) key(event platform.KeyEvent) (platform.Frame, bool,
 	if state.input.Terminal {
 		return platform.Frame{}, false, nil
 	}
-	// A field that asked for Enter routing sends Return to the application as a
-	// raw key event (a completion popup takes it) while it stays multi-line; an
-	// input method that is composing keeps Return, which ownsChord already gave
-	// the composition ahead of this.
-	if event.Key == input.KeyEnter && state.input.EnterRouting && !state.state.Composing {
+	// A field that asked for Enter routing sends a plain Return to the
+	// application as a raw key event (a completion popup takes it) while it stays
+	// multi-line; Shift+Return is still a line break, and an input method that is
+	// composing keeps Return, which ownsChord already gave the composition ahead
+	// of this.
+	if event.Key == input.KeyEnter && event.Modifiers == 0 && state.input.EnterRouting && !state.state.Composing {
 		return platform.Frame{}, false, nil
 	}
 	if command, ok := platform.TextHistoryCommand(event); ok {

@@ -812,11 +812,12 @@ func (f *frame) checkHits() {
 	}
 }
 
-// EnterRouting tells the platform editor behind a TextArea to send Return as a
-// key event rather than inserting a newline, while the field stays multi-line.
-// A client toggles this while a completion popup is open so Enter can choose a
-// candidate; when it closes, newline editing resumes. It is a no-op on a
-// TextField, which is already single-line.
+// EnterRouting tells the platform editor behind a TextArea to send a plain
+// Return as a key event rather than inserting a newline, while the field stays
+// multi-line. A client toggles this while a completion popup is open so Enter
+// can choose a candidate; when it closes, newline editing resumes. Shift+Return
+// is still a line break. It is a no-op on a TextField, which is already
+// single-line.
 func (b Box) EnterRouting(value bool) Box {
 	n := b.n()
 	if n.kind == kindTextarea && n.aux >= 0 && int(n.aux) < len(b.f.textareas) {

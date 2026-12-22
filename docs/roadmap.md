@@ -269,7 +269,7 @@ CH 的 `allow_nullable_key` 打开后的行为已测并回填 `docs/dialect-fact
 
 验收：每条事实带「服务器 + 版本 + 读回什么」，探针测完即删。
 
-## M15 · viva 上游 PR 推进 —— [OK] 五项已提交，其中四项已合并；#646 于 2026-12-21 按评审重写为 `EnterRouting`
+## M15 · viva 上游 PR 推进 —— [OK] 五项全部已合并；#646 于 2026-12-22 以 `c59034a9` 合入，语义收窄为「仅无修饰键 Return 路由」
 
 来源：`docs/upstream-viva-prs.md`（PaintLine / TableRowTinter / HeaderTooltips+Hint /
 EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本后重新应用；
@@ -285,7 +285,7 @@ EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本�
 | `KeyHandler`/`NavKeys`/`OnKeyArea` | 已被 main 的 `Box.OnKey`+`NavigationKeys` 取代（但仅 TextField，TextArea 会 panic） |
 | `bindDone`/`Changed` | **已上游化**（main `Field` 有 `changed` + `Box.Changed`） |
 | `RequestFocus` | **已上游化**（main 有 `Box.RequestFocus()`） |
-| `SingleLine` | **已提交** [#646](https://github.com/vivaui/viva/pull/646)；2026-12-21 按维护者评审重写为 `EnterRouting`（见下「2026-12-21 重写」） |
+| `SingleLine` | **已合并** [#646](https://github.com/vivaui/viva/pull/646) → 合并提交 `c59034a9`（2026-12-22）。2026-12-21 按评审重写为 `EnterRouting`，合入版再收窄为**仅无修饰键 Return** 路由（见下「2026-12-22 合并版收窄」） |
 | `TableRowTinter` | **已提交** [#647](https://github.com/vivaui/viva/pull/647) |
 | `HeaderTooltips` + tooltip 守卫 | **已提交** [#648](https://github.com/vivaui/viva/pull/648) |
 | `EffectState.Cancel()` 导出 | **已提交** [#645](https://github.com/vivaui/viva/pull/645) |
@@ -363,9 +363,16 @@ EffectState.Cancel 等导出）。规则：每次升级 viva 版本重建副本�
 - **验证**：`go build`/`go vet` 干净（linux+windows；darwin cgo 文件解析干净、新 darwin 测试在 macOS CI 跑）；
   **2026-12-22 本地复验**：`go build`/`go vet`/viva vet 全绿，主套件 + `-race` + 插件 module 全绿，
   `check-viva-parity.ps1` PASS（22 个文件）；darwin 仍无本地 cgo 工具链（无 clang），两处比较修复只做静态检查。
-  `app`/`base`/`components`/`gfx`/`window`/`reloadwire`/`devreload`/`interaction` 全绿，唯一红
-  `TestCheckboxCheckIsCenteredInWindowsPixels` 与 clean main 同红、无关。已 force-push 到
-  `fork/feat/textarea-singleline`（PR #646 head），PR 标题/正文已更新为重写后的方案。
+- **2026-12-22 合并版收窄**：`c59034a9` 合入后语义是「**仅无修饰键（modifiers == 0）的 Return** 路由给应用」，
+  Shift+Enter 仍是换行——弹层打开时用户仍能按 Shift+Enter 换行而不误选候选。四处后端随之加入修饰键判定：
+  darwin `native.m` 把 `_textEnterRouting && viva_modifier_flags(event.modifierFlags) == 0` 传给 `_ex`；
+  Linux 加 `event.Modifiers == 0`；Windows `textKey` 加 `mods == 0`（Shift 继续走 `textCommandWith` 的
+  `TextInsertLineBreak`）；web a11y 分支拆成「plain Return 应用 + Shift 留给编辑器」两段。driver 同样加
+  `modifiers == 0`。本地副本已按此对齐，并补端到端用例 `TestCompletionOpenShiftEnterInsertsALineBreak`
+  （撤掉 `modifiers == 0` 即红，实测报 `Shift+Enter ... "sessions "`）。
+  上游侧（`fork/feat/textarea-singleline`，维护者在那条分支上追加了 `SelectAllOnFocus` 与 reentrant-redraw
+  两批 main 改动后合入）：`app`/`base`/`components`/`gfx`/`window`/`reloadwire`/`devreload`/`interaction` 全绿，
+  唯一红 `TestCheckboxCheckIsCenteredInWindowsPixels` 与 clean main 同红、无关。
 - **登记的 main 既有缺陷（未顺手修）**：main 自身 CI 自 `25ba90d7`（find bar tooltips）起 `test (3)` 即红——
   `cmd/viva/templates/find_bar.go.txt` 未随 `components/find_bar.go` 的 `Hint: name` 再生成
   （`TestGeneratedRecipesAreCurrent`/`TestInstalledRecipesMatchReferenceSource` 红）。与本 PR 无关，

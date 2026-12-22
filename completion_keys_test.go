@@ -209,3 +209,47 @@ func TestCompletionOpenEnterKeepsTheInputMethod(t *testing.T) {
 		t.Fatalf("Return during composition did not commit the text and only it: %q", got)
 	}
 }
+
+// TestCompletionOpenShiftEnterInsertsALineBreak pins the other side of the
+// routing: only a plain Return belongs to the popup. Shift+Enter is the user
+// asking for a line break, so it must reach the editor and leave the popup open
+// on its candidates rather than choosing one.
+func TestCompletionOpenShiftEnterInsertsALineBreak(t *testing.T) {
+	m, driver := completionModel(t)
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == "SQL" {
+			if err := driver.Click(hit.Bounds.X+5, hit.Bounds.Y+5); err != nil {
+				t.Fatalf("click: %v", err)
+			}
+			break
+		}
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("se"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.completeOpen {
+		t.Fatal("the popup did not open")
+	}
+	if err := driver.Key(gfx.KeyEnter, gfx.ModifierShift); err != nil {
+		t.Fatalf("shift+enter: %v", err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	got := m.query.Text()
+	if !strings.HasSuffix(got, "\n") {
+		t.Fatalf("Shift+Enter with the popup open did not insert a line break: %q", got)
+	}
+	if strings.Contains(got, "sessions") {
+		t.Fatalf("Shift+Enter applied a candidate instead of breaking the line: %q", got)
+	}
+	if !m.completeOpen {
+		t.Fatal("Shift+Enter closed the popup instead of leaving the candidates")
+	}
+}

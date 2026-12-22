@@ -37,13 +37,13 @@ replace github.com/vivaui/viva => ./viva-local
 | `app/driver.go` | `enterRoutingKey`：置于 IME 组合判断**之后**，组合中 Return 仍归 IME；否则把 Return 作为原始按键交给应用 |
 | `internal/platform/contract.go` | 平台契约 `TextInput` 增加 `EnterRouting` |
 | `internal/platform/darwin/native.h` | `viva_text_input_config` 增加 `enter_routing`；声明 `viva_text_input_should_interpret_key_ex` |
-| `internal/platform/darwin/native.m` | `should_interpret_key_ex`（带 `enter_routing`，Return 且非组合时不归文本系统）；`_textEnterRouting` ivar 与三处赋值、按键分发改用 `_ex` |
+| `internal/platform/darwin/native.m` | `should_interpret_key_ex`（带 `enter_routing`，Return 且非组合时不归文本系统）；`_textEnterRouting` ivar 与三处赋值、按键分发改用 `_ex`（修饰键非零时不路由，Shift+Return 仍是换行） |
 | `internal/platform/darwin/platform.go` | 每帧重建的 config 填 `enter_routing`；`sameTextInputPresentation` 纳入 `NavigationKeys`/`EnterRouting`（漏比则文本事件驱动的重绘被 `textInputAlreadyUpdated` 判「无变化」直接返回，`_textEnterRouting` 永不更新） |
-| `internal/platform/linux/text_input_linux.go` | 会话相等纳入 `EnterRouting`；`key()` 在 Return 且非组合时早退（交给应用） |
+| `internal/platform/linux/text_input_linux.go` | 会话相等纳入 `EnterRouting`；`key()` 在无修饰键 Return 且非组合时早退（交给应用） |
 | `internal/platform/web/painter.go` | hit→context、input→textInput 两处透传 `EnterRouting` |
 | `internal/platform/web/text_input.go` | web `TextInputContext` 增加 `EnterRouting` |
-| `internal/platform/web/web.go` | keydown：`EnterRouting` 且非组合时把 Return 交给应用并 `preventDefault` |
-| `internal/platform/windows/keys_windows.go` | `textKey`：`EnterRouting` 时 Return 早退给应用（不再合成 `TextInsertNewline`） |
+| `internal/platform/web/web.go` | keydown：`EnterRouting` 且无修饰键 Return 时交给应用并 `preventDefault`；Shift+Return 留给编辑器 |
+| `internal/platform/windows/keys_windows.go` | `textKey`：`EnterRouting` 且 `mods == 0` 时 Return 早退给应用（不再合成 `TextInsertNewline`；Shift 仍走 `TextInsertLineBreak`） |
 
 `TableRowTinter` 是**叠加式**的：现有 `TableSource` 不用改一行代码，只有需要逐行背景色的源（VivaStudio 的数据网格用它标记行）才实现它。
 
@@ -97,3 +97,5 @@ go build ./... && go test ./...
 多行 TextArea 的平台编辑器默认把 Enter 当换行，应用层的 OnKey 拿不到。本地框架加了 `TextareaSnapshot.EnterRouting` 与 `Box.EnterRouting(bool)`：置 true 时平台编辑器把 Return 当普通按键交给应用（补全弹窗用它选中候选），但命中**恒为多行**——布局、绘制、粘贴折叠与输入法组合都不变，组合中 Return 仍归输入法。客户端在补全弹窗打开时切换它，于是 Enter 选中候选、关闭后 Enter 恢复换行；`OnKeyArea` 则让上下键在编辑器聚焦时移动候选而不移动光标。两者配合实现了 DBeaver 式补全键盘操作，无需改上游。
 
 > 此前这里曾是 `SingleLine` 开关（把命中的 `Multiline` 翻成 `false`）。上游评审指出它会连带开启单行粘贴折叠、在 Windows 上把逐帧翻转当成「替换输入」而取消进行中的 IME 组合、并让 AT-SPI/`aria-multiline` 在单多行间翻转，从而打断 CJK 输入；故按同一评审（vivaui/viva#646）重写为 `EnterRouting`——保持多行、只路由 Return。
+>
+> **2026-12-22 合入上游后的语义收窄**：PR #646 以 `c59034a9` 合入 main 时，维护者在重写版之上又收窄了一层——只有**无修饰键**的 Return 路由给应用，Shift+Enter 仍是换行（弹层打开时用户仍能换行而不误选候选）。本副本已对齐：driver 与 darwin/Linux/Windows/web 四处后端都加了修饰键判定。

@@ -38,12 +38,13 @@ type TextareaSemantics struct {
 // DisplayValue starts a row; scrolling follows the caret when Layout is set.
 // Editing and IME state remain owned by the application/runtime.
 type TextareaSnapshot struct {
-	// EnterRouting tells the platform editor behind the textarea to send Return
-	// as a key event rather than inserting a newline, while the field stays
-	// multi-line. A client sets it while a completion popup is open so Enter can
-	// choose a candidate instead of inserting a line break; the multi-line
-	// layout, painting, paste folding and accessibility are unchanged, and an
-	// input method still owns Return while it composes.
+	// EnterRouting tells the platform editor behind the textarea to send a
+	// plain Return as a key event rather than inserting a newline, while the
+	// field stays multi-line. A client sets it while a completion popup is open
+	// so Enter can choose a candidate instead of inserting a line break; the
+	// multi-line layout, painting, paste folding and accessibility are
+	// unchanged, Shift+Return is still a line break, and an input method still
+	// owns Return while it composes.
 	EnterRouting bool
 	// PaintLine paints one row of the text instead of the ordinary label.
 	// The callback receives the row's text, the rectangle it occupies and the

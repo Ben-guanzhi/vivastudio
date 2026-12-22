@@ -675,7 +675,9 @@ func (driver *Driver) Key(key gfx.Key, modifiers gfx.Modifiers) error {
 		// which leaves the same text and no newline.
 		return driver.textEvent(platform.TextEvent{Kind: platform.TextUnmark})
 	}
-	if driver.enterRoutingKey(key) {
+	// Only a plain Return is the popup's: Shift+Return is the user asking for a
+	// line break, and the platforms route it there too.
+	if modifiers == 0 && driver.enterRoutingKey(key) {
 		_, err := driver.painter.key(platform.KeyEvent{Key: key, Modifiers: modifiers})
 		return err
 	}
@@ -695,7 +697,8 @@ func (driver *Driver) Key(key gfx.Key, modifiers gfx.Modifiers) error {
 // open over the field takes it to choose a candidate. The field stays
 // multi-line, so this changes only the Return dispatch, not its layout, paste
 // folding or accessibility, and an input method that is composing keeps
-// Return (the check above has already taken it).
+// Return (the check above has already taken it). The caller passes only an
+// unmodified Return: Shift+Return stays a line break.
 func (driver *Driver) enterRoutingKey(key gfx.Key) bool {
 	text := &driver.painter.nativeText
 	return driver.editing() && key == gfx.KeyEnter && text.EnterRouting && !text.State.Composing

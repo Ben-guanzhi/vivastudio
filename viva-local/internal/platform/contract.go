@@ -914,14 +914,14 @@ type TextInput struct {
 	// application as raw key events while the field is focused, while
 	// cursor placement, selection, Home/End and IME remain native.
 	NavigationKeys bool
-	// EnterRouting asks Return to reach the application as a raw key event
-	// while the field is focused, instead of inserting a line break: a
+	// EnterRouting asks a plain Return to reach the application as a raw key
+	// event while the field is focused, instead of inserting a line break: a
 	// completion popup open over the field takes it to choose a candidate.
 	// The field stays multi-line, so its layout, painting, paste folding and
-	// accessibility are unchanged, and an input method still owns Return
-	// while it composes. An application toggles it per frame while the
-	// popup is open and off again when the popup closes, so newline editing
-	// resumes.
+	// accessibility are unchanged; Shift+Return is still a line break, and an
+	// input method still owns Return while it composes. An application toggles
+	// it per frame while the popup is open and off again when the popup closes,
+	// so newline editing resumes.
 	EnterRouting bool
 	// Placed says the field lays its rows out itself (gfx.TextPlacement): the
 	// application places the caret from the pointer, so the platform editor must

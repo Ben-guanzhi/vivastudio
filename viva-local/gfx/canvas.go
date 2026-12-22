@@ -538,14 +538,13 @@ type HitOptions struct {
 	// Honored by the macOS text system and app.Driver; the other platform
 	// backends do not consult it yet.
 	NavigationKeys bool
-	// EnterRouting asks Return to reach the application as a raw gfx.KeyEvent
-	// while the field is focused, instead of inserting a line break: a
-	// completion popup open over the field takes it to choose a candidate.
-	// The field stays multi-line, so its layout, painting, paste folding and
-	// accessibility are unchanged, and an input method still owns Return
-	// while it composes.
-	// Honored by the macOS text system and app.Driver; the other platform
-	// backends do not consult it yet.
+	// EnterRouting asks a plain Return to reach the application as a raw
+	// gfx.KeyEvent while the field is focused, instead of inserting a line
+	// break: a completion popup open over the field takes it to choose a
+	// candidate. The field stays multi-line, so its layout, painting, paste
+	// folding and accessibility are unchanged; Shift+Enter is still a line
+	// break, and an input method still owns Return while it composes.
+	// Honored by the four platform backends and app.Driver.
 	EnterRouting bool
 	// TypeAhead makes a focused hit that is not a text field take typed text,
 	// for type-to-search in a list, tree or table and for single-letter
