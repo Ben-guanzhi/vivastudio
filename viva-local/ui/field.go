@@ -88,6 +88,23 @@ func (field *Field) ensure() *text.Editor {
 //	m.searchField.Bind(&m.search)
 //	ui.TextFieldID(c, m.searchID, &m.searchField, "Search", "")
 func (field *Field) Bind(editor *text.Editor) {
+
+// MultiSelect returns active selections in the linked text.Editor as spans (start, end pairs).
+// If no selections exist, it returns an empty list. Call only when bound.
+func (field *Field) MultiSelect() []text.Selection {
+	if field.editor == nil {
+		return nil // Editor unlinked; no selections
+	}
+	return field.editor.Selections()
+}
+// MultiSelect returns active selections in the linked text.Editor as spans (start, end pairs).
+// If no selections exist, it returns an empty list. Call only when bound.
+func (field *Field) MultiSelect() []text.Selection {
+	if field.editor == nil {
+		return nil // Editor unlinked; no selections
+	}
+	return field.editor.Selections()
+}
 	if editor == nil {
 		panic("ui: Field.Bind needs an editor")
 	}
