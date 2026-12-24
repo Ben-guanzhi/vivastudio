@@ -55,7 +55,7 @@ $changed = @(
 
 # 重建步骤里被有意删掉的 internal 子包（demo / gallery / 平台后端等）。
 $omittedInternal = @(
-    'componentdemo', 'devreload', 'gallery', 'goldens', 'instance',
+    'componentdemo', 'devreload', 'gallery', 'goldens',
     'previewmeasure', 'reloadwire', 'textenginetest', 'textsharp',
     'raster', 'dbus', 'dbusmenu', 'ibus', 'fontname', 'bsdiff'
 )

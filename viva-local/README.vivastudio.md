@@ -49,6 +49,8 @@ replace github.com/vivaui/viva => ./viva-local
 
 **为什么可以直接重命名私有字段而不必保留它**：全模块搜索确认 `paintLine` 只有声明与读取，**没有任何赋值点**——它是预留却从未接通的钩子。外部包本就碰不到私有字段，内部无人写它，所以导出重命名对任何人都不构成破坏。
 
+`internal/instance` **不在删除清单里**：`app/singleinstance` 引用它，删掉会让本副本作为独立模块 `go build ./...` 失败（顶层 `vivastudio` 只编译被 import 的包，所以此前没暴露）。
+
 除此之外，本目录与上游 v0.6.5 **完全一致**（复制自模块缓存，删去了测试文件与 demo/gallery 等无关的 internal 包；已用逐文件哈希比对核实，仅上述改动文件不同）。
 
 ## 效果
@@ -73,9 +75,9 @@ Copy-Item "$dir\internal" viva-local/ -Recurse
 
 # 2. 去掉测试文件与无关的 internal 包
 Get-ChildItem viva-local -Recurse -File -Filter '*_test.go' | Remove-Item -Force
-foreach ($p in @('componentdemo','devreload','gallery','goldens','instance','previewmeasure',
-                 'reloadwire','textenginetest','textsharp','raster','dbus','dbusmenu','ibus',
-                 'fontname','bsdiff')) {
+foreach ($p in @('componentdemo','devreload','gallery','goldens','previewmeasure',
+                 'reloadwire','textenginetest','textsharp','raster','dbus','dbusmenu',
+                 'ibus','fontname','bsdiff')) {
   Remove-Item -Recurse -Force "viva-local\internal\$p" -ErrorAction SilentlyContinue
 }
 
