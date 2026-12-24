@@ -405,17 +405,17 @@ func TestInlineCellEditBuildsGuardedUpdate(t *testing.T) {
 	if m.lastExecutedSQL == "" {
 		t.Fatal("no statement armed")
 	}
-	for _, want := range []string{"UPDATE users", "SET email = 'new@x.io'", "WHERE id = 7"} {
+	for _, want := range []string{`UPDATE "users"`, `SET "email" = 'new@x.io'`, `WHERE "id" = 7`} {
 		if !strings.Contains(m.lastExecutedSQL, want) {
 			t.Fatalf("UPDATE missing %q: %q", want, m.lastExecutedSQL)
 		}
 	}
-	if !strings.Contains(m.qKey.bound, "SET email = ?") {
+	runStmts := decodeBound(m.qKey.bound)
+	if len(runStmts) != 1 || !strings.Contains(runStmts[0].SQL, `SET "email" = ? WHERE "id" = ?`) {
 		t.Fatalf("the executed payload is not parameterized: %q", m.qKey.bound)
 	}
 	// The executed STATEMENT carries no user bytes; the value lives only in
 	// the args list beside it (which is what binding means).
-	runStmts := decodeBound(m.qKey.bound)
 	if len(runStmts) != 1 || len(runStmts[0].Args) != 2 {
 		t.Fatalf("bound payload shape wrong: %+v", runStmts)
 	}

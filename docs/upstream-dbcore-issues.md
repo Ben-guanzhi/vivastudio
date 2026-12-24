@@ -20,6 +20,11 @@
 | 3 | 插件连接一律读不到索引与外键（协议无通道，底层驱动明明实现了） | `plugindriver/conndriver.go:404-412` | 中高 | **已提交** → [dbcore#4](https://github.com/Ben-guanzhi/dbcore/issues/4)（2026-12-18；待上游讨论方案后再附 patch） | 内核补 `viva.indexes` / `viva.foreignkeys` 通道（或 bless 宿主侧等价方案）后，结构页两页签恢复，撤掉 BUILD.md 对应条目 |
 | 4 | 连接态线协议不携带 schema，导致把空名解析不到默认作用域的引擎目录恒为空（**宿主已自行绕过**，此处仍建议内核改进） | `plugindriver/conndriver.go:387`、`connproto.go:104-112` | 中（宿主可绕） | **已提交** → [dbcore#5](https://github.com/Ben-guanzhi/dbcore/issues/5) + [PR #9](https://github.com/Ben-guanzhi/dbcore/pull/9)（2026-12-18） | 内核在两处请求里带上调用方传入的 schema，宿主侧 `catalogScope` 的替代逻辑即可删除 |
 | 5 | 浏览路径的线协议没有翻页腿，且 Trino 方言的 `LIMIT n OFFSET m` 服务器根本不接受——**翻页在插件引擎上静默重复第一页** | `plugindriver/connproto.go:163-171`、`trino/dialect.go:36-44` | **高** | **已提交** → [dbcore#6](https://github.com/Ben-guanzhi/dbcore/issues/6)（2026-12-18；待上游讨论方案后再附 patch） | 内核给 `ConnBrowseParams` 加 page/offset、Trino 方言改渲染 `OFFSET n ROWS FETCH FIRST m ROWS ONLY`；随后 `trino_paging_live_test.go` 的第二条翻成正向断言 |
+| 6 | 连接关闭方法与连接断开方法同名，宿主关一个连接会把整个插件进程连同其他连接一起杀掉 | `plugindriver/conndriver.go:65`、`plugindriver/driver.go:388`；`cmd/viva-sqlplugin/main.go:200` | **高** | 未提交 | 内核把 `ConnDriver.CloseConn` 发的方法名改为 `connCloseConn`（不再先试 `close` 再回退），宿主 `dbConn.Close` 的 `c.pluginConn.Close()`/`c.Driver.Close()` 对插件连接只发 `MethodCloseConn`，不再 `os.Exit(0)`；若内核不动，宿主侧不得做连接级 close，否则一个连接的退出会杀掉共享进程里全部连接 |
+
+### 提交记录（2026-12-24）
+
+五条缺陷已全部建成上游 issue（#2–#6），条目 6 尚未提交（先记录在案，待与上游对齐再提）。
 
 ### 提交记录（2026-12-18）
 

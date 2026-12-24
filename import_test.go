@@ -88,7 +88,7 @@ func TestCSVImportEndToEnd(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	cols := textColumnsOf(headers)
-	inserted, err := conn.insertCSVRows(ctx, "imported", cols, headers, rows)
+	inserted, err := conn.insertCSVRows(ctx, "imported", cols, headers, rows, nil)
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestCSVImportMapsColumnsByName(t *testing.T) {
 	if !exists {
 		t.Fatal("the existing table was not found")
 	}
-	inserted, err := conn.insertCSVRows(ctx, "t", cols, headers, rows)
+	inserted, err := conn.insertCSVRows(ctx, "t", cols, headers, rows, nil)
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestCSVImportIsAtomic(t *testing.T) {
 	// The first chunk lands, then a row collides with a CHECK-like rule
 	// (simulate with a bogus column list): the deferred rollback must undo
 	// everything.
-	if _, err := conn.insertCSVRows(ctx, "atomic", cols, headers, rows[:1]); err != nil {
+	if _, err := conn.insertCSVRows(ctx, "atomic", cols, headers, rows[:1], nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.execOne(ctx, "INSERT INTO nonexistent (a) VALUES (1)"); err == nil {
@@ -203,5 +203,95 @@ func TestTextColumnsOfAllText(t *testing.T) {
 	cols := textColumnsOf([]string{"a", "b"})
 	if len(cols) != 2 || cols[0].Type != "TEXT" || cols[1].Name != "b" {
 		t.Fatalf("text columns wrong: %v", cols)
+	}
+}
+
+func TestBuildImportMapping(t *testing.T) {
+	// Explicit picks, a skip, and a source with no target column: the mapping
+	// must carry the exact target index, -1 for skipped/unmatched.
+	m := &model{}
+	m.importCols = []string{"id", "full_name", "junk"}
+	m.importTargetCols = []string{"id", "name", "extra"}
+	m.importMapSel = []string{"", "name", skipValue}
+	got := m.buildImportMapping()
+	want := []int{0, 1, -1}
+	if len(got) != len(want) {
+		t.Fatalf("mapping = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("mapping = %v, want %v", got, want)
+		}
+	}
+
+	// No target columns yet (the table does not exist): nil, so the
+	// create-and-name-match path runs instead of indexing a stale list.
+	m.importTargetCols = nil
+	if got := m.buildImportMapping(); got != nil {
+		t.Fatalf("mapping without target columns = %v, want nil", got)
+	}
+
+	// Empty selection matches by name case-insensitively; an unmatched column
+	// becomes -1 rather than silently landing in a wrong column.
+	m.importTargetCols = []string{"ID", "extra"}
+	m.importMapSel = []string{"", "", ""}
+	got = m.buildImportMapping()
+	want = []int{0, -1, -1}
+	if len(got) != len(want) || got[0] != 0 || got[1] != -1 || got[2] != -1 {
+		t.Fatalf("name-match mapping = %v, want %v", got, want)
+	}
+}
+
+func TestArmImportTargetClearsWithoutTarget(t *testing.T) {
+	// No active connection (the normal state before the first connect): opening
+	// the dialog on a stale target must not leave the previous table's columns
+	// in place for the mapping UI to render.
+	m := &model{}
+	m.importTargetCols = []string{"stale"}
+	m.importMapSel = []string{"stale"}
+	m.iTargetKey = importTargetKey{gen: 1}
+	m.importTable = "   "
+	m.armImportTarget()
+	if m.importTargetCols != nil || m.importMapSel != nil || m.iTargetKey.gen != 0 {
+		t.Fatalf("stale target state survived: cols=%v sel=%v key=%+v",
+			m.importTargetCols, m.importMapSel, m.iTargetKey)
+	}
+}
+
+func TestCSVImportExplicitMapping(t *testing.T) {
+	conn, _, err := openLiveFile(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// A reserved-word column and a skipped source column: the mapped insert
+	// must quote the target identifier and leave the skipped column NULL.
+	if _, err := conn.execOne(ctx, `CREATE TABLE t ("select" TEXT, grp TEXT, c TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	path := writeTemp(t, "x,y,z\n1,skipme,3\n")
+	rows, headers, err := parseCSVFile(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols, exists := conn.tableColumns(ctx, "", "t")
+	if !exists || len(cols) != 3 {
+		t.Fatalf("columns: %+v exists=%v", cols, exists)
+	}
+	// source 0 (x) -> target 0 ("select"), source 1 (y) skipped, source 2 (z) -> target 2 (c).
+	mapping := []int{0, -1, 2}
+	if _, err := conn.insertCSVRows(ctx, "t", cols, headers, rows, mapping); err != nil {
+		t.Fatalf("mapped insert: %v", err)
+	}
+	res, err := conn.execOne(ctx, `SELECT "select", grp, c FROM t`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rows) != 1 {
+		t.Fatalf("rows: %v", res.Rows)
+	}
+	got := res.Rows[0]
+	if got[0] != "1" || got[1] != NULLMark || got[2] != "3" {
+		t.Fatalf("mapped insert wrong: %v", got)
 	}
 }

@@ -53,7 +53,7 @@ func TestInsertRowBuildsGuardedInsert(t *testing.T) {
 	if m.qKey.gen == 0 {
 		t.Fatalf("insert did not arm the run: guard level %d", m.settings.GuardLevel)
 	}
-	if !strings.Contains(m.qKey.sql, `INSERT INTO users (id, name) VALUES (7, 'ada')`) {
+	if !strings.Contains(m.qKey.sql, `INSERT INTO "users" ("id", "name") VALUES (7, 'ada')`) {
 		t.Fatalf("insert wrong: %q", m.qKey.sql)
 	}
 	// Empty everything: refused inline, nothing armed.
@@ -99,11 +99,12 @@ func TestDeleteSelectedRowsKeysOffThePK(t *testing.T) {
 	if m.qKey.gen == 0 {
 		t.Fatal("delete did not arm the run")
 	}
-	if !strings.Contains(m.qKey.sql, "DELETE FROM users WHERE id = 2;") {
+	if !strings.Contains(m.qKey.sql, `DELETE FROM "users" WHERE "id" = 2;`) {
 		t.Fatalf("delete wrong: %q", m.qKey.sql)
 	}
 	// The executed payload is the parameterized form, not the review text.
-	if !strings.Contains(m.qKey.bound, "DELETE FROM users WHERE id = ?") {
+	bound := decodeBound(m.qKey.bound)
+	if len(bound) != 1 || bound[0].SQL != `DELETE FROM "users" WHERE "id" = ?` {
 		t.Fatalf("delete not parameterized: %q", m.qKey.bound)
 	}
 	// A table without a PK refuses up front.
@@ -140,14 +141,15 @@ func TestDeleteMultipleRowsJoinsStatements(t *testing.T) {
 	}}
 	m.multiRows = map[int]bool{0: true, 2: true}
 	m.deleteSelectedRows()
-	if !strings.Contains(m.qKey.sql, "id = 1;") || !strings.Contains(m.qKey.sql, "id = 3;") {
+	if !strings.Contains(m.qKey.sql, `"id" = 1;`) || !strings.Contains(m.qKey.sql, `"id" = 3;`) {
 		t.Fatalf("multi-delete wrong: %q", m.qKey.sql)
 	}
-	if strings.Contains(m.qKey.sql, "id = 2;") {
+	if strings.Contains(m.qKey.sql, `"id" = 2;`) {
 		t.Fatalf("unselected row was deleted: %q", m.qKey.sql)
 	}
 	// Each DELETE carries its own bound key — two statements, two parameters.
-	if strings.Count(m.qKey.bound, "WHERE id = ?") != 2 {
+	bound := decodeBound(m.qKey.bound)
+	if len(bound) != 2 || strings.Count(bound[0].SQL+`\n`+bound[1].SQL, `WHERE "id" = ?`) != 2 {
 		t.Fatalf("multi-delete not parameterized per row: %q", m.qKey.bound)
 	}
 }

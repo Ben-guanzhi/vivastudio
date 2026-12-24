@@ -85,10 +85,17 @@ func (m *model) saveEnginePlugin() {
 	if m.settings.PluginPaths == nil {
 		m.settings.PluginPaths = map[string]string{}
 	}
+	if m.settings.PluginArgs == nil {
+		m.settings.PluginArgs = map[string]string{}
+	}
 	if path == "" {
 		delete(m.settings.PluginPaths, kind)
+		delete(m.settings.PluginArgs, kind)
 	} else {
 		m.settings.PluginPaths[kind] = path
+		// A manually chosen binary carries no catalog argv; keeping a
+		// previous download's args would pass them to a different program.
+		delete(m.settings.PluginArgs, kind)
 	}
 	saveSettings(m.settings)
 	plugins.loadWith(m.settings.PluginPaths)

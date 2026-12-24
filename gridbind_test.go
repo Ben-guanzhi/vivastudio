@@ -115,7 +115,7 @@ func TestBoundInsertCarriesHostileValueVerbatim(t *testing.T) {
 	// Every shape that broke the literal path: a quote, a trailing backslash,
 	// a statement terminator, and an injection attempt.
 	hostile := `O'Brien"; DROP TABLE users; --\`
-	stmt, err := insertRowStmt("users", cols, []string{"9", hostile, NULLMark})
+	stmt, err := insertRowStmt("users", cols, []string{"9", hostile, NULLMark}, "")
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -152,8 +152,8 @@ func TestBoundInsertCarriesHostileValueVerbatim(t *testing.T) {
 func TestBoundDeleteKeysOffTheRealType(t *testing.T) {
 	conn, ctx := boundLiveConn(t)
 	pks := []dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}}
-	stmt := deleteRowStmt("users", pks, []string{"2"})
-	if stmt.SQL != "DELETE FROM users WHERE id = ?" {
+	stmt := deleteRowStmt("users", pks, []string{"2"}, "")
+	if stmt.SQL != `DELETE FROM "users" WHERE "id" = ?` {
 		t.Fatalf("template wrong: %q", stmt.SQL)
 	}
 	if stmt.Args[0].Kind != dbcore.ValInt || stmt.Args[0].I != 2 {
@@ -177,7 +177,7 @@ func TestBoundDeleteTextKeyBindsText(t *testing.T) {
 	// so it fell through to a string) — this case pins that the new path keeps
 	// binding it as text rather than as a number.
 	pks := []dbcore.ColumnInfo{{Name: "uid", Type: "TEXT", IsPrimaryKey: true}}
-	stmt := deleteRowStmt("t", pks, []string{"a1b2-c3d4"})
+	stmt := deleteRowStmt("t", pks, []string{"a1b2-c3d4"}, "")
 	if stmt.Args[0].Kind != dbcore.ValText || stmt.Args[0].S != "a1b2-c3d4" {
 		t.Fatalf("a TEXT key must bind as text: %+v", stmt.Args[0])
 	}
@@ -191,12 +191,12 @@ func TestBoundNumericLookingTextKeyStaysText(t *testing.T) {
 	// catalog's declared TEXT type it stays a string parameter, which PG
 	// compares fine.
 	pks := []dbcore.ColumnInfo{{Name: "emp_no", Type: "TEXT", IsPrimaryKey: true}}
-	stmt := deleteRowStmt("staff", pks, []string{"007"})
+	stmt := deleteRowStmt("staff", pks, []string{"007"}, "")
 	if stmt.Args[0].Kind != dbcore.ValText || stmt.Args[0].S != "007" {
 		t.Fatalf("a TEXT key holding digits must bind as text, not a number: %+v", stmt.Args[0])
 	}
 	// The review text quotes it too, so what the user reads matches what runs.
-	if got := stmt.display(); got != `DELETE FROM staff WHERE emp_no = '007'` {
+	if got := stmt.display(); got != `DELETE FROM "staff" WHERE "emp_no" = '007'` {
 		t.Fatalf("display lost the quotes: %q", got)
 	}
 }
@@ -241,8 +241,8 @@ func TestBoundDisplayShowsDecimalBare(t *testing.T) {
 	// (quoting it would make the server cast text into the column).
 	stmt := batchUpdateStmt("orders", "amount", "DECIMAL(20,2)",
 		[]dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}},
-		[]string{"7"}, "123456789012345678.55")
-	if got := stmt.display(); got != "UPDATE orders SET amount = 123456789012345678.55 WHERE id = 7" {
+		[]string{"7"}, "123456789012345678.55", "")
+	if got := stmt.display(); got != `UPDATE "orders" SET "amount" = 123456789012345678.55 WHERE "id" = 7` {
 		t.Fatalf("decimal display wrong: %q", got)
 	}
 }
@@ -268,7 +268,7 @@ func TestBoundDecimalSendsExactDigitsToTheServer(t *testing.T) {
 	// The column is TEXT on disk, but the catalog type drives the binding: a
 	// DECIMAL declaration must send digits, not a quoted string.
 	stmt := updateCellStmt("money", "amount", "DECIMAL(20,2)", "id", "INTEGER",
-		"123456789012345678.55", "1")
+		"123456789012345678.55", "1", "")
 	if stmt.Args[0].Kind != dbcore.ValDecimal {
 		t.Fatalf("an exact-numeric column must bind ValDecimal: %+v", stmt.Args[0])
 	}
@@ -297,7 +297,7 @@ func TestBoundDecimalOnSQLiteNumericAffinityIsTheEnginesOwn(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	stmt := updateCellStmt("m2", "amount", "DECIMAL(20,2)", "id", "INTEGER",
-		"123456789012345678.55", "1")
+		"123456789012345678.55", "1", "")
 	if _, err := conn.execOneArgs(ctx, stmt.SQL, stmt.Args...); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -326,7 +326,7 @@ func TestBoundDecimalOnSQLiteNumericAffinityIsTheEnginesOwn(t *testing.T) {
 
 func TestBoundUpdateCellAndPasteRoundTrip(t *testing.T) {
 	conn, ctx := boundLiveConn(t)
-	up := updateCellStmt("users", "note", "TEXT", "id", "INTEGER", `it's a \ test; --`, "1")
+	up := updateCellStmt("users", "note", "TEXT", "id", "INTEGER", `it's a \ test; --`, "1", "")
 	if _, err := conn.execOneArgs(ctx, up.SQL, up.Args...); err != nil {
 		t.Fatalf("cell update: %v", err)
 	}
@@ -361,16 +361,16 @@ func TestBoundDisplayKeepsTheOldReviewShape(t *testing.T) {
 	// generate — same shape, values quoted — even though the run binds.
 	up := batchUpdateStmt("items", "name", "TEXT",
 		[]dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}},
-		[]string{"3"}, "x")
-	if got := up.display(); got != "UPDATE items SET name = 'x' WHERE id = 3" {
+		[]string{"3"}, "x", "")
+	if got := up.display(); got != `UPDATE "items" SET "name" = 'x' WHERE "id" = 3` {
 		t.Fatalf("display changed shape: %q", got)
 	}
 	// A value that itself contains a `?` must not shift the substitution —
 	// the naive strings.Replace would keep replacing and corrupt the preview.
 	tricky := batchUpdateStmt("items", "name", "TEXT",
 		[]dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}},
-		[]string{"5"}, "how? why?")
-	if got := tricky.display(); got != "UPDATE items SET name = 'how? why?' WHERE id = 5" {
+		[]string{"5"}, "how? why?", "")
+	if got := tricky.display(); got != `UPDATE "items" SET "name" = 'how? why?' WHERE "id" = 5` {
 		t.Fatalf("a ? in the value shifted the display: %q", got)
 	}
 }
@@ -437,7 +437,7 @@ func TestBoundConfirmCarriesTheBoundPayload(t *testing.T) {
 	m.conns["b"] = conn
 	m.activeKey = "b"
 	stmt := deleteRowStmt("users",
-		[]dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}}, []string{"1"})
+		[]dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}}, []string{"1"}, "")
 	m.runGuardedBound([]boundStmt{stmt})
 	if !m.confirmOpen {
 		t.Fatal("level 1 did not ask")
@@ -448,7 +448,7 @@ func TestBoundConfirmCarriesTheBoundPayload(t *testing.T) {
 	if m.confirmBound == "" {
 		t.Fatal("the confirmation lost the bound payload and would run the display text")
 	}
-	if !strings.Contains(m.confirmStmts, "WHERE id = 1") {
+	if !strings.Contains(m.confirmStmts, `WHERE "id" = 1`) {
 		t.Fatalf("the review text is not the filled form: %q", m.confirmStmts)
 	}
 	// Confirming executes the parameters.
@@ -458,7 +458,7 @@ func TestBoundConfirmCarriesTheBoundPayload(t *testing.T) {
 	}
 	// The executed statement is the template; the key rides as an argument.
 	runStmts := decodeBound(m.qKey.bound)
-	if len(runStmts) != 1 || runStmts[0].SQL != "DELETE FROM users WHERE id = ?" {
+	if len(runStmts) != 1 || runStmts[0].SQL != `DELETE FROM "users" WHERE "id" = ?` {
 		t.Fatalf("confirmed run executes the wrong text: %+v", runStmts)
 	}
 	if len(runStmts[0].Args) != 1 || runStmts[0].Args[0].I != 1 {
@@ -476,7 +476,7 @@ func TestBoundRunThroughTheModelLands(t *testing.T) {
 	m.activeKey = "b"
 	m.settings.GuardLevel = 0 // no confirmation in the test path
 	stmt := deleteRowStmt("users",
-		[]dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}}, []string{"1"})
+		[]dbcore.ColumnInfo{{Name: "id", Type: "INTEGER", IsPrimaryKey: true}}, []string{"1"}, "")
 	m.runGuardedBound([]boundStmt{stmt})
 	settleLong(t, driver, func() bool { return !m.running })
 	if m.runErr != "" {
@@ -491,7 +491,7 @@ func TestBoundRunThroughTheModelLands(t *testing.T) {
 	}
 	// History recorded the review form, not the template.
 	h := m.history.filterRecent(5, "")
-	if len(h) == 0 || !strings.Contains(h[0].SQL, "WHERE id = 1") {
+	if len(h) == 0 || !strings.Contains(h[0].SQL, `WHERE "id" = 1`) {
 		t.Fatalf("history lost the readable form: %+v", h)
 	}
 }

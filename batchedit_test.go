@@ -61,7 +61,7 @@ func TestBatchStmtsBuildAndRun(t *testing.T) {
 	}
 	// The executed form carries PARAMETERS, not values: the statement text is
 	// the template, the values ride Args (铁律二).
-	if !strings.Contains(stmts[0].SQL, "SET name = ? WHERE id = ?") {
+	if !strings.Contains(stmts[0].SQL, `SET "name" = ? WHERE "id" = ?`) {
 		t.Fatalf("batch template not parameterized: %q", stmts[0].SQL)
 	}
 	if len(stmts[0].Args) != 2 || stmts[0].Args[1].I != 1 {
@@ -71,7 +71,7 @@ func TestBatchStmtsBuildAndRun(t *testing.T) {
 		t.Fatalf("second row keyed wrong: %+v", stmts[1].Args)
 	}
 	// The display form (what the user reviews) reads like SQL.
-	if !strings.Contains(stmts[0].display(), "SET name = 'x' WHERE id = 1") {
+	if !strings.Contains(stmts[0].display(), `SET "name" = 'x' WHERE "id" = 1`) {
 		t.Fatalf("display form wrong: %q", stmts[0].display())
 	}
 	for _, stmt := range stmts {
@@ -96,7 +96,7 @@ func TestBatchStmtsBuildAndRun(t *testing.T) {
 	if stmts[0].Args[0].Kind != dbcore.ValNull {
 		t.Fatalf("null glyph did not bind NULL: %+v", stmts[0].Args[0])
 	}
-	if !strings.Contains(stmts[0].display(), "SET name = NULL") {
+	if !strings.Contains(stmts[0].display(), `SET "name" = NULL`) {
 		t.Fatalf("null display wrong: %q", stmts[0].display())
 	}
 }
@@ -170,7 +170,8 @@ func TestSubmitBatchArmsKey(t *testing.T) {
 	if !m.batchApplying || m.batchKey.gen == 0 || m.batchKey.conn == nil {
 		t.Fatalf("submit did not arm: applying=%v key=%+v", m.batchApplying, m.batchKey)
 	}
-	if !strings.Contains(m.batchKey.bound, `"sql":"UPDATE items SET name = ? WHERE id = ?"`) {
+	bound := decodeBound(m.batchKey.bound)
+	if len(bound) != 1 || bound[0].SQL != `UPDATE "items" SET "name" = ? WHERE "id" = ?` {
 		t.Fatalf("key bound payload = %q", m.batchKey.bound)
 	}
 	if strings.Contains(m.batchKey.bound, "'z'") {

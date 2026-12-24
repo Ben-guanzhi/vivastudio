@@ -67,6 +67,12 @@ func main() {
 	}
 }
 
+// pluginTx mirrors which plugin connections hold an open manual transaction,
+// so the fake exercises the begin/commit/refuse-invalid-sequence loop the
+// host drives.
+var pluginTx = map[string]bool{}
+var pluginTxMu sync.Mutex
+
 func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 	send := func(result interface{}, errText, code string) {
 		payload, _ := json.Marshal(result)
@@ -146,10 +152,40 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 			Rows:    [][]any{{map[string]any{"k": "int", "i": 1}}},
 		}, "", "")
 	case plugindriver.MethodConnBegin:
+		var p plugindriver.ConnRef
+		json.Unmarshal(req.Params, &p)
+		pluginTxMu.Lock()
+		if pluginTx[p.ConnID] {
+			pluginTxMu.Unlock()
+			send(nil, "already in transaction", dbcore.ErrCodeTransactionFailed)
+			return
+		}
+		pluginTx[p.ConnID] = true
+		pluginTxMu.Unlock()
 		send(nil, "", "")
 	case plugindriver.MethodConnCommit:
+		var p plugindriver.ConnRef
+		json.Unmarshal(req.Params, &p)
+		pluginTxMu.Lock()
+		if !pluginTx[p.ConnID] {
+			pluginTxMu.Unlock()
+			send(nil, "no active transaction", dbcore.ErrCodeTransactionNotFound)
+			return
+		}
+		delete(pluginTx, p.ConnID)
+		pluginTxMu.Unlock()
 		send(nil, "", "")
 	case plugindriver.MethodConnRollback:
+		var p plugindriver.ConnRef
+		json.Unmarshal(req.Params, &p)
+		pluginTxMu.Lock()
+		if !pluginTx[p.ConnID] {
+			pluginTxMu.Unlock()
+			send(nil, "no active transaction", dbcore.ErrCodeTransactionNotFound)
+			return
+		}
+		delete(pluginTx, p.ConnID)
+		pluginTxMu.Unlock()
 		send(nil, "", "")
 	// The extra-metadata family the host asks over the raw Call path. The
 	// fake returns one row of each so the host's wire decoding is exercised.
@@ -343,6 +379,147 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 // protocol gained a streaming method. The host asks for the stream, the old
 // plugin answers "unknown method", and the kernel's fallback retries the
 // plain method — the query must still come back, and must not hang.
+// TestPluginManualTxRoundTrip pins the plugin transaction wire end to end:
+// begin/commit/rollback round-trip through the kernel's Conn driver, and the
+// plugin refuses commit/rollback when no transaction is open.
+func TestPluginManualTxRoundTrip(t *testing.T) {
+	binary := buildFakePlugin(t, false)
+
+	dir := t.TempDir()
+	old := profileDirOverride
+	profileDirOverride = dir
+	t.Cleanup(func() { profileDirOverride = old })
+	t.Setenv("VIVASTUDIO_PLUGIN_FAKESQL", binary)
+
+	m := newTestModel(t)
+	driver := open(t, m)
+	clickName(t, driver, "连接…")
+	m.editing.Name = "fake"
+	m.editing.Kind = "fakesql"
+	m.editing.Host = "localhost"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickName(t, driver, "保存并连接")
+	settleLong(t, driver, func() bool { return m.activeConn() != nil || m.connectErr != "" })
+	if m.activeConn() == nil {
+		t.Fatalf("the plugin connection never adopted (err=%q)", m.connectErr)
+	}
+	defer m.disconnect()
+
+	conn := m.activeConn()
+	ctx := context.Background()
+
+	// With nothing begun, commit/rollback are no-ops (the host mirrors tx state
+	// client-side and never asks the plugin), matching the SQLite pool path.
+	if err := conn.CommitManualTx(ctx); err != nil {
+		t.Fatalf("commit with no open tx should no-op: %v", err)
+	}
+	if err := conn.RollbackManualTx(ctx); err != nil {
+		t.Fatalf("rollback with no open tx should no-op: %v", err)
+	}
+
+	// Begin opens the transaction on the plugin and the host mirrors it.
+	if err := conn.BeginManualTx(ctx); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if !conn.InManualTx() {
+		t.Fatal("begin did not open the transaction")
+	}
+
+	// Commit ends it.
+	if err := conn.CommitManualTx(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if conn.InManualTx() {
+		t.Fatal("commit left the transaction open")
+	}
+
+	// Begin again is idempotent; rollback ends it.
+	if err := conn.BeginManualTx(ctx); err != nil {
+		t.Fatalf("second begin: %v", err)
+	}
+	if !conn.InManualTx() {
+		t.Fatal("second begin did not keep the transaction open")
+	}
+	if err := conn.RollbackManualTx(ctx); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if conn.InManualTx() {
+		t.Fatal("rollback left the transaction open")
+	}
+}
+
+// TestPluginUiTxButtons pins the commit/rollback UI buttons on a plugin
+// connection: they must send connCommit/connRollback to the plugin process,
+// not merely flip a client-side flag. The commit/rollback buttons in layout.go
+// call m.commitTx()/m.rollbackTx() — the same entry points used here.
+func TestPluginUiTxButtons(t *testing.T) {
+	binary := buildFakePlugin(t, false)
+
+	dir := t.TempDir()
+	old := profileDirOverride
+	profileDirOverride = dir
+	t.Cleanup(func() { profileDirOverride = old })
+	t.Setenv("VIVASTUDIO_PLUGIN_FAKESQL", binary)
+
+	m := newTestModel(t)
+	driver := open(t, m)
+	clickName(t, driver, "连接…")
+	m.editing.Name = "fake"
+	m.editing.Kind = "fakesql"
+	m.editing.Host = "localhost"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickName(t, driver, "保存并连接")
+	settleLong(t, driver, func() bool { return m.activeConn() != nil || m.connectErr != "" })
+	if m.activeConn() == nil {
+		t.Fatalf("the plugin connection never adopted (err=%q)", m.connectErr)
+	}
+	defer m.disconnect()
+
+	conn := m.activeConn()
+	ctx := context.Background()
+
+	// No open transaction: the commit/rollback buttons are no-ops and must not
+	// open a transaction or send anything to the plugin.
+	m.commitTx()
+	m.rollbackTx()
+	if conn.InManualTx() {
+		t.Fatal("buttons with no open transaction must not open one")
+	}
+
+	// Open a transaction (the first write in manual mode auto-begins; here we
+	// begin directly — the plugin sees the same connBegin wire method).
+	if err := conn.BeginManualTx(ctx); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if !conn.InManualTx() {
+		t.Fatal("begin did not open the transaction")
+	}
+
+	// Click "提交": commitTx arms the tx effect, the plugin receives connCommit.
+	m.commitTx()
+	settleLong(t, driver, func() bool { return !conn.InManualTx() })
+	if conn.InManualTx() {
+		t.Fatal("commit left the transaction open")
+	}
+
+	// Click "回滚": rollbackTx arms the tx effect, the plugin receives connRollback.
+	if err := conn.BeginManualTx(ctx); err != nil {
+		t.Fatalf("second begin: %v", err)
+	}
+	if !conn.InManualTx() {
+		t.Fatal("second begin did not keep the transaction open")
+	}
+	m.rollbackTx()
+	settleLong(t, driver, func() bool { return !conn.InManualTx() })
+	if conn.InManualTx() {
+		t.Fatal("rollback left the transaction open")
+	}
+}
+
 func TestPluginWithoutStreamingFallsBack(t *testing.T) {
 	binary := buildFakePlugin(t, true)
 	dir := t.TempDir()

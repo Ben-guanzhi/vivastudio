@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"database/sql"
 	"os"
 	"strconv"
 	"strings"
@@ -67,7 +68,7 @@ func main() {
 	fmt.Fprintln(out, string(banner))
 	_ = out.Flush()
 
-	srv := &server{kind: kind, engine: engine, conns: map[string]*dbcore.Driver{}, scopes: map[string]string{}}
+	srv := &server{kind: kind, engine: engine, conns: map[string]*dbcore.Driver{}, txs: map[string]*sql.Tx{}, scopes: map[string]string{}}
 	in := bufio.NewReader(os.Stdin)
 	var wmu sync.Mutex
 	for {
@@ -116,6 +117,10 @@ type server struct {
 	kind   dbcore.DatabaseKind
 	engine string
 	conns  map[string]*dbcore.Driver
+	// txs holds one open manual transaction per connection, keyed by conn id.
+	// Commit/Rollback remove it; closeConn rolls it back before the driver
+	// goes away.
+	txs map[string]*sql.Tx
 	// scopes is the catalog scope each connection's list queries must name.
 	// See catalogScope for why the wire's empty schema is not enough.
 	scopes map[string]string
@@ -201,6 +206,68 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		var p plugindriver.ConnRef
 		_ = json.Unmarshal(req.Params, &p)
 		s.closeConn(p.ConnID)
+		send(nil, "", "")
+
+	case plugindriver.MethodConnBegin:
+		var p plugindriver.ConnRef
+		_ = json.Unmarshal(req.Params, &p)
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		sqlTx, isTx := (*drv).(dbcore.SQLTxDriver)
+		if !isTx {
+			send(nil, "engine does not support manual transactions", dbcore.ErrCodeNotSupported)
+			return
+		}
+		s.mu.Lock()
+		if _, active := s.txs[p.ConnID]; active {
+			s.mu.Unlock()
+			send(nil, "transaction already active on this connection", dbcore.ErrCodeTransactionFailed)
+			return
+		}
+		tx, err := sqlTx.Begin(ctx, dbcore.TxMode{})
+		if err != nil {
+			s.mu.Unlock()
+			fail(err)
+			return
+		}
+		s.txs[p.ConnID] = tx
+		s.mu.Unlock()
+		send(nil, "", "")
+
+	case plugindriver.MethodConnCommit:
+		var p plugindriver.ConnRef
+		_ = json.Unmarshal(req.Params, &p)
+		s.mu.Lock()
+		tx, ok := s.txs[p.ConnID]
+		delete(s.txs, p.ConnID)
+		s.mu.Unlock()
+		if !ok {
+			send(nil, "no active transaction on this connection", dbcore.ErrCodeTransactionNotFound)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			fail(err)
+			return
+		}
+		send(nil, "", "")
+
+	case plugindriver.MethodConnRollback:
+		var p plugindriver.ConnRef
+		_ = json.Unmarshal(req.Params, &p)
+		s.mu.Lock()
+		tx, ok := s.txs[p.ConnID]
+		delete(s.txs, p.ConnID)
+		s.mu.Unlock()
+		if !ok {
+			send(nil, "no active transaction on this connection", dbcore.ErrCodeTransactionNotFound)
+			return
+		}
+		if err := tx.Rollback(); err != nil {
+			fail(err)
+			return
+		}
 		send(nil, "", "")
 
 	case plugindriver.MethodConnCancel:
@@ -296,14 +363,25 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 			}
 			args[i] = v
 		}
-		res, err := sqlD.Execute(ctx, p.SQL, args...)
-		if err != nil {
-			fail(err)
-			return
-		}
-		send(toConnResult(res), "", "")
+			// 同一连接上已开启的手工事务：语句必须挂在这个事务里，否则
+			// BEGIN/COMMIT 就只是形象工程。
+			var res *dbcore.QueryResult
+			if tx := s.txOf(p.ConnID); tx != nil {
+				if txd, isTx := (*drv).(dbcore.SQLTxDriver); isTx {
+					res, err = txd.ExecuteIn(tx, ctx, p.SQL, args...)
+				} else {
+					res, err = sqlD.Execute(ctx, p.SQL, args...)
+				}
+			} else {
+				res, err = sqlD.Execute(ctx, p.SQL, args...)
+			}
+			if err != nil {
+				fail(err)
+				return
+			}
+			send(toConnResult(res), "", "")
 
-	case plugindriver.MethodConnQueryStream:
+		case plugindriver.MethodConnQueryStream:
 		// One wire method, many frames: walk the kernel's streaming cursor
 		// and hand each batch over as its own frame. The rows are never held
 		// whole on the plugin side, which is the point — a big read through
@@ -689,11 +767,23 @@ func (s *server) driverOf(req plugindriver.Request, send func(any, string, strin
 func (s *server) closeConn(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if tx, ok := s.txs[id]; ok {
+		delete(s.txs, id)
+		// Roll back with a background context: the connection is being dropped,
+		// so there is no caller context left to honor.
+		_ = tx.Rollback()
+	}
 	if d, ok := s.conns[id]; ok {
 		_ = (*d).Close()
 		delete(s.conns, id)
 	}
 	delete(s.scopes, id)
+}
+
+func (s *server) txOf(connID string) *sql.Tx {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.txs[connID]
 }
 
 // scopeOf reads the connection id out of a request and returns that

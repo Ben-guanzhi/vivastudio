@@ -105,6 +105,7 @@ func (m *model) sqlHighlightView(c ui.C) ui.Box {
 				Highlight:   sqlHighlighter,
 				LineNumbers: true,
 				CurrentLine: true,
+				MatchBrackets: true,
 				ReadOnly:    true,
 				FoldGutter:  len(blocks) > 0,
 				FoldedLines: folded,

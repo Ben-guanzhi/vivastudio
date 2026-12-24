@@ -15,6 +15,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -149,6 +150,12 @@ func (r *pluginRegistry) load() []string {
 // precedence sits between an explicit environment declaration and the bundled
 // auto-registration: env wins, then the 偏好设置 dialog's path, then bundled.
 func (r *pluginRegistry) loadWith(custom map[string]string) []string {
+	return r.loadWithArgs(custom, nil)
+}
+
+// loadWithArgs is loadWith plus per-engine argv. `customArgs` values are
+// JSON-encoded []string; a missing or undecodable entry means "no extra args".
+func (r *pluginRegistry) loadWithArgs(custom map[string]string, customArgs map[string]string) []string {
 	var errs []string
 	declared := map[string]string{}
 	r.mu.Lock()
@@ -205,7 +212,7 @@ func (r *pluginRegistry) loadWith(custom map[string]string) []string {
 			continue
 		}
 		declared[e.Env] = path
-		r.specs[e.Env] = pluginSpec{Path: path, Kind: e.Env}
+		r.specs[e.Env] = pluginSpec{Path: path, Kind: e.Env, Args: argsFor(e.Env, customArgs)}
 	}
 
 	// Auto-register the bundled generic SQL plugin for any external engine
@@ -221,6 +228,24 @@ func (r *pluginRegistry) loadWith(custom map[string]string) []string {
 		}
 	}
 	return errs
+}
+
+// argsFor decodes one engine's JSON-encoded argv. Undecodable or absent means
+// "no extra args" rather than failing a whole registry reload because one
+// setting was hand-edited.
+func argsFor(engine string, args map[string]string) []string {
+	if args == nil {
+		return nil
+	}
+	raw, ok := args[engine]
+	if !ok || raw == "" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // bundledPluginPath finds the generic SQL plugin next to the host executable,
@@ -408,4 +433,17 @@ func plugindriverConnectParams(p connProfile, password string) plugindriver.Conn
 		Database: p.Database,
 		Options:  opts,
 	}
+}
+
+// decodeIntList parses the JSON-encoded mapping stored in importKey; an
+// empty or malformed value means "name matching".
+func decodeIntList(s string) []int {
+	if s == "" {
+		return nil
+	}
+	var out []int
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil
+	}
+	return out
 }

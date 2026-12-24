@@ -4,6 +4,7 @@ package main
 // primary-key de-duplication, the no-PK refusal, and the portable fallback.
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -16,6 +17,46 @@ func syncCols() []dbcore.ColumnInfo {
 		{Name: "id", Type: "bigint", IsPrimaryKey: true},
 		{Name: "email", Type: "varchar(255)", Nullable: true},
 		{Name: "total", Type: "numeric(12,2)", Default: &def},
+	}
+}
+
+func TestSyncInsertRowsPreservesEmptyString(t *testing.T) {
+	// The grid carries NULL as NULLMark and "" as an empty cell; sync must not
+	// collapse the latter to NULL (it would change NOT NULL/default semantics).
+	src, _, err := openLiveFile(t)
+	if err != nil {
+		t.Fatalf("open source: %v", err)
+	}
+	dst, _, err := openLiveFile(t)
+	if err != nil {
+		t.Fatalf("open target: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := src.execOne(ctx, `CREATE TABLE t (id INTEGER PRIMARY KEY, note TEXT)`); err != nil {
+		t.Fatalf("create source: %v", err)
+	}
+	if _, err := src.execOne(ctx, `INSERT INTO t VALUES (1, ''), (2, NULL)`); err != nil {
+		t.Fatalf("seed source: %v", err)
+	}
+	res := syncTable(ctx, src, dst, "", "t")
+	if res.Err != "" {
+		t.Fatalf("sync failed: %s", res.Err)
+	}
+	if res.Inserted != 2 {
+		t.Fatalf("inserted = %d, want 2", res.Inserted)
+	}
+	got, err := dst.execOne(ctx, `SELECT id, note FROM t ORDER BY id`)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if len(got.Rows) != 2 {
+		t.Fatalf("target rows = %v, want 2", got.Rows)
+	}
+	if got.Rows[0][1] != "" {
+		t.Fatalf("empty string became %q, want the empty string", got.Rows[0][1])
+	}
+	if got.Rows[1][1] != NULLMark {
+		t.Fatalf("NULL became %q, want NULL", got.Rows[1][1])
 	}
 }
 

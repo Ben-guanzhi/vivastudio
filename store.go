@@ -147,6 +147,11 @@ type settings struct {
 	// 偏好设置 dialog's 引擎与插件 section). Precedence: an environment
 	// declaration wins, then this, then the bundled auto-registration.
 	PluginPaths map[string]string `json:"pluginPaths,omitempty"`
+	// PluginArgs maps an engine kind onto its plugin argv, JSON-encoded. Only
+	// downloaded catalog entries carry args here; env-declared plugins parse
+	// them from VIVASTUDIO_PLUGIN_*, and the bundled generic plugin always gets
+	// [engine]. Zero-length means "no extra args".
+	PluginArgs map[string]string `json:"pluginArgs,omitempty"`
 	// PluginCatalogURL points at the JSON catalog the plugin manager reads.
 	// Empty disables the catalog: no network request is made unless the user
 	// names a source, which keeps a desktop client from phoning home.

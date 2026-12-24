@@ -166,14 +166,14 @@ func decodeBound(payload string) []boundStmt {
 // the engine's default applies; the NULL glyph writes an explicit NULL. Names
 // come from the catalog. Identifiers are left exactly as the old builder left
 // them — the grid browses what the catalog reported.
-func insertRowStmt(table string, cols []dbcore.ColumnInfo, texts []string) (boundStmt, error) {
+func insertRowStmt(table string, cols []dbcore.ColumnInfo, texts []string, dialect string) (boundStmt, error) {
 	if table == "" {
 		// Defensive: every caller checks the browsed table first, so this is
 		// unreachable from the UI. Kept in English for the same reason — it is
 		// a programmer-error string, not user-facing copy that belongs in tr().
 		return boundStmt{}, errors.New("insertRowStmt: no table")
 	}
-	var names []string
+	var quoted []string
 	var args []dbcore.Value
 	for i, c := range cols {
 		if i >= len(texts) {
@@ -183,21 +183,21 @@ func insertRowStmt(table string, cols []dbcore.ColumnInfo, texts []string) (boun
 		if text == "" {
 			continue // default value
 		}
-		names = append(names, c.Name)
+		quoted = append(quoted, sqlIdent(c.Name, dialect))
 		args = append(args, bindValue(text, c.Type))
 	}
-	if len(names) == 0 {
+	if len(quoted) == 0 {
 		return boundStmt{}, errors.New("至少填写一列（空文本 = 用默认值，␀ = NULL）")
 	}
-	holders := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ") + ")"
-	sql := "INSERT INTO " + table + " (" + strings.Join(names, ", ") + ") VALUES " + holders
+	holders := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(quoted)), ", ") + ")"
+	sql := "INSERT INTO " + sqlIdent(table, dialect) + " (" + strings.Join(quoted, ", ") + ") VALUES " + holders
 	return boundStmt{SQL: sql, Args: args}, nil
 }
 
 // deleteRowStmt builds one DELETE keyed by the table's primary key. The key
 // cells are the values the grid shows; they bind by the catalog's declared type
 // (the old builder forced "int", which breaks on a TEXT key holding digits).
-func deleteRowStmt(table string, pks []dbcore.ColumnInfo, keyCells []string) boundStmt {
+func deleteRowStmt(table string, pks []dbcore.ColumnInfo, keyCells []string, dialect string) boundStmt {
 	var preds []string
 	args := make([]dbcore.Value, 0, len(pks))
 	for i, pk := range pks {
@@ -205,10 +205,10 @@ func deleteRowStmt(table string, pks []dbcore.ColumnInfo, keyCells []string) bou
 		if i < len(keyCells) {
 			cell = keyCells[i]
 		}
-		preds = append(preds, pk.Name+" = ?")
+		preds = append(preds, sqlIdent(pk.Name, dialect)+" = ?")
 		args = append(args, bindValue(cell, pk.Type))
 	}
-	sql := "DELETE FROM " + table
+	sql := "DELETE FROM " + sqlIdent(table, dialect)
 	if len(preds) > 0 {
 		sql += " WHERE " + strings.Join(preds, " AND ")
 	}
@@ -217,9 +217,9 @@ func deleteRowStmt(table string, pks []dbcore.ColumnInfo, keyCells []string) bou
 
 // updateCellStmt builds the in-place edit of one cell: set one column, key on
 // one column, both values bound.
-func updateCellStmt(table, column, colType, keyColumn, keyType, newValue, keyValue string) boundStmt {
+func updateCellStmt(table, column, colType, keyColumn, keyType, newValue, keyValue string, dialect string) boundStmt {
 	return boundStmt{
-		SQL:  "UPDATE " + table + " SET " + column + " = ? WHERE " + keyColumn + " = ?",
+		SQL:  "UPDATE " + sqlIdent(table, dialect) + " SET " + sqlIdent(column, dialect) + " = ? WHERE " + sqlIdent(keyColumn, dialect) + " = ?",
 		Args: []dbcore.Value{bindValue(newValue, colType), bindValue(keyValue, keyType)},
 	}
 }
@@ -227,7 +227,7 @@ func updateCellStmt(table, column, colType, keyColumn, keyType, newValue, keyVal
 // batchUpdateStmt builds one row of a batch edit: the same new value, keyed to
 // one row by the full primary key. A composite key ANDs every column, so one
 // statement can never touch a sibling row that shares part of the key.
-func batchUpdateStmt(table, column, colType string, pks []dbcore.ColumnInfo, keyCells []string, newValue string) boundStmt {
+func batchUpdateStmt(table, column, colType string, pks []dbcore.ColumnInfo, keyCells []string, newValue string, dialect string) boundStmt {
 	var preds []string
 	args := make([]dbcore.Value, 0, 1+len(pks))
 	args = append(args, bindValue(newValue, colType))
@@ -236,10 +236,10 @@ func batchUpdateStmt(table, column, colType string, pks []dbcore.ColumnInfo, key
 		if i < len(keyCells) {
 			cell = keyCells[i]
 		}
-		preds = append(preds, pk.Name+" = ?")
+		preds = append(preds, sqlIdent(pk.Name, dialect)+" = ?")
 		args = append(args, bindValue(cell, pk.Type))
 	}
-	sql := "UPDATE " + table + " SET " + column + " = ?"
+	sql := "UPDATE " + sqlIdent(table, dialect) + " SET " + sqlIdent(column, dialect) + " = ?"
 	if len(preds) > 0 {
 		sql += " WHERE " + strings.Join(preds, " AND ")
 	}

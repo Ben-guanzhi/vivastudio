@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -412,12 +413,26 @@ type multiExportOutcome struct {
 // importKey names one CSV import: the file, the target table and whether the
 // file's first row is the header. The run parses, creates the table when it
 // does not exist, and inserts in chunks inside one transaction.
+// mapping (per source column → target column index, -1 = skip) overrides
+// name matching; nil means match by name as before. The mapping rides in the
+// key as JSON because a slice is not comparable and would break the keyed
+// effect; armImport encodes it and the effect decodes it.
 type importKey struct {
+	conn    *dbConn
+	schema  string
+	path    string
+	table   string
+	header  bool
+	gen     int
+	mapping string // JSON-encoded []int; "" means name matching
+}
+
+// importTargetKey names one fetch of a target table's column list, used to
+// build the import column-mapping UI.
+type importTargetKey struct {
 	conn   *dbConn
 	schema string
-	path   string
 	table  string
-	header bool
 	gen    int
 }
 
@@ -1227,21 +1242,30 @@ type model struct {
 	importPath   string
 	importTable  string
 	importHeader bool
-	importCols   []string
+	importCols   []string // source columns from the parsed file
 	importRows   int
 	importErr    string
 
+	// importTargetCols are the target table's existing column names (fetched
+	// async when the target table is set). importMapping maps each source
+	// column index to a target column index (-1 = skip). Nil/empty means
+	// name matching as before.
+	importTargetCols []string
+	importMapSel     []string // per source column dropdown value ("" = match by name)
+	iTargetKey       importTargetKey
+
 	// effects (declared once with the model)
-	connect *ui.EffectState[*dbConn, connectKey]
-	load    *ui.EffectState[[]schemaNode, loadKey]
-	exec    *ui.EffectState[execOutcome, queryKey]
-	browse  *ui.EffectState[*resultView, browseKey]
-	struct_ *ui.EffectState[*tableDetail, detailKey]
-	cols    *ui.EffectState[colsOutcome, colsKey]
-	meta    *ui.EffectState[metaOutcome, metaKey]
-	src     *ui.EffectState[string, srcKey]
-	imp     *ui.EffectState[importOutcome, importKey]
-	tx      *ui.EffectState[txOutcome, txKey]
+	connect      *ui.EffectState[*dbConn, connectKey]
+	load         *ui.EffectState[[]schemaNode, loadKey]
+	exec         *ui.EffectState[execOutcome, queryKey]
+	browse       *ui.EffectState[*resultView, browseKey]
+	struct_      *ui.EffectState[*tableDetail, detailKey]
+	cols         *ui.EffectState[colsOutcome, colsKey]
+	meta         *ui.EffectState[metaOutcome, metaKey]
+	src          *ui.EffectState[string, srcKey]
+	imp          *ui.EffectState[importOutcome, importKey]
+	tx           *ui.EffectState[txOutcome, txKey]
+	importTarget *ui.EffectState[[]string, importTargetKey]
 
 	// manualCommit mirrors the active connection's mode for the effect
 	// plumbing; the toolbar reads the connection directly (per-connection
@@ -1496,6 +1520,18 @@ func newModel() *model {
 		}
 		return o, err
 	})
+	m.importTarget = ui.NewEffectKeyed(func(ctx context.Context, k importTargetKey) (o []string, err error) {
+		defer guardEffect("importTargetCols", &err)
+		cols, exists := k.conn.tableColumns(ctx, k.schema, k.table)
+		if !exists {
+			return nil, nil // table does not exist yet: mapping not needed
+		}
+		names := make([]string, 0, len(cols))
+		for _, col := range cols {
+			names = append(names, col.Name)
+		}
+		return names, nil
+	})
 	// One schema's extra metadata: sequences and routines, in one pass. An
 	// engine without the concept answers ErrNotSupported — recorded as
 	// Supported=false, so the tree hides the groups and never re-asks.
@@ -1569,7 +1605,8 @@ func newModel() *model {
 		if len(rows) == 0 {
 			return o, errors.New(tr("文件没有数据行"))
 		}
-		inserted, _, err := k.conn.transferRows(ctx, k.table, headers, rows)
+		mapping := decodeIntList(k.mapping)
+		inserted, _, err := k.conn.transferRows(ctx, k.table, headers, rows, mapping)
 		if err != nil {
 			return o, err
 		}
@@ -1735,7 +1772,7 @@ func newModel() *model {
 		if err != nil {
 			return o, err
 		}
-		inserted, created, err := k.dst.transferRows(ctx, k.dstTable, headers, rows)
+		inserted, created, err := k.dst.transferRows(ctx, k.dstTable, headers, rows, nil)
 		if err != nil {
 			return o, err
 		}
@@ -2342,6 +2379,17 @@ func (m *model) adopt() {
 		}
 		m.requestRepaint()
 	}
+	// The target table's columns land: the mapping UI can render now.
+	if cols, err, ok := m.importTarget.Take(); ok {
+		if err != nil {
+			m.importTargetCols = nil
+			m.importErr = firstLine(err.Error())
+		} else {
+			m.importTargetCols = cols
+		}
+		m.syncImportMapSel()
+		m.requestRepaint()
+	}
 	// The CSV import lands: the toast reports the row count, the dialog
 	// closes and the browsed table refreshes (the import may have created
 	// the table this page is showing).
@@ -2516,7 +2564,7 @@ func (m *model) adopt() {
 		if err != nil {
 			m.plugErr = firstLine(err.Error())
 		} else {
-			m.registerDownloadedPlugin(engine, path)
+			m.registerDownloadedPlugin(engine, path, m.plugDlKey.argsJSON)
 		}
 		m.requestRepaint()
 	}
@@ -3880,6 +3928,11 @@ func (m *model) buildBatchStmts() ([]boundStmt, error) {
 	if len(pks) == 0 {
 		return nil, errors.New(tr("批量编辑需要表有主键，且浏览列包含主键列"))
 	}
+	conn := m.activeConn()
+	if conn == nil {
+		return nil, errors.New("未连接")
+	}
+	dialect := conn.dialectName()
 	idx := map[string]int{}
 	for i, name := range m.browseData.Columns {
 		idx[name] = i
@@ -3916,7 +3969,7 @@ func (m *model) buildBatchStmts() ([]boundStmt, error) {
 		for i := range pks {
 			keyCells[i] = m.browseData.Rows[r][colPos[i]]
 		}
-		stmts = append(stmts, batchUpdateStmt(m.browseTable, m.batchCol, colType, pkTypes, keyCells, m.batchValue))
+		stmts = append(stmts, batchUpdateStmt(m.browseTable, m.batchCol, colType, pkTypes, keyCells, m.batchValue, dialect))
 	}
 	return stmts, nil
 }
@@ -5111,7 +5164,12 @@ func (m *model) commitCellEdit() {
 			}
 		}
 	}
-	m.runGuardedBound([]boundStmt{updateCellStmt(m.browseTable, col, colType, pk, pkType, newVal, key)})
+	conn := m.activeConn()
+	if conn == nil {
+		m.toast.Show(tr("无法定位主键"), tr("行内编辑需要表有主键，且浏览列包含主键列"), ui.ToastError)
+		return
+	}
+	m.runGuardedBound([]boundStmt{updateCellStmt(m.browseTable, col, colType, pk, pkType, newVal, key, conn.dialectName())})
 	// Refresh the browsed page once the write lands: the adopt pass sees the
 	// run finish; the next paint's !m.running re-browses page 1 of the filter.
 }
@@ -5222,7 +5280,12 @@ func (m *model) commitInsertRow() {
 	if !m.insertOpen || m.browseTable == "" {
 		return
 	}
-	stmt, err := insertRowStmt(m.browseTable, m.insertCols, m.insertTexts)
+	conn := m.activeConn()
+	if conn == nil {
+		m.insertErr = "未连接"
+		return
+	}
+	stmt, err := insertRowStmt(m.browseTable, m.insertCols, m.insertTexts, conn.dialectName())
 	if err != nil {
 		m.insertErr = err.Error()
 		return
@@ -5264,12 +5327,17 @@ func (m *model) deleteSelectedRows() {
 		return
 	}
 	var stmts []boundStmt
+	conn := m.activeConn()
+	if conn == nil {
+		m.toast.Show(tr("无法定位主键"), tr("删除行需要主连接先打开"), ui.ToastError)
+		return
+	}
 	for _, r := range rows {
 		keyCells := make([]string, len(pks))
 		for i := range pks {
 			keyCells[i] = m.browseData.Rows[r][colPos[i]]
 		}
-		stmts = append(stmts, deleteRowStmt(m.browseTable, pks, keyCells))
+		stmts = append(stmts, deleteRowStmt(m.browseTable, pks, keyCells, conn.dialectName()))
 	}
 	m.runGuardedBound(stmts)
 }
@@ -5358,6 +5426,10 @@ func (m *model) pickImportFile() {
 	}
 	m.importCols = headers
 	m.importRows = len(rows)
+	m.importTargetCols = nil
+	m.importMapSel = nil
+	m.iTargetKey = importTargetKey{}
+	m.syncImportMapSel()
 	m.requestRepaint()
 }
 
@@ -5381,7 +5453,8 @@ func (m *model) armImport() {
 	m.importing = true
 	m.importErr = ""
 	m.gen++
-	m.iKey = importKey{conn: conn, schema: m.browseSchemaOrDefault(), path: m.importPath, table: m.importTable, header: m.importHeader, gen: m.gen}
+	mappingJSON, _ := json.Marshal(m.buildImportMapping())
+	m.iKey = importKey{conn: conn, schema: m.browseSchemaOrDefault(), path: m.importPath, table: m.importTable, header: m.importHeader, gen: m.gen, mapping: string(mappingJSON)}
 	m.requestRepaint()
 }
 
@@ -6029,4 +6102,89 @@ func main() {
 	// The editor is session state: persist the consoles before the settings.
 	m.saveEditorSession()
 	saveSettings(m.settings)
+}
+
+// skipValue is the import mapping dropdown's "do not import this column"
+// sentinel; it must not collide with a real column name.
+const skipValue = "\x00skip"
+
+// syncImportMapSel keeps the per-source dropdown values aligned with the
+// parsed source columns; new columns default to name matching.
+func (m *model) syncImportMapSel() {
+	for len(m.importMapSel) < len(m.importCols) {
+		m.importMapSel = append(m.importMapSel, "")
+	}
+	if len(m.importMapSel) > len(m.importCols) {
+		m.importMapSel = m.importMapSel[:len(m.importCols)]
+	}
+}
+
+// armImportTarget fetches the target table's columns for the mapping UI. The
+// key changes with the table name, so editing the target re-fetches once the
+// repaint lands.
+func (m *model) armImportTarget() {
+	conn := m.activeConn()
+	table := strings.TrimSpace(m.importTable)
+	if conn == nil || table == "" {
+		// The target is gone or no connection is active: drop any columns
+		// fetched for the previous target so the mapping UI cannot render a
+		// mapping against the wrong table.
+		if len(m.importTargetCols) > 0 || m.iTargetKey.gen > 0 {
+			m.importTargetCols = nil
+			m.importMapSel = nil
+			m.iTargetKey = importTargetKey{}
+		}
+		return
+	}
+	schema := m.browseSchemaOrDefault()
+	if m.iTargetKey.conn == conn && m.iTargetKey.schema == schema &&
+		m.iTargetKey.table == table && m.iTargetKey.gen > 0 {
+		return
+	}
+	m.iTargetKey = importTargetKey{conn: conn, schema: schema, table: table, gen: m.gen + 1}
+	m.importTargetCols = nil
+	m.importMapSel = nil // a different target invalidates the old per-column picks
+	m.syncImportMapSel()
+	m.requestRepaint()
+}
+
+// buildImportMapping turns the dialog's per-source selections into the
+// explicit mapping consumed by transferRows. With no target columns (the
+// table does not exist yet) it returns nil so the create-and-name-match path
+// runs.
+func (m *model) buildImportMapping() []int {
+	if len(m.importTargetCols) == 0 {
+		return nil
+	}
+	mapping := make([]int, len(m.importCols))
+	for i := range m.importCols {
+		sel := ""
+		if i < len(m.importMapSel) {
+			sel = m.importMapSel[i]
+		}
+		if sel == skipValue {
+			mapping[i] = -1
+			continue
+		}
+		if sel == "" {
+			// Name matching, exactly like the default path.
+			want := strings.ToLower(importColumnName(m.importCols[i], i))
+			mapping[i] = -1
+			for j, tc := range m.importTargetCols {
+				if strings.ToLower(tc) == want {
+					mapping[i] = j
+					break
+				}
+			}
+			continue
+		}
+		mapping[i] = -1
+		for j, tc := range m.importTargetCols {
+			if tc == sel {
+				mapping[i] = j
+				break
+			}
+		}
+	}
+	return mapping
 }

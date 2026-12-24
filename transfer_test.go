@@ -69,7 +69,7 @@ func TestTransferRowsCreatesAppendsRollsBack(t *testing.T) {
 	}
 
 	dst := openLiveConn(t)
-	inserted, created, err := dst.transferRows(ctx, "copy", headers, rows)
+	inserted, created, err := dst.transferRows(ctx, "copy", headers, rows, nil)
 	if err != nil {
 		t.Fatalf("transfer: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestTransferRowsCreatesAppendsRollsBack(t *testing.T) {
 	}
 
 	// A second run appends (the table now exists).
-	inserted, created, err = dst.transferRows(ctx, "copy", headers, rows)
+	inserted, created, err = dst.transferRows(ctx, "copy", headers, rows, nil)
 	if err != nil {
 		t.Fatalf("second run: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestTransferRowsCreatesAppendsRollsBack(t *testing.T) {
 	if _, err := dst.execOne(ctx, "CREATE TABLE strict (id INTEGER PRIMARY KEY, must TEXT NOT NULL)"); err != nil {
 		t.Fatalf("strict: %v", err)
 	}
-	_, _, err = dst.transferRows(ctx, "strict", headers, rows)
+	_, _, err = dst.transferRows(ctx, "strict", headers, rows, nil)
 	if err == nil {
 		t.Fatal("expected the strict table to reject the transfer")
 	}
@@ -171,7 +171,7 @@ func TestTransferWizardArmsKey(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("source rows = %d, want 1", len(rows))
 	}
-	if _, created, err := dst.transferRows(ctx, "items_copy", headers, rows); err != nil || !created {
+	if _, created, err := dst.transferRows(ctx, "items_copy", headers, rows, nil); err != nil || !created {
 		t.Fatalf("write: err=%v created=%v", err, created)
 	}
 	view, err := dst.execOne(ctx, "SELECT COUNT(*) AS n FROM items_copy")

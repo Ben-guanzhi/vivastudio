@@ -365,9 +365,11 @@ const syncInsertChunk = 200
 // database-to-database copy has no excuse: a value containing a quote or a
 // semicolon must be data, and the rule is that user values bind.
 //
-// Empty and NULL cells bind as NULL. A BLOB column binds its raw bytes when
-// the read kept them, so a binary value survives instead of arriving as the
-// grid's "<blob 12 bytes>" placeholder text.
+// A NULL cell (the grid's NULL marker) binds NULL; an empty text cell binds
+// the empty string — the grid distinguishes the two, and collapsing "" to
+// NULL would change NOT NULL / default semantics on the target. A BLOB column
+// binds its raw bytes when the read kept them, so a binary value survives
+// instead of arriving as the grid's "<blob 12 bytes>" placeholder text.
 func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore.ColumnInfo, headers []string, rows [][]string, blobs map[int][]byte) (int, error) {
 	dialect := c.dialectName()
 	indexByLower := map[string]int{}
@@ -424,7 +426,10 @@ func (c *dbConn) syncInsertRows(ctx context.Context, table string, cols []dbcore
 				if p < len(row) {
 					text = row[p]
 				}
-				if text == "" || text == NULLMark {
+				// 空字符串是一个真实值，和 NULL 不同：空单元格绑定 ""，只有
+				// 网格的 NULL 标记才绑定 NULL。以前的 `"" || NULLMark` 把空串
+				// 也变成了 NULL，导致目标列上的 NOT NULL / 默认值语义被改变。
+				if text == NULLMark {
 					args = append(args, dbcore.Value{Kind: dbcore.ValNull})
 					continue
 				}
@@ -645,23 +650,44 @@ func syncTable(ctx context.Context, src, dst *dbConn, schema, table string) sync
 func collectTargetKeys(ctx context.Context, dst *dbConn, table string, cols []dbcore.ColumnInfo, pk []int, set map[string]bool) error {
 	// dst knows the engine and profile that decide whether a schema must be named
 	// (targetCreateSchema), so it is resolved here rather than threaded in.
-	stmt := syncSelectKeysSQLIn(targetCreateSchema(dst), table, cols, pk, dst.dialectName())
-	if stmt == "" {
-		return nil
+	// 主键本身按走网格的 browse 路径分页读，避免一次性把大表的主键列全部拉进内存；
+	// 与 syncTable 一样，只有「本页不足一页」才收尾，所以超一页的大表也不会只读第一页。
+	schema := targetCreateSchema(dst)
+	firstKeyOf := func(view *resultView) string {
+		if len(view.Rows) == 0 {
+			return ""
+		}
+		return syncKeyOf(view.Rows[0], pk)
 	}
-	view, err := dst.execOne(ctx, stmt)
-	if err != nil {
-		// The table may exist with no readable key column; that is reported
-		// rather than turned into a silent full re-insert.
-		return err
+	var prevFirst string
+	for page := 1; ; page++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		view, err := dst.browseRows(ctx, schema, table, page, syncPageSize, nil, nil, nil)
+		if err != nil {
+			return err
+		}
+		if view == nil || len(view.Rows) == 0 {
+			return nil
+		}
+		// 插件侧的浏览协议没有 page/offset 腾（已上报内核缺陷 5）：若翻页失效，
+		// 第二页起会复读第一页。主键在同一张表里唯一，重复的第一页说明协议
+		// 没有推进，继续翻只会空转，此时如实报错而非静默去重不全。
+		if page > 1 {
+			first := firstKeyOf(view)
+			if first != "" && first == prevFirst {
+				return fmt.Errorf("目标表 %s.%s 的主键分页复读了第一页，无法安全收集已有主键", schema, table)
+			}
+		}
+		prevFirst = firstKeyOf(view)
+		for _, row := range view.Rows {
+			set[syncKeyOf(row, pk)] = true
+		}
+		if len(view.Rows) < syncPageSize {
+			return nil // last page
+		}
 	}
-	if view == nil {
-		return nil
-	}
-	for _, row := range view.Rows {
-		set[syncKeyOf(row, pk)] = true
-	}
-	return nil
 }
 
 // countTableRows answers whether a target table already holds rows, which is

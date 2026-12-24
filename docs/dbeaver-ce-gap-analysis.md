@@ -111,7 +111,7 @@
 
 | 任务 | 说明 | 验收 | 状态 |
 |---|---|---|---|
-| 可编辑的着色编辑器 | 复用 Viva `components.CodeEditor`（`text.Editor` + 全量输入路由），实现原地关键字着色、行号、当前行、括号匹配；必要时给 Viva 提 PR 扩展 TextArea 的 run 颜色 | 编辑时实时着色；中文/IME/撤销正常 | ✅ **原地着色已实现**（[sqlruns.go](../sqlruns.go)）：经 `viva-local/` 的框架扩展（导出 `TextareaSnapshot.PaintLine`）让文本区逐行自绘，run 级绘制用框架自带的 `gfx.Canvas.LabelRuns`；渲染测试实测生效。行号与当前行在只读高亮视图里；括号匹配未做 |
+| 可编辑的着色编辑器 | 复用 Viva `components.CodeEditor`（`text.Editor` + 全量输入路由），实现原地关键字着色、行号、当前行、括号匹配；必要时给 Viva 提 PR 扩展 TextArea 的 run 颜色 | 编辑时实时着色；中文/IME/撤销正常 | ✅ **原地着色已实现**（[sqlruns.go](../sqlruns.go)）：经 `viva-local/` 的框架扩展（导出 `TextareaSnapshot.PaintLine`）让文本区逐行自绘，run 级绘制用框架自带的 `gfx.Canvas.LabelRuns`；渲染测试实测生效。行号与当前行在只读高亮视图里；括号匹配已开启（sqleditor.go `MatchBrackets: true`，text.MatchBracket 单元测试覆盖） |
 | 多结果集 tab | `runScript` 保留每个结果集，结果区按 tab 展示 | 5 条 SELECT 出现 5 个结果 tab | ✅ [db.go](../db.go) `runScriptViews` |
 | 参数化查询 | `:name` 与 `${var}` 识别（词法器已识别变量），执行前弹参数对话框并绑定 `dbcore.Value` | 同名参数复用；注入安全 | ✅ [params.go](../params.go)、[params_ui.go](../params_ui.go) |
 | 编辑器查找/替换 | 当前控制台内的 find/replace | Ctrl+F 可用 | ✅ [editor_tools.go](../editor_tools.go)、[findbar_ui.go](../findbar_ui.go) |

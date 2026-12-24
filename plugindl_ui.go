@@ -4,6 +4,7 @@ package main
 // build, and register it so the engine becomes usable.
 
 import (
+	"encoding/json"
 	"os"
 	"sort"
 	"strings"
@@ -37,6 +38,10 @@ type catalogLanding struct {
 // cannot race the model field (the window thread writes, the worker reads).
 type plugDlKey struct {
 	engine, version, os, arch, url, sha string
+	// argsJSON is the catalog entry's argv, JSON-encoded. A key must be
+	// comparable, so the []string itself cannot ride here; encode once when the
+	// download is armed and decode in entry().
+	argsJSON string
 	att                                 *catalogAttestation
 	trust                               *pluginTrust
 	gen                                 int
@@ -81,9 +86,18 @@ func orDash(v string) string {
 
 // entry rebuilds the catalog entry the download key describes.
 func (k plugDlKey) entry() catalogEntry {
+	args := []string{k.engine}
+	if k.argsJSON != "" {
+		if err := json.Unmarshal([]byte(k.argsJSON), &args); err == nil && args != nil {
+			// The catalog is trusted after signature/hash checks; a malformed
+			// args JSON falls back to the engine name rather than aborting an
+			// install whose bytes are already verified.
+			args = []string{k.engine}
+		}
+	}
 	return catalogEntry{
 		Engine: k.engine, Version: k.version, OS: k.os, Arch: k.arch,
-		URL: k.url, SHA256: k.sha, Args: []string{k.engine},
+		URL: k.url, SHA256: k.sha, Args: args,
 		Attestation: k.att,
 	}
 }
@@ -135,9 +149,11 @@ func (m *model) startPluginDownload(e catalogEntry) {
 	// 信任策略在窗口线程抓取，随 key 进 worker：兼容窗口与信任根以点按钮
 	// 那一刻的设置为准，effect 之间不抢模型字段。
 	m.plugTrust = capturePluginTrust(m.settings.PluginTrustRoot, m.settings.PluginRequireSignature)
+	argsJSON, _ := json.Marshal(e.Args)
 	m.plugDlKey = plugDlKey{
 		engine: e.Engine, version: e.Version, os: e.OS, arch: e.Arch,
-		url: e.URL, sha: e.SHA256, att: e.Attestation, gen: m.gen,
+		url: e.URL, sha: e.SHA256, att: e.Attestation, argsJSON: string(argsJSON),
+		gen: m.gen,
 		trust: m.plugTrust,
 	}
 	m.plugInstalling = e.Engine
@@ -299,12 +315,16 @@ func (m *model) installedPluginPath(engine string) string {
 
 // registerDownloadedPlugin points the engine at a freshly installed build
 // and reloads the registry, so the engine becomes usable immediately.
-func (m *model) registerDownloadedPlugin(engine, path string) {
+func (m *model) registerDownloadedPlugin(engine, path string, argsJSON string) {
 	if m.settings.PluginPaths == nil {
 		m.settings.PluginPaths = map[string]string{}
 	}
+	if m.settings.PluginArgs == nil {
+		m.settings.PluginArgs = map[string]string{}
+	}
 	m.settings.PluginPaths[engine] = path
+	m.settings.PluginArgs[engine] = argsJSON
 	saveSettings(m.settings)
-	plugins.loadWith(m.settings.PluginPaths)
+	plugins.loadWithArgs(m.settings.PluginPaths, m.settings.PluginArgs)
 	m.toast.Show(tr("插件已安装并注册"), engineLabel(engine), ui.ToastSuccess)
 }

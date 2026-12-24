@@ -1102,21 +1102,40 @@ const importChunkRows = 200
 // default sql_mode treats \ as an escape, so the closing quote was swallowed
 // and the next statement merged into the value). Column names come from
 // importColumnName's sanitized output, never from a cell.
-func (c *dbConn) insertCSVRows(ctx context.Context, table string, cols []dbcore.ColumnInfo, headers []string, rows [][]string) (int, error) {
+func (c *dbConn) insertCSVRows(ctx context.Context, table string, cols []dbcore.ColumnInfo, headers []string, rows [][]string, mapping []int) (int, error) {
 	colIndex := map[string]int{}
 	colTypes := map[string]string{}
 	for i, col := range cols {
 		colIndex[strings.ToLower(col.Name)] = i
 		colTypes[strings.ToLower(col.Name)] = col.Type
 	}
-	// The CSV's usable columns: those the table actually has.
+	// The CSV.s usable columns: those the table actually has.
 	var names []string
+	var quoteNames []string
 	var positions []int
-	for i, h := range headers {
-		name := importColumnName(h, i)
-		if _, ok := colIndex[strings.ToLower(name)]; ok {
-			names = append(names, name)
+	if len(mapping) > 0 {
+		// Explicit mapping: source column i -> target column mapping[i].
+		for i := range headers {
+			if i >= len(mapping) {
+				break
+			}
+			ti := mapping[i]
+			if ti < 0 || ti >= len(cols) {
+				continue // skip this source column
+			}
+			tgt := cols[ti]
+			names = append(names, tgt.Name)
+			quoteNames = append(quoteNames, sqlIdent(tgt.Name, c.dialectName()))
 			positions = append(positions, i)
+		}
+	} else {
+		for i, h := range headers {
+			name := importColumnName(h, i)
+			if _, ok := colIndex[strings.ToLower(name)]; ok {
+				names = append(names, name)
+				quoteNames = append(quoteNames, sqlIdent(name, c.dialectName()))
+				positions = append(positions, i)
+			}
 		}
 	}
 	if len(names) == 0 {
@@ -1150,7 +1169,7 @@ func (c *dbConn) insertCSVRows(ctx context.Context, table string, cols []dbcore.
 			}
 		}
 		stmt := "INSERT INTO " + sqlIdent(table, c.dialectName()) +
-			" (" + strings.Join(names, ", ") + ") VALUES " + strings.Join(tuple, ", ")
+			" (" + strings.Join(quoteNames, ", ") + ") VALUES " + strings.Join(tuple, ", ")
 		if _, err := c.execOneArgs(ctx, stmt, args...); err != nil {
 			return inserted, fmt.Errorf("第 %d 行附近：%w", start+1, err)
 		}
@@ -1214,7 +1233,7 @@ func (c *dbConn) readTableRowsView(ctx context.Context, schema, table string, li
 // transaction: create-if-absent, name-mapped chunked INSERTs, commit — or a
 // full rollback on any failure. created reports whether the target table had
 // to be created. Shared by the file import and the transfer wizard.
-func (c *dbConn) transferRows(ctx context.Context, table string, headers []string, rows [][]string) (inserted int, created bool, err error) {
+func (c *dbConn) transferRows(ctx context.Context, table string, headers []string, rows [][]string, mapping []int) (inserted int, created bool, err error) {
 	if len(rows) == 0 {
 		return 0, false, errors.New(tr("没有可写入的数据行"))
 	}
@@ -1235,7 +1254,7 @@ func (c *dbConn) transferRows(ctx context.Context, table string, headers []strin
 			_ = c.RollbackManualTx(context.WithoutCancel(ctx))
 		}
 	}()
-	if inserted, err = c.insertCSVRows(ctx, table, cols, headers, rows); err != nil {
+	if inserted, err = c.insertCSVRows(ctx, table, cols, headers, rows, mapping); err != nil {
 		return inserted, created, err
 	}
 	if err = c.CommitManualTx(ctx); err != nil {

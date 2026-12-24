@@ -25,6 +25,9 @@ func tabLabel(t tabKind) string { return tr(tabNames[t]) }
 // page declares the whole window: header, sidebar (connections + catalog +
 // transaction bar), main pane (tabs), overlays.
 func (m *model) page(c ui.C) {
+	if m.importOpen {
+		m.armImportTarget()
+	}
 	// Declare background work first; adopt finished results before the panes
 	// read them. A key with gen == 0 is "no request yet".
 	if m.connectKey.gen > 0 {
@@ -50,6 +53,9 @@ func (m *model) page(c ui.C) {
 	}
 	if m.iKey.gen > 0 && m.iKey.conn != nil {
 		ui.Effect(c, m.imp, m.iKey)
+	}
+	if m.iTargetKey.gen > 0 && m.iTargetKey.conn != nil {
+		ui.Effect(c, m.importTarget, m.iTargetKey)
 	}
 	if m.txKey.gen > 0 && m.txKey.conn != nil {
 		ui.Effect(c, m.tx, m.txKey)
@@ -1319,11 +1325,33 @@ func (m *model) importDialog(c ui.C) {
 			ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
 				ui.Text(c, tr("目标表")).FontSize(11).Muted()
 				ui.TextField(c, &m.importTable, tr("表名"), "imported_data").Grow(1)
+				if ui.Button(c, tr("读取目标列")).Outline().Small().Clicked() {
+					m.armImportTarget()
+				}
 				if ui.Checkbox(c, &m.importHeader, tr("首行是列名")).Clicked() {
 					c.After(func() {})
 				}
 			})
-			ui.Text(c, tr("导入在一个事务里完成：任何一行失败，整表回滚。空字段写 NULL，列按名称匹配。")).FontSize(11).Muted()
+			if len(m.importTargetCols) > 0 {
+				ui.Text(c, tr("逐列映射：源列 → 目标列；未选择时按名称匹配。")).FontSize(10).Muted()
+				for i := range m.importCols {
+					i := i
+					ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
+						ui.Text(c, m.importCols[i]).FontSize(11).Mono().Width(200)
+						options := append([]string{"", skipValue}, m.importTargetCols...)
+						ui.Select(c, &m.importMapSel[i], options, func(v string) string {
+							if v == "" {
+								return tr("按名称匹配")
+							}
+							if v == skipValue {
+								return tr("跳过")
+							}
+							return v
+						}).Grow(1)
+					})
+				}
+			}
+			ui.Text(c, tr("导入在一个事务里完成：任何一行失败，整表回滚。空字段写 NULL。")).FontSize(11).Muted()
 		})
 	}, func() {
 		ui.Row(c).FillWidth().Gap(8).Children(func() {
