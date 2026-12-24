@@ -286,8 +286,10 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		// v0.20.1+). Decode them before executing: passing p.SQL alone would
 		// leave placeholders with no values — a silent drop of user data.
 		args := make([]dbcore.Value, len(p.Args))
+		var err error
 		for i, cell := range p.Args {
-			v, err := plugindriver.DecodeValue(cell)
+			var v dbcore.Value
+			v, err = plugindriver.DecodeValue(cell)
 			if err != nil {
 				fail(err)
 				return
