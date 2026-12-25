@@ -15,6 +15,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -386,8 +387,18 @@ func (c *dbConn) cancel() {
 func (c *dbConn) Close() {
 	c.cancel()
 	c.rollbackManualTxQuietly()
+	// Plugin connections MUST be closed by calling the wire method closeConn
+	// DIRECTLY — never via pluginConn.Close(), Driver.Close(), or even
+	// ConnDriver.CloseConn: callConn (conndriver.go) tries the fynequery name
+	// "close" FIRST, and our plugin recognises "close" as process-wide shutdown
+	// (closes every connection and os.Exit(0)), so CloseConn's fallback to
+	// "closeConn" never fires. Closing one tab would kill every tab on the same
+	// engine (upstream-dbcore-issues.md defect 6). Releasing the pluginHosts
+	// reference afterwards stops the child once the last connection closes.
 	if c.pluginConn != nil {
-		_ = c.pluginConn.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = c.pluginHost.Call(ctx, plugindriver.MethodCloseConn, plugindriver.ConnRef{ConnID: c.pluginID}, nil)
+		cancel()
 		if c.pluginPath != "" {
 			pluginHosts.releaseHost(c.pluginPath, c.pluginArgs)
 		}
@@ -398,7 +409,7 @@ func (c *dbConn) Close() {
 	if c.proxy != nil {
 		c.proxy.Close()
 	}
-	if c.Driver != nil {
+	if c.Driver != nil && c.pluginConn == nil {
 		_ = c.Driver.Close()
 	}
 }
@@ -1650,10 +1661,10 @@ func (c *dbConn) describeTable(ctx context.Context, schema, table string) (*tabl
 	} else {
 		return nil, err
 	}
-	if idxs, err := sqlD.ListIndexes(ctx, schema, table); err == nil {
+	if idxs, err := c.listIndexes(ctx, schema, table); err == nil {
 		d.Indexes = idxs
 	}
-	if fks, err := sqlD.ListForeignKeys(ctx, schema, table); err == nil {
+	if fks, err := c.listForeignKeys(ctx, schema, table); err == nil {
 		d.Foreigns = fks
 	}
 	if trs, err := c.listTriggers(ctx, schema, table); err == nil {
@@ -1675,6 +1686,42 @@ func (c *dbConn) describeTable(ctx context.Context, schema, table string) (*tabl
 		d.Users = users
 	}
 	return d, nil
+}
+
+// listIndexes and listForeignKeys read structure metadata. Plugin connections
+// route through the plugin's own driver methods via the viva.indexes /
+// viva.foreignkeys channels: the kernel's plugindriver.Conn stubs both out as
+// ErrNotSupported although every SQL driver in the plugin implements them
+// (upstream-dbcore-issues.md defect 3). A plugin that does not answer the
+// channel (an older binary) falls back to sqlD.ListIndexes / ListForeignKeys.
+func (c *dbConn) listIndexes(ctx context.Context, schema, table string) ([]dbcore.IndexInfo, error) {
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, dbcore.ErrNotSupported
+	}
+	if c.pluginHost != nil {
+		var out []dbcore.IndexInfo
+		err := c.pluginHost.Call(ctx, "viva.indexes", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
+		if err == nil || !strings.Contains(err.Error(), "unknown method") {
+			return out, err
+		}
+	}
+	return sqlD.ListIndexes(ctx, schema, table)
+}
+
+func (c *dbConn) listForeignKeys(ctx context.Context, schema, table string) ([]dbcore.ForeignKeyInfo, error) {
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, dbcore.ErrNotSupported
+	}
+	if c.pluginHost != nil {
+		var out []dbcore.ForeignKeyInfo
+		err := c.pluginHost.Call(ctx, "viva.foreignkeys", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
+		if err == nil || !strings.Contains(err.Error(), "unknown method") {
+			return out, err
+		}
+	}
+	return sqlD.ListForeignKeys(ctx, schema, table)
 }
 
 // listGrants reads one table's privilege rows through the engine's own
@@ -1754,6 +1801,37 @@ func (c *dbConn) browseRows(ctx context.Context, schema, table string, page, pag
 	defer cancel()
 	stop := context.AfterFunc(scope, cancel)
 	defer stop()
+	if c.pluginHost != nil {
+		var out pluginBrowseResult
+		err := c.pluginHost.Call(merged, "viva.browse", pluginBrowseParams{
+			ConnID: c.pluginID, Schema: schema, Table: table,
+			Page: page, PageSize: pageSize,
+			Sort: sortArgsOf(req.Sort), Filter: filterArgsOf(req.Filter), After: afterPayloads(req.After),
+		}, &out)
+		if err == nil {
+			raw, merr := json.Marshal(out.Result)
+			if merr != nil {
+				return nil, merr
+			}
+			res, derr := plugindriver.DecodeConnQueryResult(raw)
+			if derr != nil {
+				return nil, derr
+			}
+			v := c.stampDialect(viewOf(res))
+			v.Note = fmt.Sprintf("page %d", page)
+			if out.TotalFound {
+				v.Note = fmt.Sprintf("page %d · %d rows total", page, out.Total)
+				v.TotalEst = int64(out.Total)
+			}
+			return v, nil
+		}
+		// Only "unknown method" (an older plugin binary predating viva.browse)
+		// falls back to the kernel wire. A real query failure must surface —
+		// silently retrying through a page-1-only wire would return wrong rows.
+		if !strings.Contains(err.Error(), "unknown method") {
+			return nil, err
+		}
+	}
 	res, err := sqlD.BrowseRows(merged, schema, table, req)
 	if err != nil {
 		return nil, err

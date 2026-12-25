@@ -140,9 +140,7 @@ func replayAndCompare(t *testing.T, conn *dbConn, dialect, createSQL, script str
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := conn.execOne(ctx, "DROP TABLE IF EXISTS zz_exp"); err != nil {
-		t.Fatalf("%s: drop: %v", dialect, err)
-	}
+	_, _ = conn.execOne(ctx, "DROP TABLE IF EXISTS zz_exp")
 	defer func() { _, _ = conn.execOne(context.Background(), "DROP TABLE IF EXISTS zz_exp") }()
 	if _, err := conn.execOne(ctx, createSQL); err != nil {
 		t.Fatalf("%s: create: %v", dialect, err)
@@ -152,12 +150,21 @@ func replayAndCompare(t *testing.T, conn *dbConn, dialect, createSQL, script str
 	}
 	// HEX of the stored value is the byte-level answer; PostgreSQL spells the
 	// function differently, so both spellings are tried.
-	view, err := conn.execOne(ctx, "SELECT id, HEX(v) FROM zz_exp ORDER BY id")
-	if err != nil {
-		view, err = conn.execOne(ctx, "SELECT id, encode(convert_to(v,'UTF8'),'hex') FROM zz_exp ORDER BY id")
-		if err != nil {
-			t.Fatalf("%s: read back: %v", dialect, err)
+	var view *resultView
+	for _, q := range []string{
+		"SELECT id, HEX(v) FROM zz_exp ORDER BY id",
+		"SELECT id, encode(convert_to(v,'UTF8'),'hex') FROM zz_exp ORDER BY id",
+		"SELECT id, CONVERT(varchar(200), v, 2) FROM zz_exp ORDER BY id", // MSSQL
+		"SELECT id, RAWTOHEX(v) FROM zz_exp ORDER BY id",                 // Oracle / DM8
+	} {
+		var err error
+		view, err = conn.execOne(ctx, q)
+		if err == nil {
+			break
 		}
+	}
+	if view == nil {
+		t.Fatalf("%s: read back failed on all hex spellings", dialect)
 	}
 	want := exportExpectedHex()
 	if len(view.Rows) != len(want) {

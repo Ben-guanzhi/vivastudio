@@ -12,15 +12,13 @@ package main
 //     修法：handler 改用该连接自己的 catalogScope（与 ListTables/ListColumns 同一份）。
 //     → TestTrinoLiveBrowseFirstPage 是这条的回归证明，修复前必失败。
 //
-//  2. 翻页在协议层没有腿（**未修，属内核缺陷**）。ConnBrowseParams 只有
-//     {connId, table, limit, filter, sort, after}，没有 page/offset；插件端于是把
-//     Page 恒当 1，只在收到 keyset cursor 时才设 2。而 keyset 那条腿要引擎支持
-//     `WHERE key > ?`，Trino 的 tpch connector 读得到，但内核生成第二页时发的是
-//     `LIMIT n OFFSET m`，Trino **拒绝这个语法**（实测 `mismatched input 'OFFSET'`，
-//     连官方的 `OFFSET n ROWS` 写法也一并拒——Trino 的分页是
-//     `OFFSET n [ROWS] FETCH FIRST m ROWS ONLY`）。
-//     → TestTrinoLivePagingIsBlockedByTheKernel 如实钉住"第二页拿不到"这个现状，
-//       不假装它能过；内核修好后这条测试会红，届时按它的说明改成正向断言。
+//  2. 翻页在旧协议层没有腿（原内核缺陷 5，现已由自有通道 viva.browse 解决）。
+//     旧 ConnBrowseParams 只有 {connId, table, limit, filter, sort, after}，没有
+//     page/offset；内核 TrinoDialect 还渲染 Trino 拒绝的 `LIMIT n OFFSET m`。
+//     自有通道 viva.browse 携带 page/pageSize/schema，并在插件端用
+//     `OFFSET n ROWS FETCH FIRST m ROWS ONLY` 渲染分页尾部。
+//     → TestTrinoLivePagingOverVivaBrowse 按约定改为正向断言：第 1、2 页
+//       必须返回互不重复的行，且第 1 页 5 行、第 2 页 5 行。
 //
 // 门控：VIVASTUDIO_PLUGIN_TRINO + TRINO_HOST（与 trino_live_test.go 同一套布防）。
 // tpch.tiny.nation 实测 25 行，够三页 5 行。
@@ -79,62 +77,36 @@ func TestTrinoLiveBrowseFirstPage(t *testing.T) {
 	t.Logf("page 1: %d rows cols=%v first=%v", len(v.Rows), v.Columns, v.Rows[0])
 }
 
-// TestTrinoLivePagingIsBlockedByTheKernel records the paging gap as measured,
-// not as hoped. What it found on Trino 476 is the worst of the three shapes:
-// the second page **silently repeats the first** — page 2 asks for rows 6-10,
-// the wire has no page/offset field, the plugin reads page 1, and the grid shows
-// the same five rows again with no error. A repeated page is worse than a
-// refused one: the user reads it as "paging works".
-//
-// So this test asserts the gap cannot become that shape. Today it fails, and
-// that failure is the finding — it is left failing on purpose rather than
-// downgraded to a log line (铁律一：不把缺陷说成通过).
-//
-// The fix belongs in dbcore: ConnBrowseParams needs a page/offset leg, and
-// TrinoDialect.LimitOffset must render `OFFSET n [ROWS] FETCH FIRST m ROWS ONLY`
-// (measured: `LIMIT m OFFSET n` and `LIMIT ALL OFFSET n` are both rejected;
-// `OFFSET 3 ROWS FETCH FIRST 3 ROWS ONLY` works). Registered in
-// docs/upstream-dbcore-issues.md as defect 5. When the wire grows the leg, flip
-// this test to a positive assertion (page 2 distinct from page 1) and delete
-// this comment.
-//
-// Gated by VIVASTUDIO_LIVE_KNOWN_DEFECTS on top of the usual Trino arming: a test
-// that asserts a defect is red until the kernel fixes it, and a permanently red
-// test in the default suite trains everyone to ignore red. Same reasoning as
-// syncdb_cross_live_test's cross-engine arming — the finding stays recorded and
-// re-runnable, but it does not turn an ordinary `go test ./...` red.
-func TestTrinoLivePagingIsBlockedByTheKernel(t *testing.T) {
-	if os.Getenv("VIVASTUDIO_LIVE_KNOWN_DEFECTS") == "" {
-		t.Skip("known-defect probe (Trino paging repeats page 1); set " +
-			"VIVASTUDIO_LIVE_KNOWN_DEFECTS to re-run it against a live Trino")
-	}
+// TestTrinoLivePagingOverVivaBrowse 是原缺陷 5 转正后的正向回归测试：第 1、2 页
+// 各 5 行且键值互不重叠（经 viva.browse + OFFSET ... FETCH FIRST ... 渲染）。
+// 若将来有人退回旧 page-1 线路或 LIMIT/OFFSET 写法，本测试立即变红。
+// 布防与 TestTrinoLiveBrowseFirstPage 一致（VIVASTUDIO_PLUGIN_TRINO）。
+func TestTrinoLivePagingOverVivaBrowse(t *testing.T) {
 	conn := trinoBrowseConn(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	p1, err := conn.browseRows(ctx, "tpch.tiny", "nation", 1, 5, nil, nil, nil)
+	p1, err := conn.browseRows(ctx, "tpch.tiny", "nation", 1, 5, &dbSort{Col: "nationkey"}, nil, nil)
 	if err != nil {
-		t.Fatalf("page 1 (control): %v", err)
+		t.Fatalf("page 1: %v", err)
 	}
 	if len(p1.Rows) != 5 {
-		t.Fatalf("page 1 returned %d rows, want 5 (control)", len(p1.Rows))
+		t.Fatalf("page 1 returned %d rows, want 5", len(p1.Rows))
 	}
 
-	p2, err := conn.browseRows(ctx, "tpch.tiny", "nation", 2, 5, nil, nil, nil)
+	p2, err := conn.browseRows(ctx, "tpch.tiny", "nation", 2, 5, &dbSort{Col: "nationkey"}, nil, nil)
 	if err != nil {
-		// Refused is an acceptable shape (the user sees an error, not wrong rows).
-		t.Logf("page 2 refused by the server: %v", err)
-		return
+		t.Fatalf("page 2: %v", err)
 	}
-	if len(p2.Rows) == 0 {
-		t.Log("page 2 returned no rows")
-		return
+	if len(p2.Rows) != 5 {
+		t.Fatalf("page 2 returned %d rows, want 5", len(p2.Rows))
 	}
-	if p2.Rows[0][0] == p1.Rows[0][0] {
-		t.Fatalf("page 2 silently repeats page 1 (first row %v): the wire carries no "+
-			"page/offset leg, so the plugin read page 1 again. This is the shape the gap "+
-			"must never become — see docs/upstream-dbcore-issues.md defect 5", p1.Rows[0][0])
+	for _, r2 := range p2.Rows {
+		for _, r1 := range p1.Rows {
+			if r1[0] == r2[0] {
+				t.Fatalf("page 2 row %v overlaps page 1", r2)
+			}
+		}
 	}
-	t.Logf("page 2 returned %d rows, first=%v (page 1 first=%v) — the wire grew a "+
-		"paging leg; flip this test to a positive assertion", len(p2.Rows), p2.Rows[0][0], p1.Rows[0][0])
+	t.Logf("page 1 first=%v, page 2 first=%v — paging works over viva.browse", p1.Rows[0][0], p2.Rows[0][0])
 }

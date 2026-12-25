@@ -16,9 +16,12 @@ UI 框架在 `viva-local/`（go.mod replace，改动须留 README）。
 - 文件保持小而聚焦，文件头部写状态与阶段。
 - 凭证不进源码、文档、日志。
 - 禁止 sleep / 忙等等待 UI 就绪，用条件变量或事件。
-- **插件引擎的翻页线协议没有 page/offset 腿**（内核缺陷 5，`docs/upstream-dbcore-issues.md`）：
-  整库同步与导出的分页循环依赖它，源表超过一页（1000 行）时会反复读到第一页。
-  内核修好前，这两条路径对超过一页的源表**不可信**；≤ 一页时正常。
+- **插件引擎翻页与连接关闭的宿主侧绕行（2026-12-25 落地，原内核缺陷 3/5/6 仍在上游跟踪）**：
+  插件浏览统一走自有 `viva.browse` 通道（带 `page`/`pageSize`/`schema`；Trino 分页尾部在插件内
+  渲染为 `OFFSET n ROWS FETCH FIRST m ROWS ONLY`），索引与外键走 `viva.indexes`/`viva.foreignkeys`；
+  关连接直发 `closeConn`（**不能**用 `pluginConn.Close()`、`Driver.Close()` 或 `ConnDriver.CloseConn`——
+  前两者走 `close` 杀全进程，`CloseConn` 经 `callConn` 也先试 `close`）。
+  若换用未实现 `viva.browse` 的第三方插件，旧 wire 的 >1000 行翻页仍会复读第一页（仅限该兼容回退）。
 - **批量写入必须走 multi-row INSERT**：逐行 INSERT 经插件线是分钟级到十分钟级
   （2500 行 10 分钟未跑完），multi-row（500 行一条）或绕开插件线后秒级。
   单页浏览本身不慢（1000 行约 21 ms），慢的是每条语句一次进程往返。

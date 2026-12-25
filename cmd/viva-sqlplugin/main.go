@@ -512,6 +512,85 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 	// and an engine without the concept answers ErrNotSupported so the host
 	// hides the section instead of surfacing an error. One wire shape —
 	// {connID, schema, name} — for the whole family.
+	case "viva.browse":
+		var p struct {
+			ConnID   string                     `json:"connID"`
+			Schema   string                     `json:"schema"`
+			Table    string                     `json:"table"`
+			Page     int                        `json:"page"`
+			PageSize int                        `json:"pageSize"`
+			Sort     []plugindriver.SortArg     `json:"sort"`
+			Filter   []plugindriver.FilterArg   `json:"filter"`
+			After    []plugindriver.CellPayload `json:"after"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			fail(err)
+			return
+		}
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		scope := p.Schema
+		if scope == "" {
+			scope = s.scopeOf(req)
+		}
+		res, err := browsePage(ctx, *drv, s.kind, scope, p.Table, browsePageArgs{
+			Page: p.Page, PageSize: p.PageSize,
+			Sort: p.Sort, Filter: p.Filter, After: p.After,
+		})
+		if err != nil {
+			fail(err)
+			return
+		}
+		send(browseReply{
+			Result:     toConnResult(&dbcore.QueryResult{Columns: res.Columns, Rows: res.Rows}),
+			Total:      res.Total,
+			TotalFound: res.TotalFound,
+		}, "", "")
+
+	case "viva.indexes", "viva.foreignkeys":
+		var p struct {
+			ConnID string `json:"connID"`
+			Schema string `json:"schema"`
+			Name   string `json:"name"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		drv, ok := s.driverOf(req, send)
+		if !ok {
+			return
+		}
+		sqlD, isSQL := (*drv).AsSQL()
+		if !isSQL {
+			send(nil, "engine is not SQL", dbcore.ErrCodeNotSupported)
+			return
+		}
+		scope := p.Schema
+		if scope == "" {
+			scope = s.scopeOf(req)
+		}
+		if req.Method == "viva.indexes" {
+			idxs, err := sqlD.ListIndexes(ctx, scope, p.Name)
+			if err != nil {
+				fail(err)
+				return
+			}
+			if idxs == nil {
+				idxs = []dbcore.IndexInfo{}
+			}
+			send(idxs, "", "")
+			return
+		}
+		fks, err := sqlD.ListForeignKeys(ctx, scope, p.Name)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if fks == nil {
+			fks = []dbcore.ForeignKeyInfo{}
+		}
+		send(fks, "", "")
+
 	case "viva.triggers", "viva.triggerdef", "viva.routines",
 		"viva.routinedef", "viva.sequences", "viva.viewdef",
 		"viva.enumtypes", "viva.checks", "viva.partitions",

@@ -17,10 +17,28 @@
 |---|---|---|---|---|---|
 | 1 | DM8 列目录强制大写化表名参数，带引号小写名的表查不到列 | `dm/catalog.go:34-35` | 高 | **已提交** → [dbcore#2](https://github.com/Ben-guanzhi/dbcore/issues/2) + [PR #7](https://github.com/Ben-guanzhi/dbcore/pull/7)（2026-12-18） | 内核发版包含修复；vivastudio 侧 DM8 网格编辑/同步重跑恢复后，撤掉 `ddl_live_test.go` 里对应的记录性注释 |
 | 2 | MSSQL 上报的 nchar/nvarchar 长度被折半 | `mssql/mssql.go:502` | 高 | **已提交** → [dbcore#3](https://github.com/Ben-guanzhi/dbcore/issues/3) + [PR #8](https://github.com/Ben-guanzhi/dbcore/pull/8)（2026-12-18；含测试更正） | 同上；撤掉 `ddl_live_test.go` 中"目录长度折半"的说明 |
-| 3 | 插件连接一律读不到索引与外键（协议无通道，底层驱动明明实现了） | `plugindriver/conndriver.go:404-412` | 中高 | **已提交** → [dbcore#4](https://github.com/Ben-guanzhi/dbcore/issues/4)（2026-12-18；待上游讨论方案后再附 patch） | 内核补 `viva.indexes` / `viva.foreignkeys` 通道（或 bless 宿主侧等价方案）后，结构页两页签恢复，撤掉 BUILD.md 对应条目 |
+| 3 | 插件连接一律读不到索引与外键（协议无通道，底层驱动明明实现了）——**宿主侧已通过自有通道 `viva.indexes`/`viva.foreignkeys` 绕过（2026-12-25）** | `plugindriver/conndriver.go:404-412` | 中高 | **已提交** → [dbcore#4](https://github.com/Ben-guanzhi/dbcore/issues/4)（2026-12-18）+ [PR #13](https://github.com/Ben-guanzhi/dbcore/pull/13)（2026-12-25，内核把 `viva.indexes`/`viva.foreignkeys` 纳入连接态契约，未知方法降级 `ErrNotSupported`） | 内核合入 PR #13 且发版后，宿主撤掉 `db.go` `listIndexes`/`listForeignKeys` 的自有通道分派，收敛到内核 `Conn.ListIndexes`/`ListForeignKeys` |
 | 4 | 连接态线协议不携带 schema，导致把空名解析不到默认作用域的引擎目录恒为空（**宿主已自行绕过**，此处仍建议内核改进） | `plugindriver/conndriver.go:387`、`connproto.go:104-112` | 中（宿主可绕） | **已提交** → [dbcore#5](https://github.com/Ben-guanzhi/dbcore/issues/5) + [PR #9](https://github.com/Ben-guanzhi/dbcore/pull/9)（2026-12-18） | 内核在两处请求里带上调用方传入的 schema，宿主侧 `catalogScope` 的替代逻辑即可删除 |
-| 5 | 浏览路径的线协议没有翻页腿，且 Trino 方言的 `LIMIT n OFFSET m` 服务器根本不接受——**翻页在插件引擎上静默重复第一页** | `plugindriver/connproto.go:163-171`、`trino/dialect.go:36-44` | **高** | **已提交** → [dbcore#6](https://github.com/Ben-guanzhi/dbcore/issues/6)（2026-12-18；待上游讨论方案后再附 patch） | 内核给 `ConnBrowseParams` 加 page/offset、Trino 方言改渲染 `OFFSET n ROWS FETCH FIRST m ROWS ONLY`；随后 `trino_paging_live_test.go` 的第二条翻成正向断言 |
-| 6 | 连接关闭方法与连接断开方法同名，宿主关一个连接会把整个插件进程连同其他连接一起杀掉 | `plugindriver/conndriver.go:65`、`plugindriver/driver.go:388`；`cmd/viva-sqlplugin/main.go:200` | **高** | 未提交 | 内核把 `ConnDriver.CloseConn` 发的方法名改为 `connCloseConn`（不再先试 `close` 再回退），宿主 `dbConn.Close` 的 `c.pluginConn.Close()`/`c.Driver.Close()` 对插件连接只发 `MethodCloseConn`，不再 `os.Exit(0)`；若内核不动，宿主侧不得做连接级 close，否则一个连接的退出会杀掉共享进程里全部连接 |
+| 5 | 浏览路径的线协议没有翻页腿，且 Trino 方言的 `LIMIT n OFFSET m` 服务器根本不接受——**翻页在插件引擎上静默重复第一页**——**宿主侧已通过自有通道 `viva.browse` 绕过（2026-12-25）** | `plugindriver/connproto.go:163-171`、`trino/dialect.go:36-44` | **高** | **已提交** → [dbcore#6](https://github.com/Ben-guanzhi/dbcore/issues/6)（2026-12-18）+ [PR #14](https://github.com/Ben-guanzhi/dbcore/pull/14)（2026-12-25，`ConnBrowseParams` 加 page/offset + keyset 抑制、Trino 方言改 `OFFSET n ROWS FETCH FIRST m ROWS ONLY`；真机 Trino 476 翻页验证） | 内核合入 PR #14 且发版后，宿主删 `viva.browse` 通道；`trino_paging_live_test.go` 第二条已翻成正向断言 |
+| 6 | 连接关闭方法与连接断开方法同名，宿主关一个连接会把整个插件进程连同其他连接一起杀掉——**宿主侧已绕过（2026-12-25）** | `plugindriver/conndriver.go:65`、`conndriver.go:235`（`callConn` 先试 `close`）、`cmd/viva-sqlplugin/main.go:194` | **高** | **已提交** → [dbcore#11](https://github.com/Ben-guanzhi/dbcore/issues/11) + [PR #12](https://github.com/Ben-guanzhi/dbcore/pull/12)（2026-12-25，`CloseConn` 先发 `closeConn`、仅 unknown-method 回退 `close`） | 内核合入 PR #12 且发版后，宿主 `db.go` `Close` 改回调 `CloseConn`，撤掉直发 `MethodCloseConn` 的绕过 |
+
+### 提交记录（2026-12-25）
+
+内核三处协议缺陷（条目 3 / 5 / 6）已按各自 issue 的建议方案在 dbcore 直接修好并提 PR，
+三分支 CI（fmt / vet / build / test / race + Smoke）全绿：
+
+- 条目 6 → [dbcore#11](https://github.com/Ben-guanzhi/dbcore/issues/11) +
+  [PR #12](https://github.com/Ben-guanzhi/dbcore/pull/12)：`CloseConn` 先发 `closeConn`，
+  仅 unknown-method 才回退 `close`（真实错误绝不升级成杀进程名）。
+- 条目 3 → [PR #13](https://github.com/Ben-guanzhi/dbcore/pull/13)（对应 #4）：
+  `viva.indexes`/`viva.foreignkeys` 纳入连接态契约，`Conn.ListIndexes`/`ListForeignKeys`
+  接线，未知方法降级 `ErrNotSupported`。
+- 条目 5 → [PR #14](https://github.com/Ben-guanzhi/dbcore/pull/14)（对应 #6）：
+  `ConnBrowseParams` 加 page/offset（keyset 抑制偏移），Trino 方言改
+  `OFFSET n ROWS FETCH FIRST m ROWS ONLY`；真机 Trino 476 live 3/3（含页 2 翻页断言）。
+
+宿主侧（`viva.indexes`/`viva.foreignkeys`/`viva.browse` 绕过与 `db.go` 直发 `closeConn`）
+保持不动，等内核发版后再按上表"移除条件"收敛。
 
 ### 提交记录（2026-12-24）
 

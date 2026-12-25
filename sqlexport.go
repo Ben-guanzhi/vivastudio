@@ -84,10 +84,9 @@ func exportBlobLiteral(b []byte, dialect string) string {
 		// A BLOB column needs the conversion (verified on Oracle 23: 5 bytes).
 		return "HEXTORAW('" + up + "')"
 	case "dm":
-		// DM8 is Oracle-family and its HEXTORAW was NOT verified this round: the
-		// container would not start (OOM-killed twice). Recorded as an inherited
-		// assumption rather than a tested fact; a wrong spelling fails loudly at
-		// replay instead of storing something else.
+		// DM8 is Oracle-family: HEXTORAW verified live on dm8 (2026-12-25,
+		// TestPluginLiveSQLExportReplayMSSQLOracleDM8 round-trips 6 bytes
+		// 00 01 41 27 5C FF through a BLOB column and back via Blobs).
 		return "HEXTORAW('" + up + "')"
 	default:
 		// MySQL, ClickHouse, SQLite and the ANSI engines: X'hex' (verified on
@@ -155,6 +154,12 @@ func exportLiteral(text string, blob []byte, hasBlob bool, dialect string, escap
 	q := "'" + strings.ReplaceAll(text, "'", "''") + "'"
 	if escapes {
 		q = strings.ReplaceAll(q, `\`, `\\`)
+	}
+	if kernelKind(dialect) == "mssql" {
+		// Without N, SQL Server parses the literal in the database's default
+		// collation code page and turns characters outside it into '?'
+		// (verified live: '多字节 ✓' landed as '??? ?').
+		q = "N" + q
 	}
 	return q
 }

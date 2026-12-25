@@ -499,15 +499,10 @@ func (c *dbConn) dialectName() string { return kernelKind(c.Profile.Kind) }
 // parents land before children. An engine without foreign keys returns none,
 // which leaves the plan in catalog order — a fine default.
 func (c *dbConn) tableForeignKeys(ctx context.Context, schema, table string) ([]dbcore.ForeignKeyInfo, error) {
-	sqlD, ok := c.Driver.AsSQL()
-	if !ok {
+	if _, ok := c.Driver.AsSQL(); !ok {
 		return nil, nil
 	}
-	fks, err := sqlD.ListForeignKeys(ctx, schema, table)
-	if err != nil {
-		return nil, err
-	}
-	return fks, nil
+	return c.listForeignKeys(ctx, schema, table)
 }
 
 // targetCreateSchema is the schema a CREATE TABLE must name on the target
