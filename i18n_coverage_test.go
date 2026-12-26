@@ -118,7 +118,7 @@ func translationCoverageFiles() []string {
 		"db.go", "market30.go",
 		// 2026-12-26：阶段 4 的会话模式提示全部走 tr() 后入清单。
 		// aifix.go 的中文是发给 LLM 的 prompt 模板而非 UI 文案，不纳入字典门禁。
-		"sessionscope.go",
+		"sessionscope.go", "sshknownhosts.go",
 	}
 }
 

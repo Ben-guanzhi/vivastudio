@@ -23,6 +23,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func crossSyncPair(t *testing.T) (*dbConn, *dbConn, string) {
 	// The live test needs a marker file the lifecycle script writes before it
 	// starts the containers. Without it (a normal full-suite run) the test
 	// skips, so it never fails merely because no live servers are running.
-	if _, err := os.Stat(`D:\tools\db\vivastudio\build\.cross-sync-live`); err != nil {
+	if _, err := os.Stat(filepath.Join("build", ".cross-sync-live")); err != nil {
 		// Name the marker. This said only "no marker file" until 2026-12-18, and
 		// that cost a real misread: the DDL suite arms on build/.ddl-live, so an
 		// operator who armed that one and ran this test got a SKIP that read exactly
@@ -66,7 +67,7 @@ func crossSyncPair(t *testing.T) (*dbConn, *dbConn, string) {
 	} else {
 		t.Setenv("VIVASTUDIO_LIVE_MYSQL", "root:dbcore@tcp("+host+":53306)/dbcore")
 	}
-	plugin := `D:\tools\db\vivastudio\build\vivastudio-sqlplugin.exe`
+	plugin := pluginBinPath()
 	// Same guard as ddl_live_test.go: both halves of a cross-engine sync run in
 	// the plugin process, so a stale binary would test code that no longer exists
 	// while still reporting a clean result.

@@ -10,6 +10,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,4 +219,14 @@ func pluginArtifactStale() (bool, string) {
 		}
 	}
 	return newest.After(bin.ModTime()), name
+}
+
+// pluginBinPath resolves the bundled plugin binary for tests: an explicit
+// VIVASTUDIO_PLUGIN_BIN override wins, otherwise build/vivastudio-sqlplugin.exe
+// relative to the package directory (never an absolute path from one machine).
+func pluginBinPath() string {
+	if p := strings.TrimSpace(os.Getenv("VIVASTUDIO_PLUGIN_BIN")); p != "" {
+		return p
+	}
+	return filepath.Join("build", "vivastudio-sqlplugin.exe")
 }

@@ -1203,5 +1203,15 @@ func init() {
 	add("能力: 不支持（无已声明能力）", "Capabilities: unsupported (none declared)")
 	add("能力: %s", "Capabilities: %s")
 	add("诊断", "Diagnostics")
+	add("未知 SSH 主机密钥，需确认指纹", "Unknown SSH host key; fingerprint confirmation required")
+	add("写入 known_hosts 失败", "Failed to write known_hosts")
+	add("确认 SSH 主机密钥", "Confirm SSH host key")
+	add("主机 %s 不在 known_hosts 中。首次连接请核对指纹后再信任：", "Host %s is not in known_hosts. Verify its fingerprint before trusting it on first connect:")
+	add("信任后会写入配置目录的 known_hosts，之后不再询问；若指纹与预期不符，请点取消并检查是否遭遇中间人攻击。", "Trusting writes to known_hosts in the profile folder and will not ask again. If the fingerprint is unexpected, cancel and check for a man-in-the-middle attack.")
+	add("信任并继续", "Trust and Continue")
+	add("known_hosts 读取失败：%w", "Failed to read known_hosts: %w")
+	add("known_hosts 地址无效 %q: %w", "Invalid known_hosts address %q: %w")
+	add("首次连接该 SSH 主机，请核对弹窗中的指纹后决定是否信任。", "First connection to this SSH host: verify the fingerprint in the dialog before trusting it.")
+	add("SSH 主机密钥与 known_hosts 中已记录的不一致：拒绝连接以防中间人攻击；确认服务器换钥后先备份并移除 known_hosts 中对应旧行再重连。", "SSH host key differs from known_hosts: connection refused to prevent a man-in-the-middle attack. After confirming a legitimate server key change, back up and remove the old entry in known_hosts, then reconnect.")
 
 }

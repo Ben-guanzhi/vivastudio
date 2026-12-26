@@ -35,6 +35,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +46,7 @@ import (
 // ddlLiveArmed reports whether the operator turned live DDL testing on.
 func ddlLiveArmed(t *testing.T) {
 	t.Helper()
-	if _, err := os.Stat(`D:\tools\db\vivastudio\build\.ddl-live`); err != nil {
+	if _, err := os.Stat(filepath.Join("build", ".ddl-live")); err != nil {
 		t.Skip("live DDL target not armed (no build/.ddl-live marker)")
 	}
 }
@@ -113,7 +114,7 @@ func ddlOpen(t *testing.T, e ddlLiveEngine) *dbConn {
 		// a sync is an ordinary SQLite file.
 		return liveOpen(t, "", builtInKind)
 	}
-	plugin := `D:\tools\db\vivastudio\build\vivastudio-sqlplugin.exe`
+	plugin := pluginBinPath()
 	if _, err := os.Stat(plugin); err != nil {
 		t.Skipf("no plugin binary: %v", err)
 	}

@@ -13,7 +13,7 @@ package main
 //     "main", ClickHouse wants the connection's database, Trino REQUIRES a catalog
 //     (it refuses a call that names no catalog). All three therefore reported an empty catalog:
 //     no tree, no designer draft, no grid editing, on servers that plainly had the
-//     table. cmd/viva-sqlplugin/main.go now records the scope at Open and names it.
+//     table. cmd/viva-sqlplugin/conn.go now records the scope at Open and names it.
 //
 //  2. The DESIGNER's own statements. Each engine's shape was measured on a live
 //     server, and each differs from the PostgreSQL fallback the app used to emit:
@@ -263,7 +263,7 @@ func detailColumnSummary(cols []dbcore.ColumnInfo) string {
 // that looks like SQL), the catalog reads it back, and a re-run converges.
 func TestDDLLiveSyncIntoTrino(t *testing.T) {
 	ddlLiveArmed(t)
-	pluginPath := `D:\tools\db\vivastudio\build\vivastudio-sqlplugin.exe`
+	pluginPath := pluginBinPath()
 	if _, err := os.Stat(pluginPath); err != nil {
 		t.Skipf("no plugin: %v", err)
 	}

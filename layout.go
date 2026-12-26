@@ -815,6 +815,7 @@ func (m *model) statusBar(c ui.C) {
 			ui.Text(c, msg).FontSize(10).Color(color)
 		}
 	})
+	m.sshHostKeyDialog(c)
 }
 
 // statusMessage is the line the status bar ends with: the app's own message,

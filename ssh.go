@@ -14,10 +14,10 @@ package main
 // protocol untouched, and the tunnel's lifetime naturally tied to the
 // connection that opened it (dbConn.Close).
 //
-// Auth: password or private key file (OpenSSH PEM). Host key verification is
-// accept-on-first-use simplified to "accept" for now — the same trust level
-// as DBeaver's default prompt-accept flow, minus the prompt. A known_hosts
-// pin list is the next strictness step, not a requirement for parity.
+// Auth: password, private key file (OpenSSH PEM) or SSH Agent. Host key
+// verification uses <profileDir>/known_hosts (sshknownhosts.go): pre-seeded
+// keys pass silently, unknown hosts prompt with their SHA256 fingerprint
+// before any auth runs, and a changed key is refused outright.
 
 import (
 	"context"
@@ -91,12 +91,19 @@ func startSSHTunnel(ctx context.Context, cfg sshTunnelConfig) (*sshTunnel, error
 	if err != nil {
 		return nil, err
 	}
+	hkcb, err := sshHostKeyCallback(nil)
+	if err != nil {
+		if agentConn != nil {
+			_ = agentConn.Close()
+		}
+		return nil, err
+	}
 	client, err := ssh.Dial("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(port)), &ssh.ClientConfig{
 		User: cfg.User,
 		Auth: []ssh.AuthMethod{auth},
-		// Host key pinning comes later (a known_hosts file); accepting is
-		// the documented trust level for now.
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		// known_hosts pin: unknown hosts return *sshHostKeyPromptError before
+		// auth, key changes are refused outright (sshknownhosts.go).
+		HostKeyCallback: hkcb,
 		Timeout:         sshTimeout,
 	})
 	if err != nil {

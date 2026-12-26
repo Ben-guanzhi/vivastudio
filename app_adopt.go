@@ -18,12 +18,14 @@ import (
 func (m *model) adopt() {
 	if c, err, ok := m.connect.Take(); ok {
 		if err != nil {
-			msg := connectFailureMessage(err, m.connectKey.profile.Kind)
-			m.connectErr = msg
-			log.Printf("[connect] failed: %v", err)
-			// The toast leads with the ACTION, not the raw driver text: a user
-			// can fix a wrong port from the hint, not from "connection refused".
-			m.toast.Show(tr("连接失败"), diagnoseConnectError(err, m.connectKey.profile.Kind).Hint, ui.ToastError)
+			if !m.handleSSHHostKeyError(err, m.connectKey, false) {
+				msg := connectFailureMessage(err, m.connectKey.profile.Kind)
+				m.connectErr = msg
+				log.Printf("[connect] failed: %v", err)
+				// The toast leads with the ACTION, not the raw driver text: a user
+				// can fix a wrong port from the hint, not from "connection refused".
+				m.toast.Show(tr("连接失败"), diagnoseConnectError(err, m.connectKey.profile.Kind).Hint, ui.ToastError)
+			}
 		} else if c != nil {
 			log.Printf("[connect] ok: %s (%s)", c.Profile.Name, c.Profile.Kind)
 			m.connectErr = ""
@@ -696,7 +698,12 @@ func (m *model) adopt() {
 	if _, err, ok := m.testConnState.Take(); ok && m.testGen != 0 {
 		m.testing = false
 		if err != nil {
-			m.dialogErr = "测试失败：" + firstLine(err.Error())
+			if m.handleSSHHostKeyError(err, m.testConnKey, true) {
+				m.dialogErr = ""
+				m.requestRepaint()
+			} else {
+				m.dialogErr = "测试失败：" + firstLine(err.Error())
+			}
 		} else {
 			m.dialogErr = ""
 			m.testOk = "连接成功"

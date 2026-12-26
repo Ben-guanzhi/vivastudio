@@ -7,7 +7,7 @@ package main
 // plugindriver.Conn.BrowseRows (dbcore v0.21.0) constructs ConnBrowseParams
 // itself and never sends Page or Schema, so its requests can only read page 1.
 // VivaStudio owns both sides of viva.browse — host (db.go browseRows) and plugin
-// (cmd/viva-sqlplugin/main.go) — so page/pageSize/schema ride explicitly and
+// (cmd/viva-sqlplugin/dispatch.go) — so page/pageSize/schema ride explicitly and
 // the wire method stays untouched for any third-party caller.
 
 import (

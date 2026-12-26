@@ -27,7 +27,7 @@ UI 框架在 `viva-local/`（go.mod replace，改动须留 README）。
   单页浏览本身不慢（1000 行约 21 ms），慢的是每条语句一次进程往返。
 
 ## 开工
-读 `build.md` 最新一节 → `docs/dbeaver-ce-gap-analysis.md`。
+读 `docs/build-log/README.md` 最新一篇 → `BUILD.md`（构建说明）→ `docs/dbeaver-ce-gap-analysis.md`。
 里程碑明细见 `docs/roadmap.md`：按序推进，不跨里程碑顺手实现。
 引擎配方（会话视图、kill、EXPLAIN）必须真机逐条探测后再接线。
 
@@ -63,12 +63,12 @@ go.mod，根目录的 `go test ./...` **永远进不去它**，所以最后那�
 名单——样本 B 里它只占一半。
 
 判绿的名单**以 `ci.yml` 为权威源**（它同时用于 `-skip` 与 `-race` 两个步骤），本文件只是引用。
-`BUILD.md` 与 `build-release.ps1` 已与之对齐。**不再往第三处复制这份名单**：历史上分叉过
+`docs/verification.md`、`BUILD.md` 与 `build-release.ps1` 已与之对齐。**不再往第三处复制这份名单**：历史上分叉过
 （`build-release.ps1` 曾只跳 3 个、CI 跳 5 个），那时发布构建与 CI 不再等价。若名单变了，
-改 `ci.yml` 并同步本文件与 `BUILD.md`，而不是新增一份。
+改 `ci.yml` 并同步本文件与 `docs/verification.md`，而不是新增一份。
 
 live 测试默认 skip。布防有**两类机制**，本句旧版只提了前者（“以 `os.Getenv` 为准”），
-而我自己就因漏了后者而误读过一次 SKIP（2026-12-18，详 BUILD.md）：
+而我自己就因漏了后者而误读过一次 SKIP（2026-12-18，详 docs/build-log/）：
 
 1. **环境变量**（`os.Getenv`）—— 变量名以代码为准，别凭记忆写。
 2. **标记文件**（`os.Stat`）—— **而且有两个，彼此不同**：

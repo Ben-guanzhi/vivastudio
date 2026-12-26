@@ -37,7 +37,14 @@ func diagnoseConnectError(err error, kind string) connectDiagnosis {
 
 	// The transport failures come first: a wrong port cannot be fixed by
 	// changing a password.
+	var promptErr *sshHostKeyPromptError
 	switch {
+	case errors.As(err, &promptErr):
+		return connectDiagnosis{Category: "ssh-hostkey",
+			Hint: tr("首次连接该 SSH 主机，请核对弹窗中的指纹后决定是否信任。")}
+	case errors.Is(err, errSSHHostKeyMismatch) || errors.Is(err, errSSHHostKeyRevoked):
+		return connectDiagnosis{Category: "ssh-hostkey",
+			Hint: tr("SSH 主机密钥与 known_hosts 中已记录的不一致：拒绝连接以防中间人攻击；确认服务器换钥后先备份并移除 known_hosts 中对应旧行再重连。")}
 	case containsAny(text, "no such host", "name or service not known", "unknown host", "dns", "lookup "):
 		return connectDiagnosis{Category: "host",
 			Hint: tr("主机名无法解析：检查「主机」是否拼写正确，或 DNS 是否可用。")}

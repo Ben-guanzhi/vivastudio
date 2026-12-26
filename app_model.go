@@ -455,6 +455,8 @@ type model struct {
 	// never rides the executed text. "" means the editor's text-only confirm.
 	confirmBound string
 	confirmOpen  bool
+	// sshPendingHostKey holds a first-use SSH host key awaiting user approval.
+	sshPendingHostKey *sshPendingHostKey
 	// history recall state. execRecorder holds user statements between arming
 	// an effect and its result landing, keyed by execution purpose.
 	lastExecutedSQL string
