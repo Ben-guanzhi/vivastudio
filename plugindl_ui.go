@@ -42,9 +42,9 @@ type plugDlKey struct {
 	// comparable, so the []string itself cannot ride here; encode once when the
 	// download is armed and decode in entry().
 	argsJSON string
-	att                                 *catalogAttestation
-	trust                               *pluginTrust
-	gen                                 int
+	att      *catalogAttestation
+	trust    *pluginTrust
+	gen      int
 }
 
 // pluginProvenanceText 格式化一条目录项的溯源/SBOM 信息，供"查看溯源"展示。
@@ -153,7 +153,7 @@ func (m *model) startPluginDownload(e catalogEntry) {
 	m.plugDlKey = plugDlKey{
 		engine: e.Engine, version: e.Version, os: e.OS, arch: e.Arch,
 		url: e.URL, sha: e.SHA256, att: e.Attestation, argsJSON: string(argsJSON),
-		gen: m.gen,
+		gen:   m.gen,
 		trust: m.plugTrust,
 	}
 	m.plugInstalling = e.Engine

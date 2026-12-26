@@ -12,15 +12,15 @@ import (
 // the bracket. Only ASCII () [] {} nest; strings/comments are not skipped.
 func TestMatchBracketFindsPartner(t *testing.T) {
 	cases := []struct {
-		value          string
-		at             int // caret byte offset
+		value               string
+		at                  int // caret byte offset
 		wantOpen, wantClose int
-		wantOk         bool
+		wantOk              bool
 	}{
-		{`(abc)`, 4, 0, 4, true}, // caret right before ')'
-		{`(abc)`, 0, 0, 4, true}, // caret right before '('
-		{`[1,2]`, 4, 0, 4, true}, // caret right before ']'
-		{`{a:1}`, 5, 0, 4, true}, // caret right before '}'
+		{`(abc)`, 4, 0, 4, true},  // caret right before ')'
+		{`(abc)`, 0, 0, 4, true},  // caret right before '('
+		{`[1,2]`, 4, 0, 4, true},  // caret right before ']'
+		{`{a:1}`, 5, 0, 4, true},  // caret right before '}'
 		{`([{}])`, 6, 0, 5, true}, // nested, caret after last ')'
 		{`no brackets`, 5, 0, 0, false},
 		{`(unclosed`, 1, 0, 0, false},

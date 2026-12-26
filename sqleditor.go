@@ -99,17 +99,17 @@ func (m *model) sqlHighlightView(c ui.C) ui.Box {
 			// 让 CodeEditor 每帧读取编辑器当前的文本与光标：文本来自 Field 的
 			// editor，我们没有直接句柄，但 query.Text() 是它的快照。
 			snapshot := components.CodeEditorSnapshot{
-				Label:       tr("SQL 高亮视图"),
-				Value:       value,
-				Language:    "sql",
-				Highlight:   sqlHighlighter,
-				LineNumbers: true,
-				CurrentLine: true,
+				Label:         tr("SQL 高亮视图"),
+				Value:         value,
+				Language:      "sql",
+				Highlight:     sqlHighlighter,
+				LineNumbers:   true,
+				CurrentLine:   true,
 				MatchBrackets: true,
-				ReadOnly:    true,
-				FoldGutter:  len(blocks) > 0,
-				FoldedLines: folded,
-				FoldMarkers: markers,
+				ReadOnly:      true,
+				FoldGutter:    len(blocks) > 0,
+				FoldedLines:   folded,
+				FoldMarkers:   markers,
 			}
 			m.sqlView.Paint(d.Canvas, *d.Theme, d.Rect, snapshot)
 		})
