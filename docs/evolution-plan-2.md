@@ -14,7 +14,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | A | 落盘收口：格式债、分组提交、CI 门禁、文档快照、推送与 tag | 进行中（2026-12-26） |
-| B | 上游收口：dbcore 7 个 PR 合并与发版、删除宿主侧绕行、wire 级取消 | 待决策（需所有者合并） |
+| B | 上游收口：dbcore 7 个 PR 合并与发版、删除宿主侧绕行、wire 级取消 | 前置核对完成（2026-12-26：冲突矩阵 + 规则 3）；待所有者合并 |
 | C | 结构减负：拆 `app.go` / `cmd/viva-sqlplugin/main.go` / `BUILD.md`，杂项归位 | 未开始 |
 | D | 安全补齐：SSH 隧道主机密钥校验 | 未开始 |
 | E | viva 升级并删除 `viva-local/` | 触发式（等上游发布含 `c59034a9` 的 tag） |
@@ -76,9 +76,22 @@
 `remaining-gaps-analysis.md` 把 dbcore 列为「D 外部阻塞」，但仓库所有者与 vivastudio 是同一人——这是**所有者决策门**，不是外部依赖。
 
 **改动清单**
-- **B1** 合并顺序：#10（gofmt，让 main 的 CI 转绿）→ #7、#8（dm / mssql 驱动修复）→ #9（schema 上 wire）→ #12（CloseConn）→ #14（分页）→ #13（索引 / 外键元数据）。
+- **B1** 合并顺序（2026-12-26 在 `--shared` 临时克隆里用真实合并穷举 24 种顺序核实，原仓库未动）：
+  - `main` + #10 + #7 + #8 依次合并**全部干净**。
+  - **#9 与其余三个 wire PR 两两无冲突**，可紧接着合入。
+  - **#12 / #13 / #14 两两互斥**：不论先后，第二个必冲突；24 种顺序无一例外。
+  - 冲突**只在 `plugindriver/driver_test.go`**（1–2 处、45–83 行，各 PR 往同一处加测试用例）；
+    生产代码 `connproto.go` / `conndriver.go` 在所有组合下都能自动合并。解法二选一：逐个 rebase
+    并保留双方测试后合入，或把三者并为一个 PR。
 - **B1'** 每个 PR 补 `freeze-exception` 标注。#13 标题是 `feat`，需写明「不加会坏」：宿主目前只能靠私有 `viva.indexes` / `viva.foreignkeys` 通道绕行，第三方插件拿不到。
-- **B1''** 合并前核对规则 3：#9 / #12 / #13 / #14 都改 `plugindriver/connproto.go`，是否 bump 协议版本并更新 conformance suite。
+  附带一条评审意见：#13 让内核常量直接采用 `viva.*` 拼写（`MethodConnIndexes = "viva.indexes"`），
+  产品名进了 L1 的 wire 契约。合并前值得决定是保留，还是内核用中性名、宿主侧继续说 `viva.*`。
+- **B1''** ✅ 已核对（2026-12-26，读本地分支差异）。四个 wire PR 均**未**改 `plugindriver/proto.go` 的
+  `ProtocolVersion = 1`，也**均未**更新 conformance suite（套件在 `plugin-runtime/conformance/`，没有任何 PR 触及）。
+  - 不 bump 可以豁免：宿主要求 banner 版本严格相等（`plugindriver/driver.go:110`），bump 等于让所有已部署插件被拒；
+    四个改动都是加字段 / 加可选方法且带 `omitempty` 与 unknown-method 回退，是唯一兼容的做法。
+  - 「更新 conformance suite」这半句是实缺口：建议合并时给套件补三条用例——schema 透传（#9）、
+    `page` / `offset` 翻页（#14）、`closeConn` 优先于 `close`（#12）；或在 `DECISIONS` 里登记豁免。
 - **B2** 发版 v0.22.0（wire 加字段，走 minor）。
 - **B3** vivastudio 升级后按 [`upstream-dbcore-issues.md`](upstream-dbcore-issues.md) 的「移除条件」删三条绕行（Trino 分页尾部渲染、`catalogScope` 兜底、直发 `closeConn`）。宿主与插件同版本配对（`plugindriver.Banner`）不放松。
 - **B4** 宿主接上 `MethodConnCancel`（插件侧已实现、宿主零调用），收掉取消链最后一段。
@@ -170,7 +183,7 @@
 
 | # | 决策 | 卡住什么 |
 |---|---|---|
-| 1 | dbcore 7 个 PR 的合并与 `freeze-exception` 标注（#13 算修复还是特性） | 阶段 B 整段 |
+| 1 | dbcore 7 个 PR 的合并与 `freeze-exception` 标注（#13 算修复还是特性；#12 / #13 / #14 逐个 rebase 还是并成一个 PR；#13 的 `viva.*` 命名是否保留） | 阶段 B 整段 |
 | 2 | 工作区 D5 从 go1.27.4 升到 ≥ go1.27.5；插件 module brotli 升到 ≥ v1.2.7 | govulncheck 门禁转硬；本地构建产物的 4 个标准库漏洞 |
 | 3 | 代码签名：CI 打包用 `--no-sign`，未签名 exe 会触发 SmartScreen | 发布分发的信任 |
 | 4 | C4 i18n 资源化是否做 | 可选，不阻塞 |

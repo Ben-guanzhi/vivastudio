@@ -85,9 +85,14 @@
 
 ## 4. D 外部阻塞
 
+> **2026-12-26 更正**：下表第一行不是外部阻塞——dbcore 与 vivastudio 是同一所有者，7 个 PR 等的是
+> **所有者自己的合并决定**（决策门）。合并前置核对（冲突矩阵、规则 3、`freeze-exception` 标注）见
+> [`evolution-plan-2.md`](evolution-plan-2.md) §4：`main` + #10 + #7 + #8 + #9 可依次干净合入，
+> #12 / #13 / #14 两两冲突且冲突只在 `plugindriver/driver_test.go`。
+
 | 阻塞 | 证据 | 卡住什么 |
 |---|---|---|
-| dbcore 7 个 PR 全未合并 | GitHub API 2026-12-26：#7,#8,#9,#10,#12,#13,#14 均 open | 阶段 0 整段；schema 不透传；Trino 分页绕行；`closeConn` 直发；B3 第 3 段 |
+| dbcore 7 个 PR 全未合并（**所有者决策门**，见上方更正） | GitHub API 2026-12-26：#7,#8,#9,#10,#12,#13,#14 均 open | 阶段 0 整段；schema 不透传；Trino 分页绕行；`closeConn` 直发；B3 第 3 段 |
 | 新引擎深度（DB2/Firebird/H2、CH 深化） | 需 dbcore 驱动 | 非目标边界内可选 |
 | Viva 框架能力 | `gfx.Canvas` 无像素回读（导出走 SVG）；`ui.Field` 无多光标 | PNG 导出、编辑器多光标 |
 | 真机容器布防 | live 两类布防（env + `build/.ddl-live`、`build/.cross-sync-live` 标记，当前标记不存在 → 默认 SKIP，属预期）；`VIVASTUDIO_LIVE_CHANNELS=1` 通道类 2026-12-26 真机全绿 | `build/.ddl-live` 与 `build/.cross-sync-live` 两类 live；B3/B4 通道类已跑 |
