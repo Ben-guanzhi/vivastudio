@@ -424,6 +424,14 @@ func plugindriverConnectParams(p connProfile, password string) plugindriver.Conn
 	for k, v := range p.paramsMap() {
 		opts[k] = v
 	}
+	// 服务端侧执行归因（B2 残余）：用户未显式设置 application_name 时，
+	// 默认填 "vivastudio"，使会话页/服务器端进程列表能区分本客户端发起的连接。
+	// 用户显式设置的值永远优先，不覆盖。
+	if kernelKind(p.Kind) == "postgres" {
+		if _, ok := opts["application_name"]; !ok {
+			opts["application_name"] = "vivastudio"
+		}
+	}
 	return plugindriver.ConnectParams{
 		Name:     p.Name,
 		Host:     p.Host,

@@ -1775,3 +1775,24 @@ PR #646 已于 2026-12-22 以 `c59034a9` 合入上游 main(五项 PR 至此全�
 回退成 `LIMIT n OFFSET m` 会立刻以 `mismatched input 'OFFSET'` 失败。
 环境备注：WSL 空闲 60 秒即被 `vmIdleTimeout` 回收并连带杀掉 dockerd/容器，真机跑测前需在
 WSL 内留常驻进程（`nohup sleep 900`）钉住实例，否则 Trino JVM 反复重启撞进未就绪窗口。
+
+### 修复日志（2026-12-26 三）：B3 第 1 段真机长查询并发 + B4 剩余探针收口
+
+对应 `docs/evolution-plan.md` §3.2 与 `docs/remaining-gaps-analysis.md` §6 第 5 项。
+
+**改动文件**
+- 新增：`plugin_longquery_live_test.go`（`TestPluginLiveLongQueryDoesNotBlockMetadata`）。
+- 文档：`docs/dialect-facts.md` §8.4 追加 DM8/CH/Trino/MariaDB 事务探针真机证据与 fail-closed 结论；`docs/evolution-plan.md` §3.2 与 §4.1 已知限制回填；`docs/remaining-gaps-analysis.md` §0/§1/§6 状态同步。
+
+**测试数量变化**：净增 1 个 live 测试函数；无删除/改名。其余现有 live 测试全部保持绿。
+
+**验证（2026-12-26，本机 WSL 容器）**
+- `go build ./... && go vet ./...` 绿；`viva vet` 绿；插件 module `GOWORK=off go vet ./... && GOWORK=off go test -count=1 ./...` 绿。
+- `go test -count=1 -skip "<五个剪贴板测试>" ./...` 绿（33.636s）。
+- `VIVASTUDIO_LIVE_CHANNELS=1` 通道类真机全绿：`TestPluginLiveLongQueryDoesNotBlockMetadata` PG 16 / MySQL 8.4 / CH 24.8 **3/3 PASS**；同环境 `TestPluginLiveCloseOneKeepsSibling`、`TestPluginLiveBrowsePagingAndMetadata`、`TestPluginTrinoLivePagedBrowse`、`TestPluginLiveSQLExportReplayMSSQLOracleDM8` 全绿。
+- CH `sleep()` 单次上限 3000000 微秒，故长查询用 `sleepEachRow(0.3) FROM numbers(30) SETTINGS max_threads=1, max_block_size=10` 构造约 9s。
+
+**已知限制与未做清单**
+- MariaDB：本机未布防 MariaDB 容器/镜像，`events_transactions_current` 未在 MariaDB 上真机验证，仍按 fail-closed `txUnknown`（属环境，非代码欠账）。
+- 服务端语句终止：本验收仅断言宿主侧 ctx 取消与通道分离；服务端终止仍依赖上游 requestId 转发（B3 第 3 段 / D 桶）。
+- 插件线多引擎双事务并发（B4 剩余）与 `:memory:` SQLite / 桩驱动共享容器限制未动。

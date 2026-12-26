@@ -289,6 +289,17 @@ NULL 也真的存得下去：用同步形态建表后 `INSERT … VALUES (2, NUL
 所以导出会一路读到上限、同步永不结束。**边界：源表 ≤ 一页（1000 行）时一切正常**
 （30 行源表实测目标 30 行、文件 30 行）——这是它长期未被发现的原因。
 
+**剩余引擎真机探针（2026-12-26，WSL `docker exec`）**：这四款均无可靠的无状态服务端
+事务读回，`sessionProbes` 不放行，按铁律二返回 `txUnknown` + 显式错误（不是漏做）。
+| 引擎 | 实测证据（为什么没有可用探针） |
+|---|---|
+| DM8 20241022 | `V$TRANSACTION` / `V$SESSION` 不存在（`Invalid table or view name`），`V$IFUN` 里的 `SF_TRX_GET_TRXID` 在 SQL 中 `Member access unresolved`；`V$SESSIONS.TRX_ID` 即使 `AUTOCOMMIT ON` 的只读 SELECT 也会分配新值；`V$TRX` 对当前会话恒有一行（SELECT 自身即事务），其 `INS_CNT/UPD_CNT/DEL_CNT` 只在 DML 开启的事务中非零、提交后归零，无法区分只读事务与无事务 |
+| ClickHouse 24.8.14 | `BEGIN TRANSACTION` → `Code 48: Transactions are not supported (NOT_IMPLEMENTED)`；`system.functions` 无事务状态函数；引擎根本没有事务概念 |
+| Trino 476 | `BEGIN` → `SYNTAX_ERROR`（parser 期望 `START`/`COMMIT`/`ROLLBACK`）；无事务状态 API |
+| MariaDB | 本机未布防 MariaDB 容器（镜像未拉取），`events_transactions_current` 未在 MariaDB 上真机验证，不套用 MySQL 8.4 结论 |
+
+SQLite 用宿主本地 `InManualTx()`（`sqlite3_get_autocommit` 不存在、`PRAGMA transaction_list` 读到池化连接）。
+
 ## 9. 待验证（不许当事实用）
 - [x] ~~PostgreSQL / MySQL / SQL Server / Oracle 的会话视图与 kill 语句~~ → 见 §7 / §7.1（2026-12-17 实测）
 - [x] ~~ClickHouse（`system.processes`）与 Trino（`system.runtime.queries`）的会话视图与 kill~~
