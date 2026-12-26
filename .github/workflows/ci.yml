@@ -72,6 +72,22 @@ jobs:
         # 否则有人夹带一句无关改动，例外就悄悄不再「最小」而无人察觉。
         run: powershell -NoProfile -ExecutionPolicy Bypass -File check-viva-parity.ps1
 
+      # Until 2026-12-26 there was no gofmt step, and the debt came back within
+      # a week of the 12-19 cleanup: seven files, three of them already
+      # committed. Tracked files only — viva-local/ is a byte-for-byte copy of
+      # upstream and is guarded by the parity step instead. The checkout is LF
+      # (.gitattributes), so a non-empty list here is real debt, not a
+      # core.autocrlf artifact like on a Windows dev machine.
+      - name: Format
+        shell: bash
+        run: |
+          out="$(gofmt -l $(git ls-files -- '*.go' | grep -v '^viva-local/'))"
+          if [ -n "$out" ]; then
+            echo "::error::gofmt needed (run gofmt -w on these files):"
+            echo "$out"
+            exit 1
+          fi
+
       - name: Build
         run: go build ./...
 
@@ -118,6 +134,23 @@ jobs:
 
       - name: Race
         run: go test -race -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder" ./...
+
+      # ADVISORY on purpose (2026-12-26): a blocking gate would be red on day
+      # one for findings this repo cannot fix alone. go1.27.4's net/http and
+      # encoding/json carry GO-2026-7052 / 7051 / 7049 / 7038 (fixed in
+      # go1.27.5), and the workspace pins go1.27.4 by a human ruling (D5);
+      # the plugin module also pulls brotli v1.2.0 (GO-2026-6888, fixed in
+      # v1.2.7). Both modules always run, so one finding cannot hide the other.
+      # Remove `continue-on-error` once D5 moves to >= go1.27.5 and brotli is
+      # >= v1.2.7.
+      - name: Vulnerability scan (advisory)
+        shell: bash
+        run: |
+          rc=0
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./... || rc=1
+          ( cd cmd/viva-sqlplugin && GOWORK=off go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./... ) || rc=1
+          exit $rc
+        continue-on-error: true
 
       - name: Viva vet
         # 跑的是**上游** viva CLI 而非 ./viva-local：分叉按规则 1 保持最小，
