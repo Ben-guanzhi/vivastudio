@@ -43,8 +43,15 @@ func diagnoseConnectError(err error, kind string) connectDiagnosis {
 		return connectDiagnosis{Category: "ssh-hostkey",
 			Hint: tr("首次连接该 SSH 主机，请核对弹窗中的指纹后决定是否信任。")}
 	case errors.Is(err, errSSHHostKeyMismatch) || errors.Is(err, errSSHHostKeyRevoked):
+		// The way back is deleting a line, so the hint says where the file is.
+		hint := tr("SSH 主机密钥与 known_hosts 中已记录的不一致：拒绝连接以防中间人攻击；确认服务器换钥后先备份并移除 known_hosts 中对应旧行再重连。")
+		if path, perr := sshKnownHostsPath(); perr == nil {
+			hint += " (" + path + ")"
+		}
+		return connectDiagnosis{Category: "ssh-hostkey", Hint: hint}
+	case errors.Is(err, errSSHHostKeyUnreadable):
 		return connectDiagnosis{Category: "ssh-hostkey",
-			Hint: tr("SSH 主机密钥与 known_hosts 中已记录的不一致：拒绝连接以防中间人攻击；确认服务器换钥后先备份并移除 known_hosts 中对应旧行再重连。")}
+			Hint: tr("known_hosts 无法读取或格式有误，为安全起见不发起连接：请修正该文件（OpenSSH 格式，每行一台主机）后重试。")}
 	case containsAny(text, "no such host", "name or service not known", "unknown host", "dns", "lookup "):
 		return connectDiagnosis{Category: "host",
 			Hint: tr("主机名无法解析：检查「主机」是否拼写正确，或 DNS 是否可用。")}

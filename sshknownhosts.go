@@ -18,6 +18,8 @@ package main
 //   - Reject: nothing is written and nothing is re-armed, so no password, key
 //     or agent signature is ever sent to that host.
 //   - Key mismatch / @revoked: hard failure — never offered for acceptance.
+//   - Unreadable pin file: the tunnel is not started, so nothing is dialed
+//     against a host no pin can vouch for.
 
 import (
 	"errors"
@@ -36,8 +38,9 @@ import (
 const sshKnownHostsFile = "known_hosts"
 
 var (
-	errSSHHostKeyMismatch = errors.New("SSH host key mismatch (known_hosts)")
-	errSSHHostKeyRevoked  = errors.New("SSH host key revoked (known_hosts @revoked)")
+	errSSHHostKeyMismatch   = errors.New("SSH host key mismatch (known_hosts)")
+	errSSHHostKeyRevoked    = errors.New("SSH host key revoked (known_hosts @revoked)")
+	errSSHHostKeyUnreadable = errors.New("SSH known_hosts unreadable")
 )
 
 // sshHostKeyPromptError carries the first-use fingerprint a user must approve,
@@ -87,13 +90,18 @@ func sshHostKeyCallback(acceptHook func(address string, key ssh.PublicKey) error
 	if err := ensureKnownHostsFile(path); err != nil {
 		return nil, err
 	}
+	// Parse it once before the dial as well: a pin file nobody can read stops
+	// the tunnel here, not after a handshake with a host no pin can vouch for.
+	if _, err := knownhosts.New(path); err != nil {
+		return nil, unreadableKnownHosts(path, err)
+	}
 	// Re-read the file on every call: prompt-accept appends a line between
 	// attempts and the retry must see it, and an operator editing the file by
 	// hand should not need a restart.
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		cb, err := knownhosts.New(path)
 		if err != nil {
-			return fmt.Errorf(tr("known_hosts 读取失败：%w"), err)
+			return unreadableKnownHosts(path, err)
 		}
 		err = cb(hostname, remote, key)
 		if err == nil {
@@ -118,9 +126,36 @@ func sshHostKeyCallback(acceptHook func(address string, key ssh.PublicKey) error
 			}
 		default:
 			// Key mismatch or other knownhosts failure: fail closed.
-			return fmt.Errorf("%w (%s)：%v", errSSHHostKeyMismatch, normalizeHostKeyAddr(hostname, remote), err)
+			return fmt.Errorf("%w (%s)：%s", errSSHHostKeyMismatch, normalizeHostKeyAddr(hostname, remote), hostKeyMismatchDetail(err, key))
 		}
 	}, nil
+}
+
+// unreadableKnownHosts is the failure for a pin file that cannot be read or
+// parsed. A pin list nobody can check is not verification, so the tunnel is
+// not started.
+func unreadableKnownHosts(path string, err error) error {
+	return fmt.Errorf("%w (%s): %w", errSSHHostKeyUnreadable, path, err)
+}
+
+// hostKeyMismatchDetail names the key on file and the key the server offered,
+// so a person can tell a reinstalled bastion from an interception by checking
+// both against what the administrator published.
+func hostKeyMismatchDetail(err error, offered ssh.PublicKey) string {
+	var keyErr *knownhosts.KeyError
+	if !errors.As(err, &keyErr) || len(keyErr.Want) == 0 || offered == nil {
+		return err.Error()
+	}
+	var pinned []string
+	for _, want := range keyErr.Want {
+		if want.Key != nil {
+			pinned = append(pinned, ssh.FingerprintSHA256(want.Key))
+		}
+	}
+	if len(pinned) == 0 {
+		return err.Error()
+	}
+	return fmt.Sprintf(tr("记录的指纹是 %s，服务器现在提供的是 %s"), strings.Join(pinned, ", "), ssh.FingerprintSHA256(offered))
 }
 
 // normalizeHostKeyAddr returns a host:port string usable both for display and
