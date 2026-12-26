@@ -82,6 +82,13 @@ func translationCoverageFiles() []string {
 		"sessions_ui.go", "transfer_ui.go", "kv_ui.go", "tree.go", "ddlgen.go", "findbar_ui.go", "monitor_ui.go",
 		"isolation.go", "partition_ui.go", "buildinfo.go", "exportlimit.go", "gridpaste.go", "mockdata.go", "mock_ui.go", "grants_tab.go", "maintenance.go", "plan_cmp.go", "plan_diff.go", "vqb_ui.go", "ai.go", "ai_ui.go", "blob_ui.go", "blobhex.go", "create_table_ui.go", "erforce.go", "databases.go", "databases_ui.go", "plugincatalog.go", "plugindl.go", "plugindl_ui.go", "sslcert_test.go", "exportcolumns.go", "blobimage.go", "connectdiag.go", "vqbcanvas.go", "vqbcanvas_ui.go", "aiprovider.go", "exportqueue.go", "tasks_ui.go", "renametable.go", "renametable_ui.go", "driverparams.go", "driverparams_ui.go", "sqldiag.go", "semanticcomplete.go", "syncdb.go", "syncdb_ui.go", "gridbind.go", "sqlexport.go", "diagnostics.go",
 		"plugintrust.go", "capabilities.go",
+		// 2026-12-26：app.go 按域拆成 15 个文件（evolution-plan-2 C1）。这份清单是
+		// 包含式的：新文件不登记，搬进去的文案就掉出门禁的视野，而测试照样是绿的——
+		// 拆分当时实测过，未登记的 14 个带文案文件让这条检查「无感通过」。
+		"app_effects.go", "app_model.go", "app_init.go", "app_adopt.go",
+		"app_connect.go", "app_console.go", "app_run.go", "app_browse.go",
+		"app_grid.go", "app_datatools.go", "app_kv.go", "app_sessions.go",
+		"app_complete.go", "app_io.go", "app_prefs.go",
 		// 市场专项：信任包与签名链的错误文案同样上屏（m.plugErr / toast），
 		// 它们此前不在覆盖清单里——登记一条文案而不登记文件，下次改文案仍会漏。
 		"plugincatalog_attestation.go", "plugincatalog_signature.go",
