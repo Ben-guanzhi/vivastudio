@@ -289,8 +289,32 @@ NULL 也真的存得下去：用同步形态建表后 `INSERT … VALUES (2, NUL
 所以导出会一路读到上限、同步永不结束。**边界：源表 ≤ 一页（1000 行）时一切正常**
 （30 行源表实测目标 30 行、文件 30 行）——这是它长期未被发现的原因。
 
+## 8.3 DuckDB 能力探针（2026-12-26，本地文件真机）
+
+本地 `build\` 下 DuckDB 文件经插件进程（`build/vivastudio-sqlplugin.exe;duckdb`）真机探测，读回验证：
+
+| 事实 | 实测回执 |
+|---|---|
+| 注释 | `COMMENT ON TABLE t IS 'probe'` / `COMMENT ON COLUMN t.id IS 'probe-id'` 均 OK；`SELECT table_name, comment FROM duckdb_tables()` 读回 `probe`，`duckdb_columns()` 读回 `probe-id` |
+| 维护 | `ANALYZE t`、`VACUUM`、`TRUNCATE TABLE t` 均 OK；`TRUNCATE` 前 `count(*)=2`、后读回 `0` |
+| 不支持 | `REINDEX` → `Parser Error: syntax error at or near "REINDEX"`；`ALTER TABLE t ADD CONSTRAINT ck CHECK (...)` → `Not implemented Error: No support for that ALTER TABLE option yet!`；`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;` / `SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL ...` → `Parser Error`；`viva.servervars` → `ErrNotSupported` |
+| 结论 | `capabilities.go` 的 `duckdb` 行仅置 `Comment` 与 `Maintenance`；`comment.go` 与 `maintenance.go` 按此接线（ANALYZE/VACUUM/TRUNCATE，不含 REINDEX）；`sessionListSQL` 仍返回不支持（不建模会话，见 §7 行 177） |
+
+## 8.4 服务端事务状态探针（2026-12-26，docker exec 真机验证）
+
+探针必须经主事务同一后端执行（宿主 `c.execOne` → 插件 `s.txOf(connID)`），不能用
+`metaExecute`（独立元数据 slot 不在事务内）。
+
+| 引擎 | 可用探针 | 真机证据 | 不可用（实测排除） |
+|---|---|---|---|
+| PostgreSQL 16.15 | `SELECT pg_current_xact_id_if_assigned()::text`，非空=`txActive`、NULL=`txIdle` | `BEGIN; INSERT` 后返回 `808`；`COMMIT` 后 NULL | `pg_stat_activity.state` 恒 `active`，不能作事务证据 |
+| MySQL 8.4 | `SELECT COUNT(*) FROM performance_schema.events_transactions_current WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND STATE = 'ACTIVE'`，1=`txActive`、0=`txIdle` | `START TRANSACTION` 后 `1`；`COMMIT` 后 `0` | `@@in_transaction` 不存在；`information_schema.innodb_trx` 在无写入事务中恒 `0` |
+| Oracle 26ai (FREE) | `SELECT COUNT(*) FROM v$transaction t JOIN v$session s ON t.ses_addr = s.saddr WHERE s.audsid = SYS_CONTEXT('USERENV','SESSIONID')`，1=`txActive`、0=`txIdle` | 普通用户 `system`：`CREATE/INSERT` 后 `1`；`ROLLBACK` 后 `0`（`SYSDBA` 下同样成立） | 需对 `v$transaction`/`v$session` 有读权限（`system` 已验证） |
+| SQL Server 2022 | `SELECT @@TRANCOUNT`，>0=`txActive`、0=`txIdle` | `BEGIN TRAN` → `1`；`COMMIT` → `0` | — |
+
 **剩余引擎真机探针（2026-12-26，WSL `docker exec`）**：这四款均无可靠的无状态服务端
 事务读回，`sessionProbes` 不放行，按铁律二返回 `txUnknown` + 显式错误（不是漏做）。
+
 | 引擎 | 实测证据（为什么没有可用探针） |
 |---|---|
 | DM8 20241022 | `V$TRANSACTION` / `V$SESSION` 不存在（`Invalid table or view name`），`V$IFUN` 里的 `SF_TRX_GET_TRXID` 在 SQL 中 `Member access unresolved`；`V$SESSIONS.TRX_ID` 即使 `AUTOCOMMIT ON` 的只读 SELECT 也会分配新值；`V$TRX` 对当前会话恒有一行（SELECT 自身即事务），其 `INS_CNT/UPD_CNT/DEL_CNT` 只在 DML 开启的事务中非零、提交后归零，无法区分只读事务与无事务 |

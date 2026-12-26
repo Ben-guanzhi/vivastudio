@@ -14,6 +14,7 @@ VivaStudio 是"**核心只内置 SQLite 与 Redis，其余引擎一律走进程�
 - **SSH 隧道**：连接对话框勾选"SSH 隧道"，支持密码/私钥认证；隧道在主程序进程内，插件只看到本地转发端口。
 - **行级增删**：数据页页脚"＋ 行 / － 行"；INSERT/DELETE 走写保护 guard 路径。
 - **事务控制**：工具栏"自动提交/手动提交"切换（每连接独立）；手动模式第一条语句自动开事务，提交/回滚按钮随时可用；状态栏显示未提交事务。
+- **控制台会话隔离（阶段 4）**：SQL 控制台默认 Multi 独立会话（每个控制台首次执行时惰性打开独立服务端会话，事务与执行互不阻塞、互不回滚对方工作）；工具栏「会话: Multi / Single」可切为共享主会话的 Single 模式（切换会持久化为默认模式，MySQL/Oracle/DM 系提示 DDL 隐式提交风险）；提交/回滚作用于当前控制台的有效会话；无法本地确认服务端事务状态的插件会话显示「事务状态: 未知」。
 - **元数据树**：表分支下懒加载索引/外键/触发器分组，schema 分支下懒加载序列/过程与函数；触发器/过程/视图右键"查看源码"。
 - **CSV 导入**：数据页页脚"导入 CSV"；列名匹配、缺表自动建（全 TEXT）、分块多行 INSERT、整个导入单事务原子完成。
 
@@ -1775,6 +1776,59 @@ PR #646 已于 2026-12-22 以 `c59034a9` 合入上游 main(五项 PR 至此全�
 回退成 `LIMIT n OFFSET m` 会立刻以 `mismatched input 'OFFSET'` 失败。
 环境备注：WSL 空闲 60 秒即被 `vmIdleTimeout` 回收并连带杀掉 dockerd/容器，真机跑测前需在
 WSL 内留常驻进程（`nohup sleep 900`）钉住实例，否则 Trino JVM 反复重启撞进未就绪窗口。
+
+## 修复日志（2026-12-26）：并行低风险清单四项落地（统一任务面板 / 方言边界 AST 门禁 / 诊断安全事实 / AI 边界测试）
+
+对应 `docs/evolution-plan.md` §6 实施记录（§6.1）。
+
+**改动文件**
+- 新增：`taskprogress.go`（跨 worker 进度单元 + context 传递）、`tasks_ui.go`（统一后台任务面板，取代 `exporttasks_ui.go`）、`diagnostics.go`（关于页诊断段）、`tasks_test.go`、`diagnostics_test.go`、`ai_boundary_test.go`、`dialectguard_test.go`。
+- 修改：`app.go`（任务面板字段/进度/取消、导出队列 onChange）、`page.go`（面板调用 + 关于页诊断段）、`layout.go`（菜单「后台任务…」）、`exportqueue.go`（onChange 唤醒）、`db.go`（`SELECT @@sql_mode` 探测改为调 `noBackslashEscapesProbeSQL`；CSV 分块写循环加取消检查与进度上报）、`sqlexport.go`（新增 `noBackslashEscapesProbeSQL`，方言事实归位）、`syncdb.go`（同步页进度）、`syncdb_ui.go`（`cancelSync` 清零 `syncKey`，修掉取消后下一帧重启的缺陷；arm 时重置进度）、`multiexport.go`（表间取消 + 进度总数）、`i18n_extra.go`（新增界面文案英文）、`i18n_coverage_test.go`（覆盖清单 `exporttasks_ui.go` → `tasks_ui.go`、补 `diagnostics.go`）。
+- 文档：`docs/evolution-plan.md` §6.1、`docs/architecture-studies.md` 行 287。
+- 删除：`exporttasks_ui.go`（被 `tasks_ui.go` 取代）。
+
+**测试数量变化**：净增 17 个测试函数（`tasks_test.go` 5、`diagnostics_test.go` 5、`ai_boundary_test.go` 5、`dialectguard_test.go` 2），无删除/改名。
+
+**验证（2026-12-26，本机）**
+- `go build ./... && go vet ./...` 绿。
+- `go run github.com/vivaui/viva/cmd/viva@v0.6.5 vet .` 绿。
+- `go test -count=1 -skip "TestCopyTableName|TestCopySelectedRowOnly|TestCopyResultAsClipboard|TestCopyResultAsKinds|TestSortThenCopyMatchesDisplayOrder" ./...` 绿（`ok 87.783s`；首轮偶发 `TestSessionsPaneShowsStates` 超时，单跑与复跑均绿，属并发负载下的 settle 超时）。
+- `(cd cmd/viva-sqlplugin && GOWORK=off go vet ./... && GOWORK=off go test -count=1 ./...)` 绿（`ok 0.238s`）。
+- 方言门禁反证：临时在根目录加 `zz_boundary_violation.go`（`if kernelKind(p.Kind)=="mysql" { return "SELECT @@sql_mode" }`）→ `TestDialectBoundaryInCommonLayer` 红并指向该文件第 4 行；删文件后绿。
+- 真机 SQLite 取消证据（`tasks_test.go`）：500 行传输在首个 200 行块后取消 → 目标表 0 行（事务回滚）、`dst`/`sibling`/`src` 三条连接仍可 `SELECT 1`；同步中途取消与多表导出在表间取消同样验证。
+
+**已知限制与未做清单**
+- 上游 `viva vet` 检查固定、不接受项目自定义规则（`viva-local/` 是上游镜像，parity 门禁钉住）；方言边界门禁以同一条 CI 的 `go test` AST 检查实现，不是 `viva vet` 子命令。
+- 任务面板进度按行/表计数；导出队列单个任务在序列化阶段无中间进度（序列化是一次调用），仅在状态变化（入队/开始/结束）时重绘。
+- 诊断只读活动连接与目录缓存，不探测服务器实时能力；能力结论来自 `capabilities.go` 的已实测表。
+- AI 边界仅补测试，未改 `ai_ui.go` 行为；多轮助手/Pi 树形会话未做。
+
+## 修复日志（2026-12-26 二）：阶段 2.1/2.2 收口与阶段 3 宿主/插件线（用途传播 · catalog generation 联动 · 版本化 metadata slot · 按运行代取消）
+
+对应 `docs/evolution-plan.md` §2.3/3.1 与 `docs/architecture-studies.md` 行 283/284/286。
+
+**改动文件**
+- `app.go`：导入/传输/同步/多表导出 effect ctx 挂 `appExec(purposeImport/purposeSync/purposeExport)`；`queryCancels` 按运行代登记/清理，`cancelQuery` 仅取消运行代 context（保留连接 scope）；`applyRunOutcome`/`adoptConsoleOutcome` 显式报告「已取消」并 drain `execRecorder`；目录加载后用 `catalogGeneration(schemas)` 对比并 `conn.setCatalogVersion(gen)`，连接建立时继承当前 generation。
+- `execcontext.go`：新增 `purposeImport`。
+- `db.go`：`Close()` 先发 `viva.closeSlot` 关已开的元数据 slot，再发 `closeConn` 关主连接（不碰进程级 `close`）。
+- `metaslot.go`：`viva.openSlot` 带 `catalogVersion`；`setCatalogVersion` 检测版本变化并标记 slot 陈旧；`metadata()` 用 `viva.closeSlot` 退休旧 slot 后重开；`retireMetaSlot` 备用。
+- `cmd/viva-sqlplugin/main.go`：`server.catalogVersions` 记录 slot 版本，版本变化时退休旧 slot、重开新 driver；新增 `viva.closeSlot`（仅允许 `:meta` 后缀，拒绝关闭主连接）；`closeConn` 与 `MethodClose` 同步清理版本表。
+- `bundled_plugin_e2e_test.go`：真插件进程验同版复用、换版退休、`viva.closeSlot` 拒绝主连接 ID、关闭后重开、主连接关闭带走 slot。
+- `metaslot_catalog_test.go`（新增 4 项）：凭据无关性/结构敏感 generation、host 版本状态机、按运行代取消不取消连接 scope、取消文案读回。
+- 文档：`docs/evolution-plan.md` §2.3/3.1、`docs/architecture-studies.md` 三行状态。
+
+**测试数量变化**：净增 4 个测试函数（`metaslot_catalog_test.go` 4），另扩展 `TestBundledPluginMetadataSlotContract` 断言；无删除/改名。
+
+**验证（2026-12-26，本机）**
+- `go build ./... && go vet ./...` 绿；`viva vet` 绿；插件 module `GOWORK=off go vet ./... && GOWORK=off go test -count=1 ./...` 绿（54.258s）。
+- `go test -count=1 -skip "<五个剪贴板测试>" ./...` 绿（49.219s），含 `TestBundledPluginMetadataSlotContract` 真插件进程 10.36s。
+- 插件二进制 `build/vivastudio-sqlplugin.exe` 已按当前源码重建，`pluginArtifactStale()` 不触发。
+
+**已知限制与未做清单**
+- 阶段 2.2 的 generation 是目录内容哈希（本地可比对、凭据无关），不是服务端 `global_schema_version`；跨 12 引擎无统一版本 API，未引入中心版本协调。
+- 阶段 3 双通道已在宿主+插件线实现，但 PG/MySQL/ClickHouse 真机长查询 + 目录并发验收需服务端，`VIVASTUDIO_LIVE_CHANNELS` 未布防，未做真机对照。
+- 上游 `dbcore@v0.21.0` 的 `abandonNotify` 仍只发 `connId` 不发 `requestId`，插件侧 `MethodConnCancel` 的 `requestId` 取消路径在真机 abandoned 场景下不会命中；本次按运行代取消只覆盖宿主侧 ctx，未改上游协议。
+- 阶段 4（窗口级会话与事务绑定）仍未实现（Multi/Single 两档已落地，Dual 与多引擎服务端事务探针未做）。
 
 ### 修复日志（2026-12-26 三）：B3 第 1 段真机长查询并发 + B4 剩余探针收口
 

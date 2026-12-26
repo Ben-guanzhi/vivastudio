@@ -298,6 +298,8 @@
 ⁴ （已消除，见 ⁶）DM8 此前未接线的真实原因不是"方言不兼容"，而是**视图名差一个字母**：DM 用 `v$sessions`（复数）与 `v$lock`，不是 Oracle 的 `v$session`。
 ⁵ （已消除，见 ⁶）DM8 的隔离级别此前未验证，现已在真实服务器验证。
 ⁶ **DM8 全能力接线，逐项在真实 DM8（20241022 容器）验证**：会话 `v$sessions`（SESS_ID/SESS_SEQ/USER_NAME/STATE…），kill 用 `CALL SP_CLOSE_SESSION(id)`（验证过 `ALTER SYSTEM KILL SESSION` 不是 DM 语法）；锁 `v$lock`（TRX_ID/LTYPE/LMODE/BLOCKED）；CHECK 用 `ALL_CONSTRAINTS` 的 CONSTRAINT_NAME/SEARCH_CONDITION（与 Oracle 同构，实测返回 `CK_AGE / AGE > 0`）；分区**目录** `USER_TAB_PARTITIONS` 可读，分区数据用 `SELECT ... FROM t PARTITION (p)` 读取（实测返回该分区行；DM 拒绝带引号的分区名，界面用裸名且校验为安全标识符）；监控由插件直读 `v$sysstat`（NAME/STAT_VAL）与 `v$parameter`（VALUE/DEFAULT_VALUE/DESCRIPTION），指标卡用真实变量名（session alloc count、transaction commit count 等）；隔离级别 `SET TRANSACTION ISOLATION LEVEL READ COMMITTED` 被服务器接受。DM 内核驱动没有 ExtraMetadataReader，CHECK/分区由插件进程直读目录并映射（`cmd/viva-sqlplugin/main.go`）。8 个 live 测试见 `dm_live_test.go`（设 `VIVASTUDIO_PLUGIN_DM` 后跑）；八项均在真机通过。
+⁷ ClickHouse / Trino 的会话视图与 kill 于 2026-12-17 真机探测并接入（`system.processes` / `system.runtime.queries`，后者必须过滤 `state`；详见 `docs/dialect-facts.md:176`）；两者不建模锁、监控变量、隔离级别与注释/CHECK/分区浏览配方。
+⁸ DuckDB 于 2026-12-26 以本地文件真机探针核验：`COMMENT ON TABLE/COLUMN` 成功并经 `duckdb_tables()` / `duckdb_columns()` 读回；`ANALYZE` / `VACUUM` / `TRUNCATE TABLE` 成功（`TRUNCATE` 后 `count(*)` 读回 0）；`ALTER TABLE ... ADD CONSTRAINT ... CHECK`、`SET TRANSACTION ISOLATION LEVEL`、`REINDEX` 均被 DuckDB 拒绝，故这四格保持 —。MongoDB 为文档引擎，目录只读（`docs/dialect-facts.md:177,225`），全部能力格为 —。
 
 **这张矩阵是后续接新引擎的检查清单**：新引擎落地时，逐列补齐即可，缺哪列就显示哪列的说明。
 

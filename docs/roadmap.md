@@ -385,6 +385,26 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
 
 ## 新发现待归位
 
+- **2026-12-26 架构研读对照盘点发现（详表与验收见 `docs/remaining-gaps-analysis.md`）**：
+  - **第 1 项（当日已收口）**：`architecture-studies.md:37,57,67,81,285` 与 `sessions_ui.go:6,17,21`
+    注释/表格把已落地的能力表、执行溯源、统一任务面板、DM8 会话/锁误写为「储备项/未接线」，
+    已修正为当前事实。
+  - **B2 执行用途无运行期消费者（2026-12-26 已收口）**：所有 DB effect 均挂 `WithExecContext`；
+    `ExecContextFrom` 在运行面板显示用途徽标（`evolution-plan.md` §2.1.1）；残余仅服务端
+    自动归因未做。
+  - **B3 取消链残留**：browse 翻页不注册 `queryCancels` 且无停止按钮、`cancelQuery` 空表兜底
+    `target.cancel()` 取消连接 scope —— **两项 2026-12-26 已修**（`evolution-plan.md` §6.2）；
+    宿主从不调用 `MethodConnCancel`，插件侧 `requestId` 精确取消 handler 不可达（上游
+    `abandonNotify` 只发 connId，仍待上游 PR）。
+  - **B4 死代码与重复逻辑**：`probeTxState`、`ddlImplicitCommitNote` 已接线并纳入
+    `sessionscope.go` i18n 门禁（2026-12-26，`evolution-plan.md` §4.1）；DDL 隐式提交
+    内联副本已消除；`sessionRegistry.get` 保留供测试与注册一致性使用。
+    **Dual 档已落地**；服务端探针仍待真机容器可达。
+  - **B6 i18n 覆盖清单缺口（2026-12-26 已核销）**：`sessionscope.go` 入清单且串走 `tr()`；
+    `aifix.go` 中文为 LLM prompt 模板非 UI 文案，不纳入门禁。
+  - **B1 维护表键拼写不一致（随第 2 项一并核修）**：`maintenance.go:107` TRUNCATE 的 `Engines` 写
+    `"postgresql"`，而 `maintenanceActions` 用 `kernelKind`（postgres）查表，该键永不命中。
+
 - ~~**本地副本仍在用被上游驳回的 `SingleLine` 方案，客户端带病上线**~~ → **2026-12-21 已迁移为
   `EnterRouting`，本条关闭**：`viva-local/` 副本与客户端 `layout.go` 全部改用 `EnterRouting`
   （textarea 命中恒多行，仅把 Return 路由给应用），`SingleLine` 已从副本与客户端删除；
