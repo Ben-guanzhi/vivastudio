@@ -38,7 +38,7 @@ const (
 // added. Lower an entry when the file shrinks; never raise one.
 var legacyMax = map[string]int{
 	"db.go":   2457,
-	"page.go": 1855,
+	"page.go": 1575,
 	"tree.go": 1256,
 }
 

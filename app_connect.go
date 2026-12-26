@@ -278,6 +278,10 @@ func (m *model) saveAndConnect() {
 			p.ProxyType, p.ProxyHost, p.ProxyPort, p.ProxyUser = "", "", 0, ""
 		}
 	}
+	if !sslModeAllowed(p.Kind, p.SSLMode) {
+		m.dialogErr = "此引擎不支持该 SSL 模式"
+		return
+	}
 	if m.editIndex >= 0 && m.editIndex < len(m.profiles) {
 		old := m.profiles[m.editIndex].Name
 		if old != p.Name {
@@ -358,6 +362,11 @@ func (m *model) testConnection() {
 	if m.testing {
 		return
 	}
+	if !sslModeAllowed(m.editing.Kind, m.editing.SSLMode) {
+		m.dialogErr = "此引擎不支持该 SSL 模式"
+		m.requestRepaint()
+		return
+	}
 	// The dialog edits the ports as TEXT (m.portText and friends) while the
 	// profile keeps numbers. Save normalizes them; the probe must do the same,
 	// or "test connection" runs with the port the profile had BEFORE the user
@@ -435,8 +444,11 @@ func (m *model) validateForm() string {
 	if p.Port < 1 || p.Port > 65535 {
 		return "端口必须是 1..65535 的数字"
 	}
-	if strings.TrimSpace(p.User) == "" {
+	if strings.TrimSpace(p.User) == "" && !connFieldsFor(p.Kind).UserEmpty {
 		return "用户名必填"
+	}
+	if !sslModeAllowed(p.Kind, p.SSLMode) {
+		return "此引擎不支持该 SSL 模式"
 	}
 	return ""
 }

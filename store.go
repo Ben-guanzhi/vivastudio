@@ -246,6 +246,17 @@ func specFor(p connProfile, password string) dbcore.ConnSpec {
 	if spec.Kind == dbcore.KindSQLite {
 		spec.File = p.File
 	}
+	// Redis's driver reads Params["db"] for the logical database index and
+	// ignores ConnSpec.Database (dbcore/redis/spec.go Options). Bridge the
+	// dialog's Database box into "db" unless the user set db= explicitly.
+	if spec.Kind == dbcore.KindRedis && strings.TrimSpace(spec.Database) != "" {
+		if _, explicit := spec.Params["db"]; !explicit {
+			if spec.Params == nil {
+				spec.Params = map[string]string{}
+			}
+			spec.Params["db"] = strings.TrimSpace(spec.Database)
+		}
+	}
 	return spec
 }
 

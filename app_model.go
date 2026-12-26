@@ -22,14 +22,16 @@ import (
 // model is everything the window shows. The page reads it; clicks and bound
 // controls write into it where they are declared.
 type model struct {
-	settings   settings
-	profiles   []connProfile
-	pluginErrs []string
-	editIndex  int         // -1 = new profile
-	editing    connProfile // the connection dialog's fields
-	portText   string      // dialog port, edited as text
-	editOpen   bool
-	password   string // dialog password field (string-bound)
+	settings    settings
+	profiles    []connProfile
+	pluginErrs  []string
+	editIndex   int         // -1 = new profile
+	editing     connProfile // the connection dialog's fields
+	dlgKindPrev string      // last-rendered engine kind, so switching kind resets an invalid SSL mode
+
+	portText string // dialog port, edited as text
+	editOpen bool
+	password string // dialog password field (string-bound)
 	// sshPassword is the dialog's SSH-bastion password (string-bound, stored
 	// under "<name>:ssh" in the secret store).
 	sshPassword string

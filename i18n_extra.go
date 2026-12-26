@@ -441,6 +441,7 @@ func init() {
 	add("主机地址必填", "Host address is required")
 	add("端口必须是 1..65535 的数字", "Port must be a number in 1..65535")
 	add("用户名必填", "User name is required")
+	add("此引擎不支持该 SSL 模式", "This engine does not support the selected SSL mode")
 	add("同名连接已存在", "A connection with this name already exists")
 	add("连接成功", "Connected successfully")
 	add("连接后可浏览表。", "Tables can be browsed after connecting.")

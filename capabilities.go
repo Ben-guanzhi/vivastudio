@@ -22,7 +22,10 @@ package main
 // "Not supported" is explicit (false / "unsupported"), never an empty list
 // masquerading as "there are none" (CLAUDE.md iron rule 2).
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // capability is one named ability of a database engine.
 type capability string
@@ -171,6 +174,93 @@ func normalizeKind(engine string) string {
 // no capability is assumed without evidence.
 func capabilitiesFor(engine string) engineCapabilities {
 	return engineCapabilityTable[normalizeKind(engine)]
+}
+
+// connFieldCapabilities describes which connection-dialog fields a driver
+// actually consumes, and which SSL modes it accepts. Values come from
+// dbcore's DSN builders and option builders, not from a global list:
+//   - SSL: DM's normalizeSSLMode is dead code and its DSN never reads SSLMode;
+//     ClickHouse, Trino, Mongo and Redis collapse every non-"disable" value
+//     to TLS on; MySQL only registers "preferred" (not "prefer") as a named
+//     TLS mode; Oracle's oracledsn only checks require / verify-full.
+//   - SSLCert: only postgres/spec.go (sslcert/sslkey/sslrootcert) and
+//     mysql/tls.go read the client-certificate trio.
+//   - Database: the profile's Database field reaches the DSN (or the
+//     native db index for Redis via specFor). For Redis the driver reads
+//     Params["db"] and ignores ConnSpec.Database unless specFor bridges it.
+//
+// Unknown engines get the zero value: no field is offered without evidence.
+type connFieldCapabilities struct {
+	SSL       bool
+	SSLModes  []string // explicit modes besides "" (driver default)
+	SSLCert   bool
+	Database  bool
+	UserEmpty bool // an empty username is valid (e.g. Redis's default ACL user)
+	// Tunnel is true when openPlugin's SSH/proxy chain wraps the dial.
+	// Builtin Redis opens via openBuiltin -> dbcore.Open, which never reads
+	// SSHEnabled or ProxyType.
+	Tunnel bool
+}
+
+var connFieldTable = map[string]connFieldCapabilities{
+	"postgres":   {SSL: true, SSLModes: []string{"disable", "prefer", "require", "verify-ca", "verify-full"}, SSLCert: true, Database: true, Tunnel: true},
+	"mysql":      {SSL: true, SSLModes: []string{"disable", "require", "verify-ca", "verify-full"}, SSLCert: true, Database: true, Tunnel: true},
+	"mssql":      {SSL: true, SSLModes: []string{"disable", "require", "verify-ca", "verify-full"}, Database: true, Tunnel: true},
+	"oracle":     {SSL: true, SSLModes: []string{"disable", "require", "verify-full"}, Database: true, Tunnel: true},
+	"clickhouse": {SSL: true, SSLModes: []string{"disable", "require"}, Database: true, UserEmpty: true, Tunnel: true},
+	"trino":      {SSL: true, SSLModes: []string{"disable", "require"}, Database: true, UserEmpty: true, Tunnel: true},
+	"mongo":      {SSL: true, SSLModes: []string{"disable", "require"}, Database: true, UserEmpty: true, Tunnel: true},
+	"redis":      {SSL: true, SSLModes: []string{"disable", "require", "verify-ca", "verify-full"}, Database: true, UserEmpty: true},
+	"dm":         {Database: true, Tunnel: true},
+	"sqlite":     {UserEmpty: true},
+	"duckdb":     {UserEmpty: true},
+}
+
+func connFieldsFor(engine string) connFieldCapabilities {
+	return connFieldTable[normalizeKind(engine)]
+}
+
+// sslModesFor returns the SSL mode choices for the dialog's dropdown. An
+// engine without SSL returns nil so the caller hides the row entirely.
+func sslModesFor(engine string) []string {
+	cf := connFieldsFor(engine)
+	if !cf.SSL {
+		return nil
+	}
+	out := make([]string, 0, len(cf.SSLModes)+1)
+	out = append(out, "")
+	return append(out, cf.SSLModes...)
+}
+
+// sslModeAllowed reports whether mode (or driver default "") is one the
+// engine's driver consumes. A hidden SSL row (DM) accepts only "" so a stale
+// mode saved before the switch cannot silently ride along.
+func sslModeAllowed(engine, mode string) bool {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return true // driver default is always allowed
+	}
+	for _, m := range sslModesFor(engine) {
+		if m == mode {
+			return true
+		}
+	}
+	return false
+}
+
+// certFieldVisible reports whether the client-certificate row belongs on
+// screen: the driver must read certificates and TLS must not be off.
+func certFieldVisible(engine, sslMode string) bool {
+	cf := connFieldsFor(engine)
+	if !cf.SSLCert {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(sslMode)) {
+	case "disable", "false", "off":
+		return false
+	default:
+		return true
+	}
 }
 
 // engineSupports reports whether the engine resolved from kind supports c.
