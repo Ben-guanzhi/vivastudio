@@ -4,6 +4,8 @@ github.com/Ben-guanzhi/dbcore v0.21.0 h1:ss/mM8Jc/sq13iIdhd+tF/H9oVhyY7+KI+Cnxuo
 github.com/Ben-guanzhi/dbcore v0.21.0/go.mod h1:3rDtY6UcrNsNBUzwXAwnm9dBqUvcJUzaGmKDfhwyK7U=
 github.com/Ben-guanzhi/host-sdk v1.5.0 h1:RyeBU+nRtDvMul6bkcENZ+i//VxVqX1F//14VHF7Xgw=
 github.com/Ben-guanzhi/host-sdk v1.5.0/go.mod h1:Wdz9j39ap/QsMmMkzKJkGy5IIlxYMSj2ZB3T93S/HRg=
+github.com/Ben-guanzhi/host-sdk v1.6.0 h1:nk3EoIPtHbxLK6jx93AI51D/1HiUmTgZQxzu3aGzHBw=
+github.com/Ben-guanzhi/host-sdk v1.6.0/go.mod h1:Wdz9j39ap/QsMmMkzKJkGy5IIlxYMSj2ZB3T93S/HRg=
 github.com/Ben-guanzhi/plugin-runtime v0.1.1 h1:K1kLFlZ5UM7VOjTXYFa1pGSUzUyk1lwMuwQhCG8Ddp4=
 github.com/Ben-guanzhi/plugin-runtime v0.1.1/go.mod h1:PZX5UMz+KLtYcDv8AoJ4sQKqtheTAoJw3HQ5jlsrXFk=
 github.com/alicebob/miniredis/v2 v2.40.0 h1:6IgTQbvm2JiMYZ8yur/acNJzVjtSOWCelxXbk/LUBXc=

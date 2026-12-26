@@ -54,6 +54,7 @@ type exportTask struct {
 	Table string
 
 	State exportTaskState
+	Stage string // current phase while running ("准备数据" / "写入文件")
 	Rows  int
 	Bytes int64
 	Err   string
@@ -77,6 +78,16 @@ type exportQueue struct {
 	historyLimit int
 	// stopped marks the queue as shut down; the worker sees it and exits.
 	stopped bool
+	// onChange wakes the window when a task changes state, so the panel
+	// repaints while it is open. Nil in tests that construct a queue directly.
+	onChange func()
+}
+
+// notify wakes the window after a state change; safe to call with no callback.
+func (q *exportQueue) notify() {
+	if q.onChange != nil {
+		q.onChange()
+	}
 }
 
 // newExportQueue makes a queue with its worker running.
@@ -105,6 +116,7 @@ func (q *exportQueue) add(kind, path string, src *resultView, table string) int 
 	q.tasks = append(q.tasks, t)
 	q.mu.Unlock()
 	q.signal()
+	q.notify()
 	return t.ID
 }
 
@@ -205,8 +217,17 @@ func (q *exportQueue) execute(task *exportTask) {
 	q.mu.Unlock()
 	defer cancel()
 
-	err := writeExportFile(ctx, task)
+	// Stage updates travel through the queue mutex so the panel snapshot
+	// never races with the worker's progress writes.
+	setStage := func(stage string) {
+		q.mu.Lock()
+		task.Stage = stage
+		q.mu.Unlock()
+		q.notify()
+	}
+	err := writeExportFile(ctx, task, setStage)
 	q.mu.Lock()
+	task.Stage = ""
 	task.Finished = time.Now()
 	q.cancel = nil
 	switch {
@@ -224,6 +245,7 @@ func (q *exportQueue) execute(task *exportTask) {
 	q.trimHistoryLocked()
 	q.mu.Unlock()
 	q.signal()
+	q.notify()
 }
 
 // trimHistoryLocked drops the oldest finished tasks beyond the limit.
@@ -270,13 +292,22 @@ func (q *exportQueue) stop() {
 // writeExportFile serializes the task's source and writes it. The write goes
 // through a temporary file that is renamed into place, so a cancelled export
 // never leaves a half-written file under the final name.
-func writeExportFile(ctx context.Context, task *exportTask) error {
+func writeExportFile(ctx context.Context, task *exportTask, onStage func(string)) error {
+	if onStage != nil {
+		onStage("准备数据")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	data, err := serializeExport(task.Kind, task.Source, task.Table)
 	if err != nil {
 		return err
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if onStage != nil {
+		onStage("写入文件")
 	}
 	tmp := task.Path + ".partial"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
@@ -324,7 +355,11 @@ func exportTaskProgress(t exportTask) string {
 	case exportQueued:
 		return tr("排队中")
 	case exportRunning:
-		return fmt.Sprintf(tr("导出中（%d 行）"), t.Rows)
+		base := fmt.Sprintf(tr("导出中（%d 行）"), t.Rows)
+		if t.Stage != "" {
+			return base + " · " + tr(t.Stage)
+		}
+		return base
 	case exportDone:
 		return fmt.Sprintf(tr("完成（%d 行）"), t.Rows)
 	case exportFailed:

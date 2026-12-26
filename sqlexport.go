@@ -50,6 +50,18 @@ import (
 // ANSI reading, which is also the safe default: doubling on an ANSI engine
 // changes the stored data, while not doubling on an unknown engine only fails
 // loudly when the file is replayed.
+// noBackslashEscapesProbeSQL returns the statement that reads the session
+// flag overriding the dialect's backslash-escape default, and whether the
+// engine has such a flag at all. Only MySQL can flip it (exportEscapesBackslash
+// above), so only MySQL is asked. It lives here because this file owns the
+// escape rules; the connection layer just runs the statement.
+func noBackslashEscapesProbeSQL(kind string) (string, bool) {
+	if kernelKind(kind) == string(dbcore.KindMySQL) {
+		return "SELECT @@sql_mode", true
+	}
+	return "", false
+}
+
 func exportEscapesBackslash(dialect string) bool {
 	switch kernelKind(dialect) {
 	case string(dbcore.KindMySQL), "clickhouse":

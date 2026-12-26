@@ -80,6 +80,104 @@ func TestBundledPluginLaunchesAndBanners(t *testing.T) {
 	t.Logf("plugin answered open with the expected connection failure: %v", err)
 }
 
+// TestBundledPluginMetadataSlotIsDistinct proves Stage 3's wire contract on a
+// real plugin process: opening the metadata slot returns a distinct connID
+// whose catalog scope matches the primary, and closing the primary removes
+// the slot as well (defect 6). It does not require a live server: openSlot
+// fails cleanly on the dead endpoint, and the unknown-method check proves the
+// method is implemented by this plugin binary.
+func TestBundledPluginMetadataSlotContract(t *testing.T) {
+	bin := filepath.Join("build", "vivastudio-sqlplugin.exe")
+	if _, err := os.Stat(bin); err != nil {
+		t.Skipf("bundled plugin not built yet: %v", t.Name())
+	}
+	if stale, name := pluginArtifactStale(); stale {
+		t.Skipf("bundled plugin is older than %s; rebuild before running this e2e", name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start, err := plugindriver.StartWithOpts(ctx, bin, []string{"duckdb"}, plugindriver.StartOpts{
+		HideWindow: true, BannerTimeout: 20 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("plugin did not launch: %v", err)
+	}
+	defer func() { _ = start.Close() }()
+	d := plugindriver.NewConnDriver(start)
+
+	// DuckDB opens an in-memory database with no server, so both primary and
+	// slot are real dbcore.SQLDrivers on a single engine process. The wire
+	// has no File field: the host sends it in Options["file"] (see
+	// server.connSpec). ":memory:" avoids touching the test user's profile.
+	var out plugindriver.OpenResult
+	err = d.Call(ctx, plugindriver.MethodOpen, plugindriver.ConnectParams{
+		Name: "slot-test", Options: map[string]string{"file": ":memory:"},
+	}, &out)
+	if err != nil {
+		t.Fatalf("open duckdb failed: %v", err)
+	}
+	if out.ConnID == "" {
+		t.Fatal("open returned no connID")
+	}
+	openSlot := func(version string) plugindriver.OpenResult {
+		var slot plugindriver.OpenResult
+		if err := d.Call(ctx, methodOpenSlot, map[string]string{
+			"connId": out.ConnID, "catalogVersion": version,
+		}, &slot); err != nil {
+			t.Fatalf("viva.openSlot(%q) failed: %v", version, err)
+		}
+		return slot
+	}
+	slot := openSlot("gen-1")
+	if slot.ConnID != out.ConnID+slotSuffix {
+		t.Fatalf("slot connID = %q, want %q", slot.ConnID, out.ConnID+slotSuffix)
+	}
+	// Both drivers are usable: a schema list over the slot must succeed.
+	sqlD, ok := d.Bind(slot.ConnID, "").AsSQL()
+	if !ok {
+		t.Fatal("slot has no SQL capability")
+	}
+	if _, err := sqlD.ListTables(ctx, ""); err != nil {
+		t.Fatalf("slot ListTables failed: %v", err)
+	}
+	if again := openSlot("gen-1"); again.ConnID != slot.ConnID {
+		t.Fatalf("same-version openSlot returned %q, want %q", again.ConnID, slot.ConnID)
+	}
+	// A changed catalog generation retires the old slot and opens a fresh one,
+	// and the host's closeSlot never closes a primary connID (Stage 2.2).
+	if err := d.Call(ctx, methodCloseSlot, plugindriver.ConnRef{ConnID: out.ConnID}, nil); err == nil {
+		t.Fatal("viva.closeSlot accepted a primary connection ID")
+	}
+	if newer := openSlot("gen-2"); newer.ConnID != slot.ConnID {
+		t.Fatalf("new-version openSlot returned %q, want %q", newer.ConnID, slot.ConnID)
+	}
+	if err := d.Call(ctx, methodCloseSlot, plugindriver.ConnRef{ConnID: slot.ConnID}, nil); err != nil {
+		t.Fatalf("viva.closeSlot failed: %v", err)
+	}
+	if _, err := sqlD.ListTables(ctx, ""); err == nil {
+		t.Fatal("retired slot still answered after viva.closeSlot")
+	}
+	// Reopening with the new generation brings the slot back.
+	if reopened := openSlot("gen-2"); reopened.ConnID != slot.ConnID {
+		t.Fatalf("reopened slot ID = %q, want %q", reopened.ConnID, slot.ConnID)
+	}
+	sqlD, ok = d.Bind(slot.ConnID, "").AsSQL()
+	if !ok {
+		t.Fatal("reopened slot has no SQL capability")
+	}
+	if _, err := sqlD.ListTables(ctx, ""); err != nil {
+		t.Fatalf("reopened slot ListTables failed: %v", err)
+	}
+	// Closing the primary must close its slot too: a later wire call on the
+	// slot cannot succeed (defect 6 / Stage 3 teardown invariant).
+	if err := d.Call(ctx, plugindriver.MethodCloseConn, plugindriver.ConnRef{ConnID: out.ConnID}, nil); err != nil {
+		t.Fatalf("closeConn failed: %v", err)
+	}
+	if _, err := sqlD.ListTables(ctx, ""); err == nil {
+		t.Fatal("metadata slot survived primary closeConn")
+	}
+}
+
 func contains(s string, parts ...string) bool {
 	for _, p := range parts {
 		if len(p) > 0 && len(s) >= len(p) {

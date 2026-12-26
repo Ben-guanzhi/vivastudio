@@ -18,10 +18,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"database/sql"
 	"os"
 	"strconv"
 	"strings"
@@ -68,15 +68,25 @@ func main() {
 	fmt.Fprintln(out, string(banner))
 	_ = out.Flush()
 
-	srv := &server{kind: kind, engine: engine, conns: map[string]*dbcore.Driver{}, txs: map[string]*sql.Tx{}, scopes: map[string]string{}}
+	srv := &server{kind: kind, engine: engine, conns: map[string]*dbcore.Driver{}, specs: map[string]dbcore.ConnSpec{}, txs: map[string]*sql.Tx{}, scopes: map[string]string{}, catalogVersions: map[string]string{}, cancels: map[int64]context.CancelFunc{}}
 	in := bufio.NewReader(os.Stdin)
 	var wmu sync.Mutex
+	// Stage 3: bound in-flight requests instead of spawning an unbounded
+	// goroutine per wire line. The permits are released when handle returns,
+	// so a burst of UI actions queues rather than exhausting the process.
+	// A blocked cancel/openSlot still gets a permit because this acquire
+	// runs before spawning; request handlers never call acquire recursively.
+	sem := make(chan struct{}, 32)
 	for {
 		line, err := in.ReadBytes('\n')
 		if len(line) > 0 {
 			var req plugindriver.Request
 			if json.Unmarshal(line, &req) == nil {
-				go func(req plugindriver.Request) { srv.handle(out, &wmu, req) }(req)
+				sem <- struct{}{}
+				go func(req plugindriver.Request) {
+					defer func() { <-sem }()
+					srv.handle(out, &wmu, req)
+				}(req)
 			}
 		}
 		if err != nil {
@@ -112,11 +122,22 @@ func dbcoreKind(engine string) (dbcore.DatabaseKind, bool) {
 	return "", false
 }
 
+// Metadata slot wire vocabulary shared with the host (metaslot.go).
+const (
+	methodOpenSlot  = "viva.openSlot"
+	methodCloseSlot = "viva.closeSlot"
+	slotSuffix      = ":meta"
+)
+
 type server struct {
 	mu     sync.Mutex
 	kind   dbcore.DatabaseKind
 	engine string
 	conns  map[string]*dbcore.Driver
+	// specs stores the exact ConnSpec each open used, so the Stage 3
+	// metadata slot opens a second driver against the same endpoint without
+	// re-deriving the DSN or leaking credentials back over the wire.
+	specs map[string]dbcore.ConnSpec
 	// txs holds one open manual transaction per connection, keyed by conn id.
 	// Commit/Rollback remove it; closeConn rolls it back before the driver
 	// goes away.
@@ -124,9 +145,31 @@ type server struct {
 	// scopes is the catalog scope each connection's list queries must name.
 	// See catalogScope for why the wire's empty schema is not enough.
 	scopes map[string]string
+	// catalogVersions is the content-derived catalog generation the host
+	// handed to openSlot (Stage 2.2). A slot whose version differs from the
+	// primary's is retired and re-opened, so a metadata read never serves a
+	// stale snapshot after DDL.
+	catalogVersions map[string]string
+	// cancels holds the per-request cancel functions of in-flight calls,
+	// keyed by wire request ID. Stage 3's bounded concurrency means a
+	// cancel notification must find its target rather than rely on a
+	// connection-global cancel (which would abort sibling queries too).
+	cancels map[int64]context.CancelFunc
 }
 
 func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
+	// Each wire request owns its own cancellation scope. An abandoned host
+	// call sends "cancel" with the request's ID; only that request aborts.
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
+	s.mu.Lock()
+	s.cancels[req.ID] = cancelReq
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.cancels, req.ID)
+		s.mu.Unlock()
+	}()
 	send := func(result any, errText, code string) {
 		payload, _ := json.Marshal(result)
 		resp := plugindriver.Response{ID: req.ID, Result: payload, Error: errText, Code: code}
@@ -157,7 +200,7 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		_ = out.Flush()
 		wmu.Unlock()
 	}
-	ctx := context.Background()
+	ctx := reqCtx
 
 	switch req.Method {
 	case plugindriver.MethodPing:
@@ -187,9 +230,94 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		id := fmt.Sprintf("c%d", time.Now().UnixNano())
 		s.mu.Lock()
 		s.conns[id] = &drv
+		s.specs[id] = spec
 		s.scopes[id] = catalogScope(spec)
 		s.mu.Unlock()
 		send(plugindriver.OpenResult{ConnID: id, Server: "Viva SQL Plugin (" + s.engine + ")"}, "", "")
+
+	// Stage 3: a second, independent driver for metadata/background reads.
+	// The primary connID keeps its own dbcore.Driver (with its own bounded
+	// pool), so a long user query on the primary cannot starve catalog
+	// expansion or session/monitor reads on the slot. Slots are keyed by the
+	// primary's connID and closed with it (no extra close path to leak).
+	case "viva.openSlot":
+		var p struct {
+			ConnID  string `json:"connId"`
+			Version string `json:"catalogVersion,omitempty"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		s.mu.Lock()
+		spec, ok := s.specs[p.ConnID]
+		scope := s.scopes[p.ConnID]
+		slotID := p.ConnID + slotSuffix
+		old, exists := s.conns[slotID]
+		oldVersion := s.catalogVersions[slotID]
+		stale := exists && p.Version != "" && oldVersion != p.Version
+		if stale {
+			delete(s.conns, slotID)
+			delete(s.scopes, slotID)
+			delete(s.specs, slotID)
+			delete(s.catalogVersions, slotID)
+		}
+		s.mu.Unlock()
+		if !ok {
+			send(nil, "unknown connection "+p.ConnID, "ERR_INVALID_ARG")
+			return
+		}
+		if exists && !stale {
+			send(plugindriver.OpenResult{ConnID: slotID, Server: "Viva SQL Plugin (metadata)"}, "", "")
+			return
+		}
+		if stale && old != nil {
+			_ = (*old).Close()
+		}
+		drv, err := dbcore.Open(ctx, spec, dbcore.DefaultPoolConfig())
+		if err != nil {
+			fail(err)
+			return
+		}
+		if err := drv.Ping(ctx); err != nil {
+			_ = drv.Close()
+			fail(err)
+			return
+		}
+		s.mu.Lock()
+		if _, exists := s.conns[slotID]; exists {
+			s.mu.Unlock()
+			_ = drv.Close()
+			send(plugindriver.OpenResult{ConnID: slotID, Server: "Viva SQL Plugin (metadata)"}, "", "")
+			return
+		}
+		s.conns[slotID] = &drv
+		s.specs[slotID] = spec
+		s.scopes[slotID] = scope
+		s.catalogVersions[slotID] = p.Version
+		s.mu.Unlock()
+		send(plugindriver.OpenResult{ConnID: slotID, Server: "Viva SQL Plugin (metadata)"}, "", "")
+
+	case methodCloseSlot:
+		// Retire a stale metadata slot on the host's catalog-version change.
+		// Only exact ":meta" slots are allowed: a primary connID is never
+		// closed here (defect 6).
+		var p plugindriver.ConnRef
+		_ = json.Unmarshal(req.Params, &p)
+		if !strings.HasSuffix(p.ConnID, slotSuffix) {
+			send(nil, "viva.closeSlot only accepts a metadata slot", "ERR_INVALID_ARG")
+			return
+		}
+		s.mu.Lock()
+		d, ok := s.conns[p.ConnID]
+		if ok {
+			delete(s.conns, p.ConnID)
+			delete(s.scopes, p.ConnID)
+			delete(s.specs, p.ConnID)
+			delete(s.catalogVersions, p.ConnID)
+		}
+		s.mu.Unlock()
+		if ok && d != nil {
+			_ = (*d).Close()
+		}
+		send(nil, "", "")
 
 	case plugindriver.MethodClose:
 		s.mu.Lock()
@@ -197,7 +325,9 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 			_ = (*d).Close()
 		}
 		s.conns = map[string]*dbcore.Driver{}
+		s.specs = map[string]dbcore.ConnSpec{}
 		s.scopes = map[string]string{}
+		s.catalogVersions = map[string]string{}
 		s.mu.Unlock()
 		send(nil, "", "")
 		os.Exit(0)
@@ -271,9 +401,22 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		send(nil, "", "")
 
 	case plugindriver.MethodConnCancel:
-		// This plugin has no per-statement cancel token: database/sql calls
-		// honor the request context, which the host cancels on its side. An
-		// ack keeps the host from waiting on an unknown method.
+		// Stage 3: cancel the exact in-flight wire request named by
+		// requestId, so one abandoned call cannot abort a sibling query on
+		// the same connection. dbcore's abandonNotify (v0.21.0) sends only
+		// connId, so until upstream forwards requestId the cancel is scoped
+		// by the host's own per-request context timeout; a bare connId is
+		// acknowledged here without touching other in-flight calls.
+		var p struct {
+			RequestID int64 `json:"requestId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		s.mu.Lock()
+		cf, ok := s.cancels[p.RequestID]
+		s.mu.Unlock()
+		if ok {
+			cf()
+		}
 		send(nil, "", "")
 
 	case plugindriver.MethodListConnTables:
@@ -363,25 +506,25 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 			}
 			args[i] = v
 		}
-			// 同一连接上已开启的手工事务：语句必须挂在这个事务里，否则
-			// BEGIN/COMMIT 就只是形象工程。
-			var res *dbcore.QueryResult
-			if tx := s.txOf(p.ConnID); tx != nil {
-				if txd, isTx := (*drv).(dbcore.SQLTxDriver); isTx {
-					res, err = txd.ExecuteIn(tx, ctx, p.SQL, args...)
-				} else {
-					res, err = sqlD.Execute(ctx, p.SQL, args...)
-				}
+		// 同一连接上已开启的手工事务：语句必须挂在这个事务里，否则
+		// BEGIN/COMMIT 就只是形象工程。
+		var res *dbcore.QueryResult
+		if tx := s.txOf(p.ConnID); tx != nil {
+			if txd, isTx := (*drv).(dbcore.SQLTxDriver); isTx {
+				res, err = txd.ExecuteIn(tx, ctx, p.SQL, args...)
 			} else {
 				res, err = sqlD.Execute(ctx, p.SQL, args...)
 			}
-			if err != nil {
-				fail(err)
-				return
-			}
-			send(toConnResult(res), "", "")
+		} else {
+			res, err = sqlD.Execute(ctx, p.SQL, args...)
+		}
+		if err != nil {
+			fail(err)
+			return
+		}
+		send(toConnResult(res), "", "")
 
-		case plugindriver.MethodConnQueryStream:
+	case plugindriver.MethodConnQueryStream:
 		// One wire method, many frames: walk the kernel's streaming cursor
 		// and hand each batch over as its own frame. The rows are never held
 		// whole on the plugin side, which is the point — a big read through
@@ -857,6 +1000,18 @@ func (s *server) closeConn(id string) {
 		delete(s.conns, id)
 	}
 	delete(s.scopes, id)
+	delete(s.specs, id)
+	delete(s.catalogVersions, id)
+	// A metadata slot belongs to this primary: close it with the primary so
+	// no background driver survives a disconnect (defect 6 / Stage 3).
+	slotID := id + slotSuffix
+	if d, ok := s.conns[slotID]; ok {
+		_ = (*d).Close()
+		delete(s.conns, slotID)
+		delete(s.scopes, slotID)
+		delete(s.specs, slotID)
+		delete(s.catalogVersions, slotID)
+	}
 }
 
 func (s *server) txOf(connID string) *sql.Tx {

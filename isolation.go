@@ -123,15 +123,7 @@ func isolationSQLSpelling(level string) string {
 // The list is deliberately the engines this client has evidence for: an
 // unlisted engine does not get a control that would fail at connect time.
 func isolationSupported(dialect string) bool {
-	switch kernelKind(dialect) {
-	// DM8 was checked against a live 20241022 instance: the standard SET
-	// TRANSACTION ISOLATION LEVEL statement is accepted, so its Oracle
-	// compatibility covers this too.
-	case string(dbcore.KindPostgres), string(dbcore.KindMySQL),
-		string(dbcore.KindMSSQL), string(dbcore.KindOracle), string(dbcore.KindDM):
-		return true
-	}
-	return false
+	return engineSupports(dialect, capIsolation)
 }
 
 // isolationNote explains what will happen for the engine, for the dialog's

@@ -110,8 +110,7 @@ func (m *model) openDatabaseBrowser(name string) {
 
 // databaseSupported reports whether the engine has a database list.
 func databaseSupported(kind string) bool {
-	_, ok := databaseListSQL(kind)
-	return ok
+	return engineSupports(kind, capDatabases)
 }
 
 // startDatabases arms the list read for the browser's source connection.

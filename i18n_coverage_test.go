@@ -80,8 +80,8 @@ func translationCoverageFiles() []string {
 		"er_ui.go", "search_ui.go", "scripts_ui.go", "diff_ui.go",
 		"plan_ui.go", "sqleditor.go", "params_ui.go", "prefs_ui.go",
 		"sessions_ui.go", "transfer_ui.go", "kv_ui.go", "tree.go", "ddlgen.go", "findbar_ui.go", "monitor_ui.go",
-		"isolation.go", "partition_ui.go", "buildinfo.go", "exportlimit.go", "gridpaste.go", "mockdata.go", "mock_ui.go", "grants_tab.go", "maintenance.go", "plan_cmp.go", "plan_diff.go", "vqb_ui.go", "ai.go", "ai_ui.go", "blob_ui.go", "blobhex.go", "create_table_ui.go", "erforce.go", "databases.go", "databases_ui.go", "plugincatalog.go", "plugindl.go", "plugindl_ui.go", "sslcert_test.go", "exportcolumns.go", "blobimage.go", "connectdiag.go", "vqbcanvas.go", "vqbcanvas_ui.go", "aiprovider.go", "exportqueue.go", "exporttasks_ui.go", "renametable.go", "renametable_ui.go", "driverparams.go", "driverparams_ui.go", "sqldiag.go", "semanticcomplete.go", "syncdb.go", "syncdb_ui.go", "gridbind.go", "sqlexport.go",
-		"plugintrust.go",
+		"isolation.go", "partition_ui.go", "buildinfo.go", "exportlimit.go", "gridpaste.go", "mockdata.go", "mock_ui.go", "grants_tab.go", "maintenance.go", "plan_cmp.go", "plan_diff.go", "vqb_ui.go", "ai.go", "ai_ui.go", "blob_ui.go", "blobhex.go", "create_table_ui.go", "erforce.go", "databases.go", "databases_ui.go", "plugincatalog.go", "plugindl.go", "plugindl_ui.go", "sslcert_test.go", "exportcolumns.go", "blobimage.go", "connectdiag.go", "vqbcanvas.go", "vqbcanvas_ui.go", "aiprovider.go", "exportqueue.go", "tasks_ui.go", "renametable.go", "renametable_ui.go", "driverparams.go", "driverparams_ui.go", "sqldiag.go", "semanticcomplete.go", "syncdb.go", "syncdb_ui.go", "gridbind.go", "sqlexport.go", "diagnostics.go",
+		"plugintrust.go", "capabilities.go",
 		// 市场专项：信任包与签名链的错误文案同样上屏（m.plugErr / toast），
 		// 它们此前不在覆盖清单里——登记一条文案而不登记文件，下次改文案仍会漏。
 		"plugincatalog_attestation.go", "plugincatalog_signature.go",
@@ -109,6 +109,9 @@ func translationCoverageFiles() []string {
 		"importfmt.go", "monitor.go",
 		// M12 第六批（2026-12-17）：连接层错误、CSV 导入、市场授权/结算面板。
 		"db.go", "market30.go",
+		// 2026-12-26：阶段 4 的会话模式提示全部走 tr() 后入清单。
+		// aifix.go 的中文是发给 LLM 的 prompt 模板而非 UI 文案，不纳入字典门禁。
+		"sessionscope.go",
 	}
 }
 

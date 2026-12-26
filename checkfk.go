@@ -29,19 +29,7 @@ type checkDraft struct {
 // constraints at all. SQLite cannot: its CHECK clauses live inside the
 // table definition and there is no constraint catalog.
 func checkSupported(dialect string) bool {
-	engine := kernelKind(dialect)
-	if engine == string(dbcore.KindSQLite) || engine == "" {
-		return false
-	}
-	// The engines that report CHECK constraints in a catalog. DM8's Oracle-
-	// compatible ALL_CONSTRAINTS was verified on a live 20241022 instance;
-	// the plugin reads it because the kernel driver has no ExtraMetadataReader.
-	switch engine {
-	case string(dbcore.KindPostgres), string(dbcore.KindMySQL),
-		string(dbcore.KindMSSQL), string(dbcore.KindOracle), string(dbcore.KindDM):
-		return true
-	}
-	return false
+	return engineSupports(dialect, capCheck)
 }
 
 // createCheckDDL builds the statement that adds one CHECK constraint.

@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Ben-guanzhi/dbcore"
@@ -119,7 +120,20 @@ type queryKey struct {
 	// When set, the worker runs each statement with its own bound values and
 	// the sql field is the human-readable display form (history, confirm).
 	bound string
-	gen   int
+	// ec records who asked and why: only purposeUser enters query history.
+	// Carrying it on the key ties the recording decision to the exact run
+	// whose result lands, not to a model boolean that could be left behind.
+	ec  execContext
+	gen int
+	// consoleID names the SQL console this run belongs to ("" = non-editor
+	// run such as grid DML, which still uses the model-wide m.exec effect).
+	// Editor runs execute on per-console m.consoles[i].exec so two consoles
+	// can run — and hold transactions — concurrently.
+	consoleID string
+	// openSession asks the worker to open an independent server session for
+	// a Multi-mode console before running (avoids blocking the UI thread on
+	// a network login). The opened *dbConn is handed back in execOutcome.session.
+	openSession bool
 }
 
 // browseKey names one table-data page read.
@@ -484,6 +498,13 @@ type model struct {
 	// connect adds; Disconnect drops the selected one.
 	conns     map[string]*dbConn
 	activeKey string // profiles are unique by name; "" = none
+	// sessionScopes is the Stage 4 indirection layer: each SQL console's
+	// session handle is registered here (window/console scope vs container).
+	sessionScopes  *sessionRegistry
+	nextSessionSeq int
+	consoleExecRun func(context.Context, queryKey) (execOutcome, error)
+	confirmConsole string // consoleID owning the pending write confirmation
+	paramConsole   string // consoleID owning the pending named-parameter prompt
 
 	schemas   []schemaNode
 	schemaErr string
@@ -543,7 +564,17 @@ type model struct {
 	runStarted time.Time
 	// runCancelled records that the user asked to stop: the panel says the
 	// statement is being cancelled rather than pretending it stopped.
-	runCancelled  bool
+	runCancelled bool
+	// runPurpose is read back from ExecContextFrom(ctx) inside the effect
+	// worker, so the running-query panel reports the declared purpose of the
+	// statement actually in flight rather than guessing from a model flag.
+	runPurpose execPurpose
+	// queryCancels holds the per-run cancel function of every in-flight user
+	// statement and data-grid browse, keyed by its effect generation. Stage 3
+	// separates the query channel from the metadata slot, so stopping a run
+	// must cancel only that run — never the connection or a sibling console.
+	queryCancels  map[int]queryCancelEntry
+	queryCancelMu sync.Mutex
 	history       *history
 	histUp        int    // ↑ recall index into recent()
 	historyConn   string // the history pane's connection filter ("" = all)
@@ -818,7 +849,11 @@ type model struct {
 	treeUI         ui.TreeState
 	treeFilter     string
 	catalogVersion uint64
-	lastTheme      *ui.Theme
+	// catalogGeneration is the content-derived generation of the last loaded
+	// catalog; comparing it with the fresh load tells us whether the schema
+	// actually changed instead of blindly rebuilding on every refresh.
+	catalogGeneration string
+	lastTheme         *ui.Theme
 
 	// export state (dialog keeps target path; the write runs on confirm)
 	exportKind string // csv | json | sql | md | html | xml | xlsx
@@ -828,10 +863,10 @@ type model struct {
 	exportPath        string
 	exportErr         string
 	exportOpen        bool
-	// exportQueue runs the exports off the window thread; exportTasksOpen
-	// shows the panel with their progress.
-	exportQueue     *exportQueue
-	exportTasksOpen bool
+	// exportQueue runs the exports off the window thread; tasksOpen shows the
+	// unified background task panel (queue + in-flight effect workers).
+	exportQueue *exportQueue
+	tasksOpen   bool
 
 	// multi-table export wizard: pick several catalog tables, one format, one
 	// output directory; the worker writes one file per table.
@@ -842,6 +877,8 @@ type model struct {
 	multiErr     string
 	multiRunning bool
 	multiDone    string
+	// multiProgress counts tables finished in the multi-table export run.
+	multiProgress taskProgress
 	// multiDropped names the tables whose rows did not all fit the export's
 	// bound. The wizard lists them: a short file that says nothing is the
 	// failure this field exists to prevent.
@@ -865,10 +902,11 @@ type model struct {
 	// never rides the executed text. "" means the editor's text-only confirm.
 	confirmBound string
 	confirmOpen  bool
-	// history recall state
-	lastExecutedSQL       string
-	queryHistoryRecording bool
-	tabDetailTable        string
+	// history recall state. execRecorder holds user statements between arming
+	// an effect and its result landing, keyed by execution purpose.
+	lastExecutedSQL string
+	execRecorder    execRecorder
+	tabDetailTable  string
 
 	// export menu open flag (the anchor is the button box, declared in-page)
 	exportMenu bool
@@ -979,6 +1017,7 @@ type model struct {
 	xferRunning  bool
 	xferErr      string
 	xferSrcName  string // the source connection's name, for the summary line
+	xferProgress taskProgress
 
 	xferKey xferKey
 	xfer    *ui.EffectState[xferOutcome, xferKey]
@@ -992,6 +1031,7 @@ type model struct {
 	syncRows      int
 	syncErr       string
 	syncRunning   bool
+	syncProgress  taskProgress
 	syncResult    syncOutcome
 	syncConfirmed bool
 	syncKey       syncKey
@@ -1237,14 +1277,15 @@ type model struct {
 	// The CSV import dialog (DBeaver's import): the file's parsed preview,
 	// the target table and the header switch. The run is an effect; the
 	// dialog stays open (with the spinner) until it lands.
-	importOpen   bool
-	importing    bool
-	importPath   string
-	importTable  string
-	importHeader bool
-	importCols   []string // source columns from the parsed file
-	importRows   int
-	importErr    string
+	importOpen     bool
+	importing      bool
+	importProgress taskProgress
+	importPath     string
+	importTable    string
+	importHeader   bool
+	importCols     []string // source columns from the parsed file
+	importRows     int
+	importErr      string
 
 	// importTargetCols are the target table's existing column names (fetched
 	// async when the target table is set). importMapping maps each source
@@ -1306,6 +1347,31 @@ type metaOutcome struct {
 // sqlConsole is one editor tab: its text and the scroll the editor had.
 type sqlConsole struct {
 	Text string
+
+	// Stage 4 session binding:
+	//   pinnedTo      connection container (profile name) this console's
+	//                 dedicated session belongs to ("" = unpinned, follows
+	//                 the active connection);
+	//   sessionMode   "multi" (independent session per console, default) or
+	//                 "single" (share the connection container's dbConn);
+	//   sessionConn   the independent dbConn when in Multi mode (nil until
+	//                 opened, or when Single mode is active);
+	//   exec / execKey / result(s) / running / runErr / messages are the
+	//                 console's own execution channel and result set, so two
+	//                 consoles never overwrite each other's results.
+	pinnedTo    string
+	sessionMode string
+	sessionConn *dbConn
+	sessionID   string
+	exec        *ui.EffectState[execOutcome, queryKey]
+	execKey     queryKey
+	running     bool
+	cancelled   bool
+	result      *resultView
+	results     []*resultView
+	resultIdx   int
+	messages    []messageLine
+	runErr      string
 }
 
 // execOutcome is a script run's payload: every result set the script produced
@@ -1314,6 +1380,11 @@ type sqlConsole struct {
 type execOutcome struct {
 	Views    []*resultView
 	Messages []messageLine
+	// consoleID routes the outcome back to the console that launched it.
+	consoleID string
+	// session carries a freshly opened Multi-mode session connection so the
+	// UI thread (not the worker goroutine) attaches it to sqlConsole.
+	session *dbConn
 }
 
 // txKey names one manual-transaction action (commit or rollback) on one
@@ -1358,15 +1429,16 @@ func newModel() *model {
 		setLanguage(st.Language)
 	}
 	m := &model{
-		profiles:    loadProfiles(),
-		editing:     connProfile{Kind: builtInKind},
-		editIndex:   -1,
-		settings:    st,
-		conns:       map[string]*dbConn{},
-		pluginErrs:  plugins.loadWith(st.PluginPaths),
-		history:     newHistory(dir),
-		paramValues: map[string]string{},
-		vFks:        loadVirtualFKs(),
+		profiles:      loadProfiles(),
+		editing:       connProfile{Kind: builtInKind},
+		editIndex:     -1,
+		settings:      st,
+		conns:         map[string]*dbConn{},
+		sessionScopes: newSessionRegistry(),
+		pluginErrs:    plugins.loadWith(st.PluginPaths),
+		history:       newHistory(dir),
+		paramValues:   map[string]string{},
+		vFks:          loadVirtualFKs(),
 		// The export queue runs off the window thread, so a large export does
 		// not freeze the UI.
 		exportQueue: newExportQueue(),
@@ -1375,6 +1447,9 @@ func newModel() *model {
 		aiHist:      newAIHistory(20),
 		aiAudit:     newAIAudit(20),
 	}
+	// The export queue wakes the window when a task starts or finishes so the
+	// task panel repaints while it is open.
+	m.exportQueue.onChange = m.requestRepaint
 	// The user's SQL snippets join the built-ins before the first paint, so
 	// both the picker and the prefix expansion at the caret see them.
 	m.refreshTemplates()
@@ -1394,7 +1469,7 @@ func newModel() *model {
 	// One console to start with (DBeaver opens "SQL1"); Ctrl+T adds more.
 	// A persisted editor session replaces the empty console with the last
 	// run's tabs and active one.
-	m.consoles = []sqlConsole{{Text: ""}}
+	m.consoles = []sqlConsole{m.newConsoleState("")}
 	// The editor behind the query field: binding it gives the model the
 	// caret and the selection, which the find bar and the templates need.
 	m.queryEditor = text.NewEditor("")
@@ -1408,7 +1483,7 @@ func newModel() *model {
 	if saved := m.settings.EditorSession.Texts; len(saved) > 0 {
 		m.consoles = make([]sqlConsole, len(saved))
 		for i, text := range saved {
-			m.consoles[i] = sqlConsole{Text: text}
+			m.consoles[i] = m.newConsoleState(text)
 		}
 		m.consoleIdx = m.settings.EditorSession.Active
 		if m.consoleIdx < 0 || m.consoleIdx >= len(m.consoles) {
@@ -1435,13 +1510,42 @@ func newModel() *model {
 	})
 	m.load = ui.NewEffectKeyed(func(ctx context.Context, k loadKey) (s []schemaNode, err error) {
 		defer guardEffect("catalog", &err)
-		return k.conn.listSchemas(ctx)
+		return k.conn.listSchemas(WithExecContext(ctx, appExec(purposeCatalog)))
 	})
-	m.exec = ui.NewEffectKeyed(func(ctx context.Context, k queryKey) (o execOutcome, err error) {
+	runQueryFn := func(ctx context.Context, k queryKey) (o execOutcome, err error) {
 		defer guardEffect("query", &err)
+		ctx = WithExecContext(ctx, k.ec)
+		// First runtime consumer of ExecContextFrom: report what kind of
+		// statement is actually in flight (user query vs internal import…).
+		m.setRunPurpose(ExecContextFrom(ctx).Purpose)
+		// Register this run's cancel under its generation so cancelQuery can
+		// abort the exact in-flight statement without touching the connection
+		// scope (which would also abort a sibling query or a catalog read).
+		runCtx, unregister := m.registerCancel(ctx, k.gen, queryCancelEntry{
+			ConsoleID: k.consoleID, Kind: "query",
+		})
+		defer unregister()
+		ctx = runCtx
+		o.consoleID = k.consoleID
+		conn := k.conn
+		if k.openSession {
+			// Multi-mode console opening its own independent session:
+			// never block the UI thread on the login handshake.
+			c, serr := openSessionConn(ctx, conn)
+			if serr != nil {
+				return o, serr
+			}
+			defer func() {
+				if o.session == nil {
+					c.Close() // failed/cancelled run: don't leak the session
+				}
+			}()
+			o.session = c
+			conn = c
+		}
 		if k.explain {
 			// The plan path: wrap in the engine's EXPLAIN, then run that.
-			view, err := k.conn.explain(ctx, k.sql)
+			view, err := conn.explain(ctx, k.sql)
 			if view != nil && view.Note == "" {
 				view.Note = "执行计划"
 			}
@@ -1449,26 +1553,33 @@ func newModel() *model {
 			if view != nil {
 				views = append(views, view)
 			}
-			return execOutcome{Views: views}, err
+			return execOutcome{Views: views, consoleID: k.consoleID, session: o.session}, err
 		}
 		if k.params != "" {
 			// Named parameters: bind, never splice. Each statement rewrites
 			// its own :name tokens and carries its own argument order.
-			views, msgs, err := k.conn.runScriptParams(ctx, k.sql, decodeParamValues(k.params))
-			return execOutcome{Views: views, Messages: msgs}, err
+			views, msgs, err := conn.runScriptParams(ctx, k.sql, decodeParamValues(k.params))
+			return execOutcome{Views: views, Messages: msgs, consoleID: k.consoleID, session: o.session}, err
 		}
 		if k.bound != "" {
 			// The grid's row-level DML: statements built together with their
 			// values, executed as parameters (铁律二). The sql field is only
 			// the display form; nothing user-typed is spliced in here.
-			views, msgs, err := k.conn.runScriptBound(ctx, decodeBound(k.bound))
-			return execOutcome{Views: views, Messages: msgs}, err
+			views, msgs, err := conn.runScriptBound(ctx, decodeBound(k.bound))
+			return execOutcome{Views: views, Messages: msgs, consoleID: k.consoleID, session: o.session}, err
 		}
-		views, msgs, err := k.conn.runScriptViews(ctx, k.sql)
-		return execOutcome{Views: views, Messages: msgs}, err
-	})
+		views, msgs, err := conn.runScriptViews(ctx, k.sql)
+		return execOutcome{Views: views, Messages: msgs, consoleID: k.consoleID, session: o.session}, err
+	}
+	m.exec = ui.NewEffectKeyed(runQueryFn)
+	m.consoleExecRun = runQueryFn
 	m.browse = ui.NewEffectKeyed(func(ctx context.Context, k browseKey) (v *resultView, err error) {
 		defer guardEffect("browse", &err)
+		ctx = WithExecContext(ctx, appExec(purposeBrowse))
+		m.setRunPurpose(ExecContextFrom(ctx).Purpose)
+		browseCtx, unregister := m.registerCancel(ctx, k.gen, queryCancelEntry{Kind: "browse"})
+		defer unregister()
+		ctx = browseCtx
 		var sort *dbSort
 		var after []afterValue
 		if k.sortCol != "" {
@@ -1490,11 +1601,11 @@ func newModel() *model {
 	})
 	m.struct_ = ui.NewEffectKeyed(func(ctx context.Context, k detailKey) (d *tableDetail, err error) {
 		defer guardEffect("describe", &err)
-		return k.conn.describeTable(ctx, k.schema, k.table)
+		return k.conn.describeTable(WithExecContext(ctx, appExec(purposeCatalog)), k.schema, k.table)
 	})
 	m.cols = ui.NewEffectKeyed(func(ctx context.Context, k colsKey) (o colsOutcome, err error) {
 		defer guardEffect("columns", &err)
-		d, err := k.conn.describeTable(ctx, k.schema, k.table)
+		d, err := k.conn.describeTable(WithExecContext(ctx, appExec(purposeCatalog)), k.schema, k.table)
 		if d != nil {
 			// The whole lazy fetch travels together: the tree's index,
 			// foreign-key and trigger groups ride the same expansion as
@@ -1513,6 +1624,7 @@ func newModel() *model {
 	// connection directly.
 	m.tx = ui.NewEffectKeyed(func(ctx context.Context, k txKey) (o txOutcome, err error) {
 		defer guardEffect("tx", &err)
+		ctx = WithExecContext(ctx, appExec(purposeTx))
 		if k.op == "commit" {
 			err = k.conn.CommitManualTx(ctx)
 		} else {
@@ -1598,6 +1710,7 @@ func newModel() *model {
 	// (DBeaver's import is atomic; a half-imported file is worse than an error).
 	m.imp = ui.NewEffectKeyed(func(ctx context.Context, k importKey) (o importOutcome, err error) {
 		defer guardEffect("import", &err)
+		ctx = WithExecContext(withTaskProgress(ctx, &m.importProgress), appExec(purposeImport))
 		rows, headers, err := parseImportFile(k.path, k.header)
 		if err != nil {
 			return o, err
@@ -1605,6 +1718,7 @@ func newModel() *model {
 		if len(rows) == 0 {
 			return o, errors.New(tr("文件没有数据行"))
 		}
+		setProgressTotal(ctx, len(rows))
 		mapping := decodeIntList(k.mapping)
 		inserted, _, err := k.conn.transferRows(ctx, k.table, headers, rows, mapping)
 		if err != nil {
@@ -1768,10 +1882,12 @@ func newModel() *model {
 	// worker the file import uses.
 	m.xfer = ui.NewEffectKeyed(func(ctx context.Context, k xferKey) (o xferOutcome, err error) {
 		defer guardEffect("transfer", &err)
+		ctx = WithExecContext(withTaskProgress(ctx, &m.xferProgress), appExec(purposeSync))
 		rows, headers, err := k.src.readTableRows(ctx, k.srcSchema, k.srcTable, k.limit)
 		if err != nil {
 			return o, err
 		}
+		setProgressTotal(ctx, len(rows))
 		inserted, created, err := k.dst.transferRows(ctx, k.dstTable, headers, rows, nil)
 		if err != nil {
 			return o, err
@@ -1783,13 +1899,14 @@ func newModel() *model {
 	// this worker so the window keeps painting and Cancel reaches the driver.
 	m.syncState = ui.NewEffectKeyed(func(ctx context.Context, k syncKey) (o syncOutcome, err error) {
 		defer guardEffect("sync", &err)
-		return runSync(ctx, k)
+		return runSync(WithExecContext(withTaskProgress(ctx, &m.syncProgress), appExec(purposeSync)), k)
 	})
 	// The structured execution plan: run the engine's EXPLAIN recipe and parse
 	// the payload into a tree. A JSON parse failure keeps the raw text so the
 	// user still sees the plan rather than an empty panel.
 	m.plan = ui.NewEffectKeyed(func(ctx context.Context, k planKey) (o planOutcome, err error) {
 		defer guardEffect("plan", &err)
+		ctx = WithExecContext(ctx, appExec(purposePlan))
 		raw, format, ok, err := k.conn.explainStructured(ctx, k.sql)
 		if err != nil {
 			return planOutcome{Err: firstLine(err.Error())}, nil
@@ -1858,6 +1975,7 @@ func newModel() *model {
 	// and network work stay on the effect worker.
 	m.search = ui.NewEffectKeyed(func(ctx context.Context, k searchKey) (sr searchResult, err error) {
 		defer guardEffect("search", &err)
+		ctx = WithExecContext(ctx, appExec(purposeSearch))
 		dialect := ""
 		if c := k.conn; c != nil {
 			dialect = c.Profile.Kind
@@ -1913,6 +2031,7 @@ func newModel() *model {
 	// caller refreshes the structure afterwards.
 	m.designApply = ui.NewEffectKeyed(func(ctx context.Context, k designApplyKey) (o designApplyOutcome, err error) {
 		defer guardEffect("designer", &err)
+		ctx = WithExecContext(ctx, appExec(purposeDesign))
 		for _, stmt := range strings.Split(k.stmts, "\x01") {
 			if strings.TrimSpace(stmt) == "" {
 				continue
@@ -1955,17 +2074,18 @@ func newModel() *model {
 	// instead of showing an empty table.
 	m.mon = ui.NewEffectKeyed(func(ctx context.Context, k monKey) (out []dbcore.ServerVariable, err error) {
 		defer guardEffect("monitor", &err)
-		return k.conn.serverVariables(ctx)
+		return k.conn.serverVariables(WithExecContext(ctx, appExec(purposeMonitor)))
 	})
 	// The session manager: list the live connection's other sessions (engine
 	// specific SQL), and kill one on the pane's confirmation.
 	m.sessList = ui.NewEffectKeyed(func(ctx context.Context, k sessKey) (out []sessionInfo, err error) {
 		defer guardEffect("sessions", &err)
+		ctx = WithExecContext(ctx, appExec(purposeSession))
 		sql, ok := sessionListSQL(k.conn.Profile.Kind)
 		if !ok {
 			return nil, errSessionsUnsupported
 		}
-		view, err := k.conn.execOne(ctx, sql)
+		view, err := k.conn.metaExecute(ctx, sql)
 		if err != nil {
 			return nil, err
 		}
@@ -1977,6 +2097,7 @@ func newModel() *model {
 	})
 	m.sessKill = ui.NewEffectKeyed(func(ctx context.Context, k sessKillKey) (s string, err error) {
 		defer guardEffect("killsession", &err)
+		ctx = WithExecContext(ctx, appExec(purposeSession))
 		if _, err = k.conn.execOne(ctx, k.sql); err != nil {
 			return "", err
 		}
@@ -1986,11 +2107,12 @@ func newModel() *model {
 	// the session list; the kill reuses the session-kill statement).
 	m.lockList = ui.NewEffectKeyed(func(ctx context.Context, k lockKey) (out []lockInfo, err error) {
 		defer guardEffect("locks", &err)
+		ctx = WithExecContext(ctx, appExec(purposeSession))
 		sql, ok := lockListSQL(k.conn.Profile.Kind)
 		if !ok {
 			return nil, errLocksUnsupported
 		}
-		view, err := k.conn.execOne(ctx, sql)
+		view, err := k.conn.metaExecute(ctx, sql)
 		if err != nil {
 			return nil, err
 		}
@@ -2004,11 +2126,12 @@ func newModel() *model {
 	// specific SQL, like the session and lock panels).
 	m.dbListState = ui.NewEffectKeyed(func(ctx context.Context, k dbKey) (out []databaseInfo, err error) {
 		defer guardEffect("databases", &err)
+		ctx = WithExecContext(ctx, appExec(purposeCatalog))
 		sql, ok := databaseListSQL(k.conn.Profile.Kind)
 		if !ok {
 			return nil, errDatabasesUnsupported
 		}
-		view, err := k.conn.execOne(ctx, sql)
+		view, err := k.conn.metaExecute(ctx, sql)
 		if err != nil {
 			return nil, err
 		}
@@ -2091,7 +2214,7 @@ func newModel() *model {
 	// toast and a status line.
 	m.multi = ui.NewEffectKeyed(func(ctx context.Context, k multiExportKey) (o multiExportOutcome, err error) {
 		defer guardEffect("multiexport", &err)
-		o, fatal := runMultiExport(ctx, k)
+		o, fatal := runMultiExport(WithExecContext(withTaskProgress(ctx, &m.multiProgress), appExec(purposeExport)), k)
 		if fatal != "" {
 			o.Err = fatal
 		}
@@ -2181,6 +2304,9 @@ func (m *model) adopt() {
 			// The streamed result's bound comes from the settings: the grid
 			// holds what an export would write.
 			c.exportCap = m.exportCap()
+			// Carry the active catalog generation to a newly opened connection
+			// so its metadata slot opens with the right version.
+			c.setCatalogVersion(m.catalogGeneration)
 			m.conns[c.Profile.Name] = c
 			m.activeKey = c.Profile.Name
 			// A pending database-browser read waits for this connect: now
@@ -2209,6 +2335,8 @@ func (m *model) adopt() {
 				// tree paints immediately, then startLoad refreshes from the server.
 				if cached := cachedSchemas(c.Profile); len(cached) > 0 {
 					m.schemas = cached
+					m.catalogGeneration = catalogGenerationFor(c.Profile)
+					c.setCatalogVersion(m.catalogGeneration)
 					m.catalogVersion++
 					m.tree.rebuild(m.schemas, m.catalogVersion)
 				}
@@ -2227,21 +2355,39 @@ func (m *model) adopt() {
 		}
 	}
 	if schemas, err, ok := m.load.Take(); ok {
+		// The loadKey's conn is the connection whose catalog was read, so
+		// the generation stamp lands even if the user switched tabs meanwhile.
+		k := m.loadKey
 		if err != nil {
 			m.schemaErr = err.Error()
 			m.toast.Show(tr("目录读取失败"), err.Error(), ui.ToastError)
 		} else {
 			m.schemas, m.schemaErr = schemas, ""
+			// Generation is content-derived: "" means unknown (older cache or
+			// no cached entry), which is treated as changed so the tree paints
+			// the fresh snapshot. An unchanged generation still updates the
+			// cached timestamp without rebuilding the tree.
+			gen := catalogGeneration(schemas)
+			changed := gen == "" || m.catalogGeneration == "" || m.catalogGeneration != gen
+			m.catalogGeneration = gen
+			// Stage 2.2: hand the content-derived catalog generation to the
+			// connection so a stale metadata slot is retired before the next
+			// catalog/monitor read. Credentials are never part of this stamp.
+			if k.conn != nil {
+				k.conn.setCatalogVersion(gen)
+			}
 			// Persist the fresh catalog for the next launch (P2-14). Cache
 			// writes are best-effort: a read-only profile dir must never break
 			// a successful connection.
 			if conn := m.activeConn(); conn != nil {
 				_ = rememberSchemas(conn.Profile, cloneSchemas(schemas))
 			}
-			// The catalog changed: re-derive the tree's rows (the tree owns
-			// the structure; the catalog is only its source).
-			m.catalogVersion++
-			m.tree.rebuild(m.schemas, m.catalogVersion)
+			if changed {
+				// The catalog changed: re-derive the tree's rows (the tree owns
+				// the structure; the catalog is only its source).
+				m.catalogVersion++
+				m.tree.rebuild(m.schemas, m.catalogVersion)
+			}
 			// A pending 打开数据: the connection and its catalog are in.
 			if m.deferredOpen.table != "" {
 				open := m.deferredOpen
@@ -2251,47 +2397,34 @@ func (m *model) adopt() {
 		}
 	}
 	if out, runErr, ok := m.exec.Take(); ok {
-		m.running = false
-		m.endRun()
-		m.messages = out.Messages
-		m.locateRunError(out.Messages, runErr)
-		if runErr != nil {
-			m.runErr = runErr.Error()
-		} else {
-			// Every result set becomes a tab; the first is active. A live
-			// filter re-applies to it. Column visibility is session-scoped:
-			// a new run starts fresh.
-			m.results, m.resultIdx = out.Views, 0
-			if len(out.Views) > 0 {
-				m.result = out.Views[0]
-			} else {
-				m.result = nil
-			}
-			m.runErr = ""
-			m.applyFilter()
-			m.hiddenCols = nil
-			m.cellCol = 0
-			m.transposed = false
-			m.cellDetail = false
-			m.multiRows = nil
-			m.selectAnchor = 0
-		}
-		if m.queryHistoryRecording {
-			aff, rowCount := int64(0), int64(0)
-			if n := len(out.Views); n > 0 {
-				last := out.Views[n-1]
-				aff, rowCount = last.Affected, int64(len(last.Rows))
-			}
-			m.history.append(historyEntry{
-				At: time.Now(), Conn: m.activeKey, SQL: m.lastExecutedSQL,
-				Rows: rowCount, Affected: aff, Err: m.runErr,
-			})
-			m.queryHistoryRecording = false
-		}
-		// A broken-connection mark changed the status line; the caches were
-		// about to refresh anyway, but make the transition visible this frame.
+		m.applyRunOutcome(out, runErr)
 		if conn := m.activeConn(); conn != nil && conn.Dead() {
 			m.refreshDerivedViews()
+		}
+	}
+	// Per-console editor runs land on the console that launched them, never
+	// overwriting a result another console is displaying.
+	for i := range m.consoles {
+		con := &m.consoles[i]
+		if con.exec == nil {
+			continue
+		}
+		if out, runErr, ok := con.exec.Take(); ok {
+			con.running = false
+			if out.session != nil {
+				if con.sessionConn != nil && con.sessionConn != out.session {
+					con.sessionConn.Close()
+				}
+				con.sessionConn = out.session
+				con.pinnedTo = out.session.Profile.Name
+				con.sessionConn.inheritSessionSettings(m.conns[out.session.Profile.Name])
+			}
+			if i == m.consoleIdx {
+				m.applyRunOutcome(out, runErr)
+				m.running = con.running
+			} else {
+				m.adoptConsoleOutcome(con, out, runErr)
+			}
 		}
 	}
 	if res, err, ok := m.browse.Take(); ok {
@@ -2973,12 +3106,47 @@ func (m *model) refreshStatusCache() {
 // reconnect drops the dead connection and re-arms its profile. The password
 // is re-read from the OS store (the model never kept it).
 func (m *model) reconnect(name string) {
+	m.closeSessionsForContainer(name)
 	if conn := m.conns[name]; conn != nil {
 		conn.Close()
 		delete(m.conns, name)
 	}
 	m.activeKey = ""
 	m.connectSaved(name)
+}
+
+// closeAllSessions closes every dedicated session owned by any console.
+func (m *model) closeAllSessions() {
+	for i := range m.consoles {
+		con := &m.consoles[i]
+		if con.sessionConn != nil {
+			if con.exec != nil && con.running {
+				con.exec.Cancel()
+			}
+			con.running = false
+			con.sessionConn.Close()
+			con.sessionConn = nil
+		}
+	}
+}
+
+// closeSessionsForContainer rolls back and closes every dedicated session
+// bound to the named connection container (or all containers when name=="").
+func (m *model) closeSessionsForContainer(name string) {
+	for i := range m.consoles {
+		con := &m.consoles[i]
+		if con.sessionConn == nil {
+			continue
+		}
+		if name == "" || con.pinnedTo == name || (con.pinnedTo == "" && m.activeKey == name) {
+			if con.exec != nil {
+				con.exec.Cancel()
+			}
+			con.running = false
+			con.sessionConn.Close()
+			con.sessionConn = nil
+		}
+	}
 }
 
 func (m *model) activeConn() *dbConn { return m.conns[m.activeKey] }
@@ -2995,6 +3163,7 @@ func (m *model) switchConnection(name string) {
 		return
 	}
 	m.schemas, m.schemaErr = nil, ""
+	m.catalogGeneration = ""
 	m.catalogVersion++
 	m.tree.rebuild(nil, m.catalogVersion)
 	m.result, m.results, m.messages, m.runErr = nil, nil, nil, ""
@@ -3005,6 +3174,8 @@ func (m *model) switchConnection(name string) {
 	// then refresh from the server.
 	if cached := cachedSchemas(conn.Profile); len(cached) > 0 {
 		m.schemas = cached
+		m.catalogGeneration = catalogGenerationFor(conn.Profile)
+		conn.setCatalogVersion(m.catalogGeneration)
 		m.catalogVersion++
 		m.tree.rebuild(m.schemas, m.catalogVersion)
 	}
@@ -3017,6 +3188,7 @@ func (m *model) disconnect() {
 	if conn == nil {
 		return
 	}
+	m.closeSessionsForContainer(conn.Profile.Name)
 	conn.Close()
 	delete(m.conns, conn.Profile.Name)
 	// Move to another live connection if there is one.
@@ -3531,19 +3703,29 @@ func (m *model) startLoad() {
 }
 
 func (m *model) runEditor() {
-	conn := m.activeConn()
-	if conn == nil || m.running {
+	m.runEditorText(m.query.Text(), false)
+}
+
+func (m *model) runCurrentStatement() {
+	m.runEditorText(currentStatement(m.query.Text()), true)
+}
+
+func (m *model) runEditorText(sql string, single bool) {
+	container := m.containerForConsole(m.activeConsole())
+	if container == nil || m.activeConsole().running {
 		return
 	}
-	sql := m.query.Text()
 	if strings.TrimSpace(sql) == "" {
 		m.runErr = "先输入一条语句"
 		m.requestRepaint()
 		return
 	}
-	// The write guard sees every statement of the script before anything runs.
 	guard := writeGuard{Level: m.settings.GuardLevel}
-	for _, stmt := range splitStatements(sql) {
+	stmts := splitStatements(sql)
+	if single {
+		stmts = []string{sql}
+	}
+	for _, stmt := range stmts {
 		q := guard.check(stmt)
 		if q != "" {
 			if q == "REFUSE" {
@@ -3554,6 +3736,7 @@ func (m *model) runEditor() {
 			m.confirmQuestion = q
 			m.confirmStmts = sql
 			m.confirmBound = ""
+			m.confirmConsole = m.activeConsole().sessionID
 			m.confirmOpen = true
 			return
 		}
@@ -3561,55 +3744,38 @@ func (m *model) runEditor() {
 	m.executeNow(sql)
 }
 
-// runCurrentStatement runs only the statement the editor's tail belongs to
-// (DBeaver's "Execute SQL Statement"; Ctrl+L). The write guard still sees it,
-// like any editor run.
-func (m *model) runCurrentStatement() {
-	conn := m.activeConn()
-	if conn == nil || m.running {
-		return
-	}
-	stmt := currentStatement(m.query.Text())
-	if strings.TrimSpace(stmt) == "" {
-		m.runErr = "先输入一条语句"
-		m.requestRepaint()
-		return
-	}
-	guard := writeGuard{Level: m.settings.GuardLevel}
-	if q := guard.check(stmt); q != "" {
-		if q == "REFUSE" {
-			m.runErr = "已拒绝：写语句缺少 WHERE（防护档位：无 WHERE 拒绝）"
-			m.requestRepaint()
-			return
-		}
-		m.confirmQuestion = q
-		m.confirmStmts = stmt
-		m.confirmBound = ""
-		m.confirmOpen = true
-		return
-	}
-	m.executeNow(stmt)
-}
-
-// executeNow runs the script without re-checking the guard (the confirm
-// dialog's confirmed path comes here too). A statement with `:name`
-// parameters prompts for their values first; the run then binds them.
 func (m *model) executeNow(sql string) {
 	if m.activeConn() == nil {
 		return
 	}
+	// executeNow comes from the editor and its confirm/DDL paths: route
+	// through the console session unless an explicit non-editor caller
+	// armed m.confirmConsole/m.paramConsole.
 	if names := sqlParamNames(sql); len(names) > 0 {
 		m.paramPendingSQL = sql
 		m.paramRows = m.paramRowsFor(names)
 		m.paramOpen = true
+		if m.paramConsole == "" {
+			m.paramConsole = m.activeConsole().sessionID
+		}
 		m.requestRepaint()
 		return
 	}
-	m.startRun(sql, "")
+	con := m.activeConsole()
+	cid := m.confirmConsole
+	if m.paramConsole != "" {
+		cid = m.paramConsole
+	}
+	m.confirmConsole, m.paramConsole = "", ""
+	if cid != "" {
+		if target := m.sessionByID(cid); target != nil {
+			m.armConsoleRun(target, sql, "", false)
+			return
+		}
+	}
+	m.armConsoleRun(con, sql, "", false)
 }
 
-// paramRowsFor builds one dialog row per parameter, pre-filling each with the
-// value remembered from the session's last run (still editable).
 func (m *model) paramRowsFor(names []string) []paramRow {
 	rows := make([]paramRow, len(names))
 	for i, name := range names {
@@ -3618,50 +3784,122 @@ func (m *model) paramRowsFor(names []string) []paramRow {
 	return rows
 }
 
-// startRun arms the exec effect for one run; params is the encoded named-
-// parameter payload ("" when the statement has none).
+// startRun arms a model-wide run (grid DML / non-console callers).
 func (m *model) startRun(sql, params string) {
 	conn := m.activeConn()
 	if conn == nil {
 		return
 	}
 	m.gen++
-	m.qKey = queryKey{conn: conn, sql: sql, params: params, gen: m.gen}
+	m.qKey = queryKey{conn: conn, sql: sql, params: params, ec: userExec(), gen: m.gen}
 	m.running = true
 	m.beginRun(conn, sql)
 	m.runErr = ""
 	m.lastExecutedSQL = sql
-	m.queryHistoryRecording = true
+	m.execRecorder.record(userExec(), historyEntry{
+		At: time.Now(), Conn: conn.Profile.Name, SQL: sql,
+	})
 	m.requestRepaint()
 }
 
-// submitParams binds the dialog's values (remembering them for the session)
-// and runs the pending statement.
+// armConsoleRun starts (or queues session opening for) one console run.
+func (m *model) armConsoleRun(con *sqlConsole, sql, params string, explain bool) {
+	container := m.containerForConsole(con)
+	if container == nil || con.running {
+		return
+	}
+	conn := container
+	openSession := false
+	if con.usesDedicatedSession() && supportsIndependentSessions(container) {
+		if con.sessionConn != nil {
+			conn = con.sessionConn
+		} else {
+			openSession = true
+		}
+	} else if con.usesDedicatedSession() && !supportsIndependentSessions(container) && container.Driver != nil && container.Profile.File != "" {
+		// File-backed container that already has a sessionConn: reuse it.
+		if con.sessionConn != nil {
+			conn = con.sessionConn
+		}
+	}
+	// Containers that share the primary connection run through the
+	// model-wide m.exec so m.qKey observes the armed run (grid/tests/pickers).
+	if !openSession && con.sessionConn == nil {
+		m.gen++
+		m.qKey = queryKey{conn: container, sql: sql, params: params, explain: explain, ec: userExec(), gen: m.gen}
+		m.running = true
+		m.beginRun(conn, sql)
+		m.runErr = ""
+		m.lastExecutedSQL = sql
+		m.execRecorder.record(userExec(), historyEntry{
+			At: time.Now(), Conn: conn.Profile.Name, SQL: sql,
+		})
+		m.requestRepaint()
+		return
+	}
+	m.gen++
+	key := queryKey{conn: conn, sql: sql, params: params, explain: explain, ec: userExec(), gen: m.gen, consoleID: con.sessionID, openSession: openSession}
+	con.execKey = key
+	if con.exec == nil {
+		con.exec = ui.NewEffectKeyed(m.consoleExecRun)
+	}
+	con.running = true
+	m.running = true
+	m.beginRun(conn, sql)
+	m.runErr = ""
+	m.lastExecutedSQL = sql
+	m.execRecorder.record(userExec(), historyEntry{
+		At: time.Now(), Conn: conn.Profile.Name, SQL: sql,
+	})
+	m.requestRepaint()
+}
+
 func (m *model) submitParams() {
 	if len(m.paramRows) == 0 || m.paramPendingSQL == "" {
 		m.paramOpen = false
 		return
 	}
-	values := map[string]string{}
 	if m.paramValues == nil {
 		m.paramValues = map[string]string{}
 	}
 	for _, r := range m.paramRows {
-		values[r.Name] = r.Value
 		m.paramValues[r.Name] = r.Value
 	}
 	sql := m.paramPendingSQL
 	m.paramPendingSQL = ""
 	m.paramOpen = false
-	m.startRun(sql, encodeParamValues(m.paramRows))
+	params := encodeParamValues(m.paramRows)
+	cid := m.paramConsole
+	m.paramConsole = ""
+	if cid == "" {
+		cid = m.activeConsole().sessionID
+	}
+	if con := m.sessionByID(cid); con != nil {
+		m.armConsoleRun(con, sql, params, false)
+		return
+	}
+	m.startRun(sql, params)
 }
 
-// cancelParams closes the prompt without running: a half-confirmed parameter
-// run must never execute with stale values.
 func (m *model) cancelParams() {
 	m.paramOpen = false
 	m.paramPendingSQL = ""
+	m.paramConsole = ""
 	m.requestRepaint()
+}
+
+// setRunPurpose / getRunPurpose bridge the effect worker and the UI thread
+// without sharing an unsynchronized string field.
+func (m *model) setRunPurpose(p execPurpose) {
+	m.queryCancelMu.Lock()
+	m.runPurpose = p
+	m.queryCancelMu.Unlock()
+}
+
+func (m *model) getRunPurpose() execPurpose {
+	m.queryCancelMu.Lock()
+	defer m.queryCancelMu.Unlock()
+	return m.runPurpose
 }
 
 // beginRun records what is running: the statement, the connection and the
@@ -3682,18 +3920,88 @@ func (m *model) endRun() {
 	m.runSQL = ""
 	m.runStarted = time.Time{}
 	m.runCancelled = false
+	m.setRunPurpose("")
 }
 
-// cancelQuery aborts the statement in flight.
+// queryCancelEntry is one in-flight run's cancel handle. ConsoleID ties a
+// query run to the editor tab that started it; browse runs have no console and
+// are stopped by the grid's own button.
+type queryCancelEntry struct {
+	Gen       int
+	ConsoleID string
+	Kind      string // "query" or "browse"
+	Cancel    context.CancelFunc
+}
+
+// registerCancel wraps ctx with a cancel that is removed from the registry on
+// completion. Called from the effect worker, never from the UI thread.
+func (m *model) registerCancel(ctx context.Context, gen int, entry queryCancelEntry) (context.Context, func()) {
+	runCtx, cancel := context.WithCancel(ctx)
+	entry.Gen = gen
+	entry.Cancel = cancel
+	m.queryCancelMu.Lock()
+	if m.queryCancels == nil {
+		m.queryCancels = make(map[int]queryCancelEntry)
+	}
+	m.queryCancels[gen] = entry
+	m.queryCancelMu.Unlock()
+	return runCtx, func() {
+		m.queryCancelMu.Lock()
+		if _, ok := m.queryCancels[gen]; ok {
+			delete(m.queryCancels, gen)
+		}
+		m.queryCancelMu.Unlock()
+		cancel()
+	}
+}
+
+// cancelMatching cancels only the registry entries matching pred, and returns
+// how many were cancelled. It never touches the connection scope.
+func (m *model) cancelMatching(pred func(queryCancelEntry) bool) int {
+	m.queryCancelMu.Lock()
+	var cancels []context.CancelFunc
+	for _, e := range m.queryCancels {
+		if pred(e) && e.Cancel != nil {
+			cancels = append(cancels, e.Cancel)
+			e.Cancel = nil
+			m.queryCancels[e.Gen] = e
+		}
+	}
+	m.queryCancelMu.Unlock()
+	for _, cf := range cancels {
+		cf()
+	}
+	return len(cancels)
+}
+
+// cancelQuery aborts the statement in flight for the active console only.
 func (m *model) cancelQuery() {
-	conn := m.activeConn()
-	if conn == nil {
+	con := m.activeConsole()
+	if m.containerForConsole(con) == nil {
 		return
 	}
-	// The panel says the statement is being cancelled: the server may take
-	// a moment to answer, and pretending it stopped is a lie.
 	m.runCancelled = true
-	conn.cancel()
+	if con != nil {
+		con.cancelled = true
+	}
+	cid := ""
+	if con != nil {
+		cid = con.sessionID
+	}
+	m.cancelMatching(func(e queryCancelEntry) bool {
+		return e.Kind == "query" && e.ConsoleID == cid
+	})
+	m.requestRepaint()
+}
+
+// cancelBrowse aborts the in-flight grid page read without touching any SQL
+// console run or the connection scope.
+func (m *model) cancelBrowse() {
+	m.cancelMatching(func(e queryCancelEntry) bool {
+		return e.Kind == "browse"
+	})
+	m.browsing = false
+	m.browseErr = tr("已停止翻页")
 	m.requestRepaint()
 }
 
@@ -3701,25 +4009,17 @@ func (m *model) cancelQuery() {
 // statement and runs it. A script explains its first statement — the plan of
 // a script is ambiguous — and the header note says which one.
 func (m *model) explainEditor() {
-	conn := m.activeConn()
-	if conn == nil || m.running {
+	con := m.activeConsole()
+	if m.containerForConsole(con) == nil || con.running {
 		return
 	}
-	sql := m.query.Text()
-	stmts := splitStatements(sql)
+	stmts := splitStatements(m.query.Text())
 	if len(stmts) == 0 {
 		m.runErr = "先输入一条语句"
 		m.requestRepaint()
 		return
 	}
-	m.gen++
-	m.qKey = queryKey{conn: conn, sql: stmts[0], explain: true, gen: m.gen}
-	m.running = true
-	m.beginRun(conn, stmts[0])
-	m.runErr = ""
-	m.lastExecutedSQL = stmts[0]
-	m.queryHistoryRecording = true
-	m.requestRepaint()
+	m.armConsoleRun(con, stmts[0], "", true)
 }
 
 // startSearch arms the full-text search across all loaded catalog tables that
@@ -4702,12 +5002,212 @@ func (m *model) syncConsole() {
 	// the user sees and what the undo history tracks.
 	if m.queryEditor != nil {
 		m.consoles[m.consoleIdx].Text = m.queryEditor.String()
-		return
+	} else {
+		m.consoles[m.consoleIdx].Text = m.query.Text()
 	}
-	m.consoles[m.consoleIdx].Text = m.query.Text()
+	m.saveConsoleView(&m.consoles[m.consoleIdx])
 }
 
-// loadConsole puts a console's text into the editor field.
+// saveConsoleView snapshots the shared result/message pane onto a console
+// before another console takes over the pane.
+func (m *model) saveConsoleView(con *sqlConsole) {
+	if con == nil {
+		return
+	}
+	con.result, con.results, con.resultIdx = m.result, m.results, m.resultIdx
+	con.messages, con.runErr = m.messages, m.runErr
+}
+
+func (m *model) restoreConsoleView(con *sqlConsole) {
+	m.result, m.results, m.resultIdx = con.result, con.results, con.resultIdx
+	m.messages, m.runErr = con.messages, con.runErr
+	m.hiddenCols, m.multiRows = nil, nil
+	m.transposed, m.cellDetail = false, false
+	m.applyFilter()
+}
+
+func (m *model) newConsoleState(text string) sqlConsole {
+	m.nextSessionSeq++
+	id := fmt.Sprintf("console-%d", m.nextSessionSeq)
+	mode := sessionModeMulti
+	if m.sessionModeDefault() == sessionModeSingle {
+		mode = sessionModeSingle
+	}
+	if m.sessionScopes != nil {
+		m.sessionScopes.register(sessionScope{ID: id, ConnName: m.activeKey, Mode: mode})
+	}
+	return sqlConsole{Text: text, sessionID: id, sessionMode: mode}
+}
+
+func (m *model) sessionModeDefault() string {
+	if m.settings.SessionMode == sessionModeSingle {
+		return sessionModeSingle
+	}
+	return sessionModeMulti
+}
+
+func (m *model) sessionByID(id string) *sqlConsole {
+	for i := range m.consoles {
+		if m.consoles[i].sessionID == id {
+			return &m.consoles[i]
+		}
+	}
+	return nil
+}
+
+// containerForConsole returns the connection container this console is
+// pinned to, or nil when unpinned with no active connection.
+func (m *model) containerForConsole(con *sqlConsole) *dbConn {
+	if con == nil {
+		return m.activeConn()
+	}
+	if con.pinnedTo != "" {
+		return m.conns[con.pinnedTo]
+	}
+	return m.activeConn()
+}
+
+// queryConn is the dbConn a user's editor statement on the active console
+// executes against: the independent session in Multi mode, or the primary
+// connection container in Single mode. It returns (nil, false) while a
+// Multi-mode session is still being opened; in that case the caller arms an
+// openSession run on the container so opening happens off the UI thread.
+func (m *model) queryConn() (*dbConn, bool) {
+	con := m.activeConsole()
+	container := m.containerForConsole(con)
+	if container == nil {
+		return nil, false
+	}
+	if con.effectiveMode() == sessionModeSingle {
+		return container, true
+	}
+	if con.sessionConn != nil {
+		return con.sessionConn, true
+	}
+	return container, false // open an independent session in the worker
+}
+
+// effectiveMode collapses Dual into Multi for consumers that only distinguish
+// "own session" from "shared session" (run routing, cancel scope, tx panel).
+func (c *sqlConsole) effectiveMode() string {
+	if c.sessionMode == sessionModeSingle {
+		return sessionModeSingle
+	}
+	return sessionModeMulti
+}
+
+// usesDedicatedSession reports whether this console owns a separate dbConn.
+// Both Multi and Dual do; only Single shares the container's primary conn.
+func (c *sqlConsole) usesDedicatedSession() bool {
+	return c.sessionMode == sessionModeMulti || c.sessionMode == sessionModeDual
+}
+
+// sessionModeLabel is the button text for the three-state toggle.
+func sessionModeLabel(mode string) string {
+	switch mode {
+	case sessionModeSingle:
+		return tr("会话: Single")
+	case sessionModeDual:
+		return tr("会话: Dual")
+	default:
+		return tr("会话: Multi")
+	}
+}
+
+// nextSessionMode cycles Multi → Single → Dual → Multi.
+func nextSessionMode(mode string) string {
+	switch mode {
+	case sessionModeSingle:
+		return sessionModeDual
+	case sessionModeDual:
+		return sessionModeMulti
+	default:
+		return sessionModeSingle
+	}
+}
+
+// supportsIndependentSessions reports whether a container can open an
+// additional real server session for Multi mode. SQLite ":memory:" gives
+// each pool its own private empty database, so consoles on ":memory:" must
+// share the container; synthetic test drivers (no File/pluginConn) likewise
+// run on the container itself.
+func supportsIndependentSessions(container *dbConn) bool {
+	if container == nil {
+		return false
+	}
+	if container.pluginConn != nil {
+		return true
+	}
+	f := strings.TrimSpace(container.Profile.File)
+	return f != "" && !strings.EqualFold(f, ":memory:") && container.Driver != nil
+}
+
+// adoptConsoleOutcome stores a background console's result in its own slot.
+func (m *model) adoptConsoleOutcome(con *sqlConsole, out execOutcome, runErr error) {
+	con.messages = out.Messages
+	for _, e := range m.execRecorder.drain() {
+		m.history.append(e)
+	}
+	if con.cancelled {
+		con.cancelled = false
+		if runErr != nil {
+			con.runErr = tr("已取消") + ": " + runErr.Error()
+		} else {
+			con.runErr = tr("已取消")
+		}
+		return
+	}
+	if runErr != nil {
+		con.runErr = runErr.Error()
+		return
+	}
+	con.results, con.resultIdx, con.runErr = out.Views, 0, ""
+	if len(out.Views) > 0 {
+		con.result = out.Views[0]
+	} else {
+		con.result = nil
+	}
+}
+
+// applyRunOutcome applies an execOutcome (active console or model-wide).
+func (m *model) applyRunOutcome(out execOutcome, runErr error) {
+	m.running = false
+	cancelled := m.runCancelled
+	m.endRun()
+	m.messages = out.Messages
+	m.locateRunError(out.Messages, runErr)
+	if cancelled {
+		if runErr != nil {
+			m.runErr = tr("已取消") + ": " + runErr.Error()
+		} else {
+			m.runErr = tr("已取消")
+		}
+	} else if runErr != nil {
+		m.runErr = runErr.Error()
+	} else {
+		m.results, m.resultIdx = out.Views, 0
+		if len(out.Views) > 0 {
+			m.result = out.Views[0]
+		} else {
+			m.result = nil
+		}
+		m.runErr = ""
+		m.applyFilter()
+		m.hiddenCols = nil
+		m.cellCol = 0
+		m.transposed = false
+		m.cellDetail = false
+		m.multiRows = nil
+		m.selectAnchor = 0
+	}
+	for _, e := range m.execRecorder.drain() {
+		m.history.append(e)
+	}
+	m.saveConsoleView(m.activeConsole())
+	m.refreshDerivedViews()
+}
+
+// loadConsole puts a console's text and result pane into the editor.
 func (m *model) loadConsole(i int) {
 	if i < 0 || i >= len(m.consoles) {
 		return
@@ -4715,31 +5215,48 @@ func (m *model) loadConsole(i int) {
 	m.syncConsole()
 	m.consoleIdx = i
 	m.setEditorText(m.consoles[i].Text)
+	m.restoreConsoleView(&m.consoles[i])
+	m.running = m.consoles[i].running
 	m.requestRepaint()
 }
 
 // newConsole adds an editor tab and switches to it (Ctrl+T).
 func (m *model) newConsole() {
 	m.syncConsole()
-	m.consoles = append(m.consoles, sqlConsole{Text: ""})
+	m.consoles = append(m.consoles, m.newConsoleState(""))
 	m.consoleIdx = len(m.consoles) - 1
+	m.result, m.results, m.resultIdx, m.messages, m.runErr = nil, nil, 0, nil, ""
+	m.running = false
 	m.setEditorText("")
 	m.requestRepaint()
 }
 
 // closeConsole removes the active editor tab (Ctrl+W or the tab's ×). Closing
-// the last one leaves one empty console, as DBeaver does.
+// the last one leaves one empty console, as DBeaver does. A dedicated
+// session's transaction rolls back and its server session closes with the tab.
 func (m *model) closeConsole() {
 	m.syncConsole()
 	i := m.consoleIdx
+	removed := m.consoles[i]
+	if removed.exec != nil {
+		removed.exec.Cancel()
+	}
+	if removed.sessionConn != nil {
+		removed.sessionConn.Close()
+	}
+	if m.sessionScopes != nil {
+		m.sessionScopes.drop(removed.sessionID)
+	}
 	m.consoles = append(m.consoles[:i], m.consoles[i+1:]...)
 	if len(m.consoles) == 0 {
-		m.consoles = []sqlConsole{{Text: ""}}
+		m.consoles = []sqlConsole{m.newConsoleState("")}
 		m.consoleIdx = 0
 	} else if m.consoleIdx >= len(m.consoles) {
 		m.consoleIdx = len(m.consoles) - 1
 	}
 	m.setEditorText(m.consoles[m.consoleIdx].Text)
+	m.restoreConsoleView(&m.consoles[m.consoleIdx])
+	m.running = m.consoles[m.consoleIdx].running
 	m.requestRepaint()
 }
 
@@ -4847,7 +5364,7 @@ func (m *model) recallGuard() {
 		return // already inside a recall, or nothing to lose
 	}
 	m.syncConsole()
-	m.consoles = append(m.consoles, sqlConsole{Text: ""})
+	m.consoles = append(m.consoles, m.newConsoleState(""))
 	m.consoleIdx = len(m.consoles) - 1
 	m.setEditorText("")
 }
@@ -4935,7 +5452,7 @@ func (m *model) doExport() {
 	// grid must not change what this file carries.
 	m.exportQueue.add(m.exportKind, path, src, m.browseTable)
 	m.exportOpen = false
-	m.exportTasksOpen = true
+	m.tasksOpen = true
 	// The grid's rowCap is a display bound. A file written from a capped
 	// grid carries that bound silently — the reader of the file cannot tell
 	// a full export from a truncated one — so the export says it out loud.
@@ -5211,12 +5728,14 @@ func (m *model) startBoundRun(stmts []boundStmt) {
 	}
 	display := boundDisplayScript(stmts)
 	m.gen++
-	m.qKey = queryKey{conn: conn, sql: display, bound: encodeBound(stmts), gen: m.gen}
+	m.qKey = queryKey{conn: conn, sql: display, bound: encodeBound(stmts), ec: userExec(), gen: m.gen}
 	m.running = true
 	m.beginRun(conn, display)
 	m.runErr = ""
 	m.lastExecutedSQL = display
-	m.queryHistoryRecording = true
+	m.execRecorder.record(userExec(), historyEntry{
+		At: time.Now(), Conn: conn.Profile.Name, SQL: display,
+	})
 	m.requestRepaint()
 }
 
@@ -5453,6 +5972,7 @@ func (m *model) armImport() {
 	m.importing = true
 	m.importErr = ""
 	m.gen++
+	m.importProgress.reset(m.requestRepaint)
 	mappingJSON, _ := json.Marshal(m.buildImportMapping())
 	m.iKey = importKey{conn: conn, schema: m.browseSchemaOrDefault(), path: m.importPath, table: m.importTable, header: m.importHeader, gen: m.gen, mapping: string(mappingJSON)}
 	m.requestRepaint()
@@ -5498,6 +6018,7 @@ func (m *model) armTransfer() {
 		return
 	}
 	m.gen++
+	m.xferProgress.reset(m.requestRepaint)
 	m.xferKey = xferKey{
 		src: src, dst: dst,
 		srcSchema: m.browseSchemaOrDefault(), srcTable: m.browseTable,
@@ -5508,21 +6029,30 @@ func (m *model) armTransfer() {
 	m.requestRepaint()
 }
 
-// toggleManualCommit flips the active connection's commit mode (DBeaver's
-// auto/manual toggle). Switching back to auto with a transaction open rolls
-// it back first — silently committing on a mode change is how a half-done
-// write becomes permanent.
+// activeTxConn returns the session that owns the active console's manual
+// transaction: the dedicated session in Multi mode, the container in Single.
+func (m *model) activeTxConn() *dbConn {
+	con := m.activeConsole()
+	if con != nil && con.effectiveMode() == sessionModeMulti && con.sessionConn != nil {
+		return con.sessionConn
+	}
+	return m.activeConn()
+}
+
 func (m *model) toggleManualCommit() {
-	conn := m.activeConn()
+	conn := m.activeTxConn()
 	if conn == nil {
 		m.toast.Show(tr("未连接"), tr("先连接一个数据库再切换提交模式"), ui.ToastWarning)
 		return
 	}
 	conn.txmu.Lock()
 	conn.manualMode = !conn.manualMode
-	m.manualCommit = conn.manualMode
+	on := conn.manualMode
 	conn.txmu.Unlock()
-	if !conn.manualMode {
+	if conn == m.activeConn() || conn == m.activeConsole().sessionConn {
+		m.manualCommit = on
+	}
+	if !on {
 		m.gen++
 		m.txKey = txKey{conn: conn, op: "rollback", gen: m.gen}
 		m.txMsg = ""
@@ -5533,9 +6063,8 @@ func (m *model) toggleManualCommit() {
 	m.requestRepaint()
 }
 
-// commitTx / rollbackTx arm the transaction effect on the active connection.
 func (m *model) commitTx() {
-	conn := m.activeConn()
+	conn := m.activeTxConn()
 	if conn == nil || !conn.InManualTx() {
 		return
 	}
@@ -5545,6 +6074,82 @@ func (m *model) commitTx() {
 }
 
 func (m *model) rollbackTx() {
+	conn := m.activeTxConn()
+	if conn == nil || !conn.InManualTx() {
+		return
+	}
+	m.gen++
+	m.txKey = txKey{conn: conn, op: "rollback", gen: m.gen}
+	m.requestRepaint()
+}
+
+// toggleSessionMode cycles the active console through Multi → Single → Dual.
+// Multi gives each console an independent session; Single shares the primary
+// container session; Dual keeps the console's own session AND the primary
+// session's manual transaction live side by side. Switching away from a mode
+// with a dedicated session closes it (an uncommitted transaction rolls back,
+// never silently commits), so both the console and primary sessions must be
+// clear before leaving Dual. The chosen mode persists as the default for new
+// consoles.
+func (m *model) toggleSessionMode() {
+	con := m.activeConsole()
+	if con == nil {
+		return
+	}
+	primary := m.activeConn()
+	if (m.activeTxConn() != nil && m.activeTxConn().InManualTx()) ||
+		(primary != nil && primary.InManualTx()) {
+		m.toast.Show(tr("存在未提交事务"), tr("请先提交或回滚当前会话的事务再切换会话模式"), ui.ToastWarning)
+		return
+	}
+	oldMode := con.sessionMode
+	if oldMode == "" {
+		oldMode = sessionModeMulti
+	}
+	con.sessionMode = nextSessionMode(oldMode)
+	// Leaving a dedicated-session mode closes the console's session; entering
+	// Single does not close the primary connection (its tx must be clear).
+	if !con.usesDedicatedSession() && con.sessionConn != nil {
+		con.sessionConn.Close()
+		con.sessionConn = nil
+	}
+	switch con.sessionMode {
+	case sessionModeSingle:
+		m.toast.Show(tr("已切换为 Single 共享会话"), tr("此控制台与其它 Single 控制台共用同一事务会话"), ui.ToastInfo)
+	case sessionModeDual:
+		m.toast.Show(tr("已切换为 Dual 双会话"), tr("此控制台使用独立会话，同时主连接事务保持独立"), ui.ToastInfo)
+	default:
+		m.toast.Show(tr("已切换为 Multi 独立会话"), tr("此控制台使用独立会话，事务与其它控制台互不干扰"), ui.ToastSuccess)
+	}
+	if m.sessionScopes != nil {
+		m.sessionScopes.register(sessionScope{ID: con.sessionID, ConnName: m.activeKey, Mode: con.sessionMode})
+	}
+	m.settings.SessionMode = con.sessionMode
+	saveSettings(m.settings)
+	if con.sessionMode == sessionModeSingle {
+		if primary != nil {
+			if note := ddlImplicitCommitNote(primary.Profile.Kind); note != "" {
+				m.toast.Show(tr("会话模式风险"), note, ui.ToastWarning)
+			}
+		}
+	}
+	m.requestRepaint()
+}
+
+// commitPrimaryTx / rollbackPrimaryTx act on the primary connection's manual
+// transaction, which stays live alongside the console's own session in Dual
+// mode. Without these, a primary transaction would be unreachable from the UI.
+func (m *model) commitPrimaryTx() {
+	conn := m.activeConn()
+	if conn == nil || !conn.InManualTx() {
+		return
+	}
+	m.gen++
+	m.txKey = txKey{conn: conn, op: "commit", gen: m.gen}
+	m.requestRepaint()
+}
+
+func (m *model) rollbackPrimaryTx() {
 	conn := m.activeConn()
 	if conn == nil || !conn.InManualTx() {
 		return

@@ -42,12 +42,7 @@ func commentSupported(kind, target string) bool {
 	if target != "table" && target != "column" {
 		return false
 	}
-	switch kernelKind(kind) {
-	case string(dbcore.KindPostgres), string(dbcore.KindMySQL),
-		string(dbcore.KindMSSQL), string(dbcore.KindOracle), string(dbcore.KindDM):
-		return true
-	}
-	return false
+	return engineSupports(kind, capComment)
 }
 
 // setCommentDDL builds the statement that sets (or clears) one comment.
@@ -88,7 +83,11 @@ func setCommentDDL(target commentTarget, text, dialect string) (string, error) {
 		}
 		return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s COMMENT %s;",
 			table, sqlIdent(target.Column, dialect), typ, literal), nil
-	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM):
+	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM),
+		string(dbcore.KindDuckDB):
+		// DuckDB's COMMENT ON TABLE/COLUMN spelling is the same (probed
+		// 2026-12-26 against a local file; read back through duckdb_tables()
+		// and duckdb_columns()).
 		kind := "TABLE"
 		if target.Kind == "column" {
 			kind = "COLUMN"
@@ -145,7 +144,8 @@ func clearCommentDDL(target commentTarget, dialect string) (string, error) {
 	case string(dbcore.KindMySQL):
 		// Clearing is the same statement with an empty comment.
 		return setCommentDDL(target, "", dialect)
-	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM):
+	case string(dbcore.KindPostgres), string(dbcore.KindOracle), string(dbcore.KindDM),
+		string(dbcore.KindDuckDB):
 		kind := "TABLE"
 		if target.Kind == "column" {
 			kind = "COLUMN"

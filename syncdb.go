@@ -620,6 +620,7 @@ func syncTable(ctx context.Context, src, dst *dbConn, schema, table string) sync
 			break
 		}
 		res.Rows += len(view.Rows)
+		addProgress(ctx, len(view.Rows))
 		keep, skipped := syncFilterRows(view.Rows, pk, existing)
 		res.Skipped += skipped
 		if len(keep) > 0 {

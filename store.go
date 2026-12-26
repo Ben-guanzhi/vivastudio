@@ -128,6 +128,11 @@ type settings struct {
 	// Zero uses the default (200). Changing it reloads page 1.
 	PageSize int `json:"pageSize,omitempty"`
 
+	// SessionMode is the default SQL console session mode: "multi" opens an
+	// independent server session per console (separate transactions), "single"
+	// shares the connection container's primary session across consoles.
+	SessionMode string `json:"sessionMode,omitempty"`
+
 	// ExportRowLimit bounds how many rows one export writes. It is separate
 	// from the grid's display cap: a file that silently inherits the grid's
 	// 5000-row view limit has dropped rows the user asked for. Zero uses the

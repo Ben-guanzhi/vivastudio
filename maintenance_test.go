@@ -36,9 +36,9 @@ func TestMaintenanceActionsPerEngine(t *testing.T) {
 			}
 		}
 	}
-	// PostgreSQL gets ANALYZE and VACUUM; MySQL gets OPTIMIZE.
+	// PostgreSQL gets ANALYZE, VACUUM and TRUNCATE; MySQL gets OPTIMIZE.
 	pg := maintenanceActions("postgresql")
-	var pgAnalyze, pgVacuum bool
+	var pgAnalyze, pgVacuum, pgTruncate bool
 	for _, a := range pg {
 		stmt, _ := a.Build("public", "users")
 		if strings.HasPrefix(stmt, "ANALYZE ") {
@@ -47,9 +47,33 @@ func TestMaintenanceActionsPerEngine(t *testing.T) {
 		if strings.HasPrefix(stmt, "VACUUM") {
 			pgVacuum = true
 		}
+		if strings.HasPrefix(stmt, "TRUNCATE TABLE ") {
+			pgTruncate = true
+		}
 	}
-	if !pgAnalyze || !pgVacuum {
-		t.Fatalf("postgresql actions missing ANALYZE/VACUUM")
+	if !pgAnalyze || !pgVacuum || !pgTruncate {
+		t.Fatalf("postgresql actions missing ANALYZE/VACUUM/TRUNCATE: %+v", pg)
+	}
+	// DuckDB was probed 2026-12-26: ANALYZE/VACUUM/TRUNCATE OK, REINDEX rejected.
+	duck := maintenanceActions("duckdb")
+	var duckAnalyze, duckVacuum, duckTruncate bool
+	for _, a := range duck {
+		stmt, _ := a.Build("", "users")
+		if strings.HasPrefix(stmt, "ANALYZE ") {
+			duckAnalyze = true
+		}
+		if strings.HasPrefix(stmt, "VACUUM") {
+			duckVacuum = true
+		}
+		if strings.HasPrefix(stmt, "TRUNCATE TABLE ") {
+			duckTruncate = true
+		}
+		if a.Label == tr("重建索引") {
+			t.Fatal("DuckDB must not offer REINDEX (rejected by the engine)")
+		}
+	}
+	if !duckAnalyze || !duckVacuum || !duckTruncate {
+		t.Fatalf("duckdb actions missing ANALYZE/VACUUM/TRUNCATE: %+v", duck)
 	}
 	my := maintenanceActions("mysql")
 	var myOptimize bool

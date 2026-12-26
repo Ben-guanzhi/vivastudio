@@ -6,7 +6,7 @@ toolchain go1.27.4
 
 require (
 	github.com/Ben-guanzhi/dbcore v0.21.0
-	github.com/Ben-guanzhi/host-sdk v1.5.0
+	github.com/Ben-guanzhi/host-sdk v1.6.0
 	github.com/Ben-guanzhi/plugin-runtime v0.1.1
 	github.com/vivaui/viva v0.6.5
 	golang.org/x/crypto v0.59.0

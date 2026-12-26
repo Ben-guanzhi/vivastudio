@@ -130,6 +130,8 @@ func filterMonitorVariables(vars []dbcore.ServerVariable, query string) []dbcore
 }
 
 // monitorSupported reports whether the engine can report variables at all.
+// The answer comes from the declarative capability table; monitorMetrics
+// remains the per-engine headline metric recipe.
 func monitorSupported(kind string) bool {
-	return len(monitorMetrics(kind)) > 0
+	return engineSupports(kind, capMonitor)
 }

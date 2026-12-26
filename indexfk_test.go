@@ -314,6 +314,10 @@ func TestEngineCapabilityMatrixPerKind(t *testing.T) {
 		// DM8: every capability verified against a live 20241022 instance
 		// (sessions, locks, monitor, isolation, CHECK, partition browse).
 		{"dm", true, true, true, true, true, true, true},
+		{"clickhouse", true, false, false, false, false, false, false},
+		{"trino", true, false, false, false, false, false, false},
+		{"duckdb", false, false, false, false, true, false, false},
+		{"mongo", false, false, false, false, false, false, false},
 		{"sqlite", false, false, false, false, false, false, false},
 		{"redis", false, false, false, false, false, false, false},
 	}

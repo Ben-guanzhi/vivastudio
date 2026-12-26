@@ -37,6 +37,9 @@ func (m *model) runPanel(c ui.C) {
 			label = tr("正在取消")
 		}
 		ui.Text(c, label).FontSize(11).Bold().Color(theme.Foreground)
+		if purpose := m.getRunPurpose(); purpose != "" {
+			ui.Text(c, tr(purposeLabel(purpose))).FontSize(11).Color(theme.Accent)
+		}
 		if m.runConn != "" {
 			ui.Text(c, m.runConn).FontSize(11).Muted()
 		}

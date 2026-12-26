@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/Ben-guanzhi/dbcore"
@@ -61,5 +62,75 @@ func TestCloneSchemas(t *testing.T) {
 	clone[0].Tables[0].Name = "changed"
 	if orig[0].Tables[0].Name != "t" {
 		t.Fatal("clone mutated the original")
+	}
+}
+
+func TestCatalogGenerationStableAndSensitive(t *testing.T) {
+	a := []schemaNode{{Name: "main", Tables: []tableNode{
+		{Schema: "main", Name: "t", Type: "table", Columns: []dbcore.ColumnInfo{{Name: "id", Type: "int"}}},
+	}}}
+	// Volatile row estimates must not change the generation.
+	b := cloneSchemas(a)
+	b[0].Tables[0].Rows = 9999
+	b[0].Tables[0].RowsText = "9,999"
+	if catalogGeneration(a) != catalogGeneration(b) {
+		t.Fatal("row estimate changed the catalog generation")
+	}
+	// A structural change must change the generation.
+	c := cloneSchemas(a)
+	c[0].Tables[0].Columns[0].Type = "bigint"
+	if catalogGeneration(a) == catalogGeneration(c) {
+		t.Fatal("column type change did not change the generation")
+	}
+	// Delimiter collision: field boundaries must be length-delimited.
+	x := []schemaNode{{Name: "a", Tables: []tableNode{{Name: "bc"}}}}
+	y := []schemaNode{{Name: "ab", Tables: []tableNode{{Name: "c"}}}}
+	if catalogGeneration(x) == catalogGeneration(y) {
+		t.Fatal("field boundary collision in catalog generation")
+	}
+	if !strings.HasPrefix(catalogGeneration(a), "sha256:") {
+		t.Fatal("generation is not content-addressed")
+	}
+}
+
+func TestCatalogCacheStoresGeneration(t *testing.T) {
+	dir := t.TempDir()
+	old := profileDirOverride
+	profileDirOverride = dir
+	defer func() { profileDirOverride = old }()
+
+	p := connProfile{Name: "dev", Kind: "sqlite", File: "x.db"}
+	schemas := []schemaNode{{Name: "main", Tables: []tableNode{{Name: "t"}}}}
+	if err := rememberSchemas(p, schemas); err != nil {
+		t.Fatal(err)
+	}
+	want := catalogGeneration(schemas)
+	if got := catalogGenerationFor(p); got != want {
+		t.Fatalf("generation = %q, want %q", got, want)
+	}
+	// A changed signature invalidates the generation as well.
+	q := p
+	q.File = "y.db"
+	if catalogGenerationFor(q) != "" {
+		t.Fatal("stale signature still returned a generation")
+	}
+	// Credentials live outside connProfile; a non-signature profile change
+	// (color) must not invalidate the generation of the same catalog.
+	r := p
+	r.Color = "red"
+	if catalogGenerationFor(r) != want {
+		t.Fatal("non-signature change invalidated the generation")
+	}
+	// Older cache files without generation treat it as unknown (""), never
+	// as "unchanged".
+	cache := loadCatalogCache()
+	entry := cache[p.Name]
+	entry.Generation = ""
+	cache[p.Name] = entry
+	if err := saveCatalogCache(cache); err != nil {
+		t.Fatal(err)
+	}
+	if catalogGenerationFor(p) != "" {
+		t.Fatal("legacy cache should report unknown generation")
 	}
 }

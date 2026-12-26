@@ -163,6 +163,10 @@ type dbConn struct {
 	// ride the raw Call path, which the bound Conn view does not expose.
 	pluginHost *plugindriver.ConnDriver
 	pluginID   string
+	// meta is the optional Stage 3 metadata wire slot (plugin connections
+	// only). Schema/table/monitor reads route here so a long user query on
+	// the primary connID cannot block catalog expansion.
+	meta metaSlotState
 	// tunnel is the SSH local forward this connection rides (nil = direct).
 	tunnel *sshTunnel
 	// proxy is the SOCKS5/HTTP proxy local forward this connection rides
@@ -238,14 +242,62 @@ func openConnection(ctx context.Context, p connProfile, password, sshPassword, p
 	// stores (sqlexport.go), which is why the setting is read rather than
 	// assumed. If the read fails the field stays false, leaving MySQL on its
 	// dialect default — escaping on, verified on a default 8.4 instance.
-	if kernelKind(p.Kind) == string(dbcore.KindMySQL) {
-		if v, merr := c.execOne(ctx, "SELECT @@sql_mode"); merr == nil && len(v.Rows) > 0 && len(v.Rows[0]) > 0 {
+	// The probe statement and whether the engine needs it are a dialect fact
+	// (sqlexport.go owns them); the common layer only runs the statement.
+	if probe, ok := noBackslashEscapesProbeSQL(p.Kind); ok {
+		if v, merr := c.execOne(ctx, probe); merr == nil && len(v.Rows) > 0 && len(v.Rows[0]) > 0 {
 			c.noBackslashEscapes = strings.Contains(strings.ToUpper(v.Rows[0][0]), "NO_BACKSLASH_ESCAPES")
 		} else if merr != nil {
 			log.Printf("[connect] sql_mode not read, export escaping uses the MySQL default: %v", merr)
 		}
 	}
 	return c, nil
+}
+
+// openSessionConn opens an independent server session for a SQL console on
+// the same connection profile. Unlike openMetaSlot this is a full read/write
+// session with its own BeginTx/CommitTx/RollbackTx state, so two Multi-mode
+// consoles can hold two independent transactions on one connection container.
+func openSessionConn(ctx context.Context, base *dbConn) (*dbConn, error) {
+	if base == nil {
+		return nil, errors.New("会话所属连接不存在")
+	}
+	p := base.Profile
+	// openPlugin rewrote Profile.Host/Port to the base tunnel/proxy's local
+	// endpoint. Reuse that local endpoint rather than opening a second tunnel
+	// chain (or trying to tunnel to 127.0.0.1 from inside the bastion).
+	p.SSHEnabled = false
+	p.ProxyType = ""
+	name := base.Profile.Name
+	c, err := openConnection(ctx, p, loadStoredSecret(name), loadStoredSSHSecret(name), loadStoredProxySecret(name))
+	if err != nil {
+		return nil, err
+	}
+	c.inheritSessionSettings(base)
+	return c, nil
+}
+
+// inheritSessionSettings copies the commit mode and isolation level from the
+// connection container onto an independent session.
+func (c *dbConn) inheritSessionSettings(base *dbConn) {
+	if c == nil || base == nil || c == base {
+		return
+	}
+	base.txmu.Lock()
+	mode, iso := base.manualMode, base.isolation
+	base.txmu.Unlock()
+	c.txmu.Lock()
+	c.manualMode, c.isolation = mode, iso
+	c.txmu.Unlock()
+	c.exportCap = base.exportCap
+}
+
+// setManualMode flips commit mode for this session. Switching back to auto
+// with a transaction open rolls it back (same rule as toggleManualCommit).
+func (c *dbConn) setManualMode(on bool) {
+	c.txmu.Lock()
+	c.manualMode = on
+	c.txmu.Unlock()
 }
 
 // openBuiltin dials the in-process SQLite driver.
@@ -354,6 +406,61 @@ func openPlugin(ctx context.Context, p connProfile, password, sshPassword, proxy
 	return c, nil
 }
 
+const slotOpenTimeout = 10 * time.Second
+
+// metaSQL returns the SQLDriver to use for read-only metadata/background
+// work: the independent wire slot on plugin connections, or the in-process
+// driver for builtins. It never returns a handle that carries a manual
+// transaction, so catalog reads cannot land inside the user's BEGIN.
+func (c *dbConn) metaSQL(ctx context.Context) (dbcore.SQLDriver, error) {
+	if slot, err := c.metadata(); err != nil {
+		return nil, err
+	} else if slot != nil {
+		return slot, nil
+	}
+	sqlD, ok := c.Driver.AsSQL()
+	if !ok {
+		return nil, errors.New("KV engine: no relational catalog")
+	}
+	return sqlD, nil
+}
+
+// metaCallID returns the connID to pass to plugin viva.* metadata methods.
+// The slot has its own scope copied from the primary at open time, so the
+// wire's extra-metadata family can also run off the primary session.
+func (c *dbConn) metaCallID(ctx context.Context) (string, error) {
+	slot, err := c.metadata()
+	if err != nil {
+		return "", err
+	}
+	if slot != nil {
+		return slot.connID, nil
+	}
+	return c.pluginID, nil
+}
+
+// metaConnID resolves the connID for a viva.* metadata call. If the slot
+// cannot be opened, the error is returned explicitly rather than silently
+// falling back to the primary (which would defeat the split).
+func (c *dbConn) metaConnID(ctx context.Context) (string, error) {
+	return c.metaCallID(ctx)
+}
+
+// metaExecute runs a read-only catalog/monitor statement through the
+// metadata driver, never through the primary's manual-transaction path.
+// Callers must pass a read-only SQL string (no user input interpolated).
+func (c *dbConn) metaExecute(ctx context.Context, sql string) (*resultView, error) {
+	sqlD, err := c.metaSQL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res, err := sqlD.Execute(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	return c.stampDialect(viewOf(res)), nil
+}
+
 // mustPortOf reads the port out of a "host:port" address the tunnel just
 // reported. The listener always answers a numeric port; a parse failure is a
 // programming error, so the zero is unreachable in practice.
@@ -396,6 +503,19 @@ func (c *dbConn) Close() {
 	// engine (upstream-dbcore-issues.md defect 6). Releasing the pluginHosts
 	// reference afterwards stops the child once the last connection closes.
 	if c.pluginConn != nil {
+		// Close the optional metadata slot first (viva.closeSlot accepts only
+		// ":meta" IDs), then the primary via closeConn. The plugin also tears
+		// the slot down when the primary closes, so third-party plugins that
+		// do not implement viva.closeSlot still clean up.
+		c.meta.mu.Lock()
+		slot := c.meta.slot
+		c.meta.slot, c.meta.err = nil, nil
+		c.meta.mu.Unlock()
+		if slot != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = c.pluginHost.Call(ctx, methodCloseSlot, plugindriver.ConnRef{ConnID: slot.connID}, nil)
+			cancel()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = c.pluginHost.Call(ctx, plugindriver.MethodCloseConn, plugindriver.ConnRef{ConnID: c.pluginID}, nil)
 		cancel()
@@ -1179,12 +1299,16 @@ func (c *dbConn) insertCSVRows(ctx context.Context, table string, cols []dbcore.
 				args = append(args, bindValue(text, colTypes[strings.ToLower(names[j])]))
 			}
 		}
+		if ctx.Err() != nil {
+			return inserted, ctx.Err()
+		}
 		stmt := "INSERT INTO " + sqlIdent(table, c.dialectName()) +
 			" (" + strings.Join(quoteNames, ", ") + ") VALUES " + strings.Join(tuple, ", ")
 		if _, err := c.execOneArgs(ctx, stmt, args...); err != nil {
 			return inserted, fmt.Errorf("第 %d 行附近：%w", start+1, err)
 		}
 		inserted += end - start
+		addProgress(ctx, end-start)
 	}
 	return inserted, nil
 }
@@ -1411,8 +1535,12 @@ type pluginMeta struct {
 
 func (c *dbConn) listTriggers(ctx context.Context, schema, table string) ([]dbcore.TriggerInfo, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.TriggerInfo
-		err := c.pluginHost.Call(ctx, "viva.triggers", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
+		err = c.pluginHost.Call(ctx, "viva.triggers", pluginMeta{ConnID: cid, Schema: schema, Name: table}, &out)
 		return out, err
 	}
 	if tl, ok := dbcore.AsTriggerLister(c.Driver); ok {
@@ -1423,8 +1551,12 @@ func (c *dbConn) listTriggers(ctx context.Context, schema, table string) ([]dbco
 
 func (c *dbConn) triggerDefinition(ctx context.Context, schema, trigger string) (string, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return "", err
+		}
 		var out string
-		err := c.pluginHost.Call(ctx, "viva.triggerdef", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: trigger}, &out)
+		err = c.pluginHost.Call(ctx, "viva.triggerdef", pluginMeta{ConnID: cid, Schema: schema, Name: trigger}, &out)
 		return out, err
 	}
 	if tl, ok := dbcore.AsTriggerLister(c.Driver); ok {
@@ -1435,8 +1567,12 @@ func (c *dbConn) triggerDefinition(ctx context.Context, schema, trigger string) 
 
 func (c *dbConn) listRoutines(ctx context.Context, schema string) ([]dbcore.RoutineInfo, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.RoutineInfo
-		err := c.pluginHost.Call(ctx, "viva.routines", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		err = c.pluginHost.Call(ctx, "viva.routines", pluginMeta{ConnID: cid, Schema: schema}, &out)
 		return out, err
 	}
 	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
@@ -1447,8 +1583,12 @@ func (c *dbConn) listRoutines(ctx context.Context, schema string) ([]dbcore.Rout
 
 func (c *dbConn) routineDefinition(ctx context.Context, schema, name string) (string, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return "", err
+		}
 		var out string
-		err := c.pluginHost.Call(ctx, "viva.routinedef", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: name}, &out)
+		err = c.pluginHost.Call(ctx, "viva.routinedef", pluginMeta{ConnID: cid, Schema: schema, Name: name}, &out)
 		return out, err
 	}
 	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
@@ -1459,8 +1599,12 @@ func (c *dbConn) routineDefinition(ctx context.Context, schema, name string) (st
 
 func (c *dbConn) listSequences(ctx context.Context, schema string) ([]dbcore.SequenceInfo, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.SequenceInfo
-		err := c.pluginHost.Call(ctx, "viva.sequences", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		err = c.pluginHost.Call(ctx, "viva.sequences", pluginMeta{ConnID: cid, Schema: schema}, &out)
 		return out, err
 	}
 	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
@@ -1471,8 +1615,12 @@ func (c *dbConn) listSequences(ctx context.Context, schema string) ([]dbcore.Seq
 
 func (c *dbConn) viewDefinition(ctx context.Context, schema, view string) (string, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return "", err
+		}
 		var out string
-		err := c.pluginHost.Call(ctx, "viva.viewdef", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: view}, &out)
+		err = c.pluginHost.Call(ctx, "viva.viewdef", pluginMeta{ConnID: cid, Schema: schema, Name: view}, &out)
 		return out, err
 	}
 	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
@@ -1486,8 +1634,12 @@ func (c *dbConn) viewDefinition(ctx context.Context, schema, view string) (strin
 // panel hides itself instead of showing an error.
 func (c *dbConn) serverVariables(ctx context.Context) ([]dbcore.ServerVariable, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.ServerVariable
-		err := c.pluginHost.Call(ctx, "viva.servervars", pluginMeta{ConnID: c.pluginID}, &out)
+		err = c.pluginHost.Call(ctx, "viva.servervars", pluginMeta{ConnID: cid}, &out)
 		return out, err
 	}
 	if vr, ok := dbcore.AsServerVariables(c.Driver); ok {
@@ -1508,8 +1660,12 @@ func (c *dbConn) exportLimit() int {
 // ErrNotSupported, which the tree treats as "this group does not exist here".
 func (c *dbConn) listEnumTypes(ctx context.Context, schema string) ([]dbcore.EnumTypeInfo, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.EnumTypeInfo
-		err := c.pluginHost.Call(ctx, "viva.enumtypes", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		err = c.pluginHost.Call(ctx, "viva.enumtypes", pluginMeta{ConnID: cid, Schema: schema}, &out)
 		return out, err
 	}
 	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
@@ -1520,8 +1676,12 @@ func (c *dbConn) listEnumTypes(ctx context.Context, schema string) ([]dbcore.Enu
 
 func (c *dbConn) listCheckConstraints(ctx context.Context, schema, table string) ([]dbcore.CheckConstraintInfo, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.CheckConstraintInfo
-		err := c.pluginHost.Call(ctx, "viva.checks", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
+		err = c.pluginHost.Call(ctx, "viva.checks", pluginMeta{ConnID: cid, Schema: schema, Name: table}, &out)
 		return out, err
 	}
 	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
@@ -1532,8 +1692,12 @@ func (c *dbConn) listCheckConstraints(ctx context.Context, schema, table string)
 
 func (c *dbConn) listPartitions(ctx context.Context, schema, table string) ([]dbcore.PartitionInfo, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.PartitionInfo
-		err := c.pluginHost.Call(ctx, "viva.partitions", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
+		err = c.pluginHost.Call(ctx, "viva.partitions", pluginMeta{ConnID: cid, Schema: schema, Name: table}, &out)
 		return out, err
 	}
 	if em, ok := dbcore.AsExtraMetadata(c.Driver); ok {
@@ -1547,8 +1711,12 @@ func (c *dbConn) listPartitions(ctx context.Context, schema, table string) ([]db
 // concept answers ErrNotSupported and the tree hides the group.
 func (c *dbConn) listPackages(ctx context.Context, schema string) ([]dbcore.PackageInfo, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.PackageInfo
-		err := c.pluginHost.Call(ctx, "viva.packages", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		err = c.pluginHost.Call(ctx, "viva.packages", pluginMeta{ConnID: cid, Schema: schema}, &out)
 		return out, err
 	}
 	if pr, ok := dbcore.AsPackageReader(c.Driver); ok {
@@ -1559,8 +1727,12 @@ func (c *dbConn) listPackages(ctx context.Context, schema string) ([]dbcore.Pack
 
 func (c *dbConn) packageDefinition(ctx context.Context, schema, name string) (string, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return "", err
+		}
 		var out string
-		err := c.pluginHost.Call(ctx, "viva.packagedef", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: name}, &out)
+		err = c.pluginHost.Call(ctx, "viva.packagedef", pluginMeta{ConnID: cid, Schema: schema, Name: name}, &out)
 		return out, err
 	}
 	if pr, ok := dbcore.AsPackageReader(c.Driver); ok {
@@ -1571,8 +1743,12 @@ func (c *dbConn) packageDefinition(ctx context.Context, schema, name string) (st
 
 func (c *dbConn) listJobs(ctx context.Context, schema string) ([]dbcore.JobInfo, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.JobInfo
-		err := c.pluginHost.Call(ctx, "viva.jobs", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		err = c.pluginHost.Call(ctx, "viva.jobs", pluginMeta{ConnID: cid, Schema: schema}, &out)
 		return out, err
 	}
 	if jr, ok := dbcore.AsJobReader(c.Driver); ok {
@@ -1583,8 +1759,12 @@ func (c *dbConn) listJobs(ctx context.Context, schema string) ([]dbcore.JobInfo,
 
 func (c *dbConn) listSynonyms(ctx context.Context, schema string) ([]dbcore.SynonymInfo, error) {
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.SynonymInfo
-		err := c.pluginHost.Call(ctx, "viva.synonyms", pluginMeta{ConnID: c.pluginID, Schema: schema}, &out)
+		err = c.pluginHost.Call(ctx, "viva.synonyms", pluginMeta{ConnID: cid, Schema: schema}, &out)
 		return out, err
 	}
 	if sr, ok := dbcore.AsSynonymReader(c.Driver); ok {
@@ -1595,9 +1775,9 @@ func (c *dbConn) listSynonyms(ctx context.Context, schema string) ([]dbcore.Syno
 
 // catalog reads schemas and tables in one pass (the sidebar's tree).
 func (c *dbConn) listSchemas(ctx context.Context) ([]schemaNode, error) {
-	sqlD, ok := c.Driver.AsSQL()
-	if !ok {
-		return nil, errors.New("KV engine: no relational catalog")
+	sqlD, err := c.metaSQL(ctx)
+	if err != nil {
+		return nil, err
 	}
 	schemas, err := sqlD.ListSchemas(ctx)
 	if err != nil {
@@ -1651,9 +1831,9 @@ type tableDetail struct {
 // without indexes) degrades to what the engine does report, never an error
 // dialog for half a panel.
 func (c *dbConn) describeTable(ctx context.Context, schema, table string) (*tableDetail, error) {
-	sqlD, ok := c.Driver.AsSQL()
-	if !ok {
-		return nil, errors.New("KV engine: no catalog")
+	sqlD, err := c.metaSQL(ctx)
+	if err != nil {
+		return nil, err
 	}
 	d := &tableDetail{}
 	if cols, err := sqlD.ListColumns(ctx, schema, table); err == nil {
@@ -1695,14 +1875,18 @@ func (c *dbConn) describeTable(ctx context.Context, schema, table string) (*tabl
 // (upstream-dbcore-issues.md defect 3). A plugin that does not answer the
 // channel (an older binary) falls back to sqlD.ListIndexes / ListForeignKeys.
 func (c *dbConn) listIndexes(ctx context.Context, schema, table string) ([]dbcore.IndexInfo, error) {
-	sqlD, ok := c.Driver.AsSQL()
-	if !ok {
-		return nil, dbcore.ErrNotSupported
+	sqlD, err := c.metaSQL(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.IndexInfo
-		err := c.pluginHost.Call(ctx, "viva.indexes", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
-		if err == nil || !strings.Contains(err.Error(), "unknown method") {
+		err = c.pluginHost.Call(ctx, "viva.indexes", pluginMeta{ConnID: cid, Schema: schema, Name: table}, &out)
+		if err == nil || !isUnknownWireMethod(err) {
 			return out, err
 		}
 	}
@@ -1710,29 +1894,40 @@ func (c *dbConn) listIndexes(ctx context.Context, schema, table string) ([]dbcor
 }
 
 func (c *dbConn) listForeignKeys(ctx context.Context, schema, table string) ([]dbcore.ForeignKeyInfo, error) {
-	sqlD, ok := c.Driver.AsSQL()
-	if !ok {
-		return nil, dbcore.ErrNotSupported
+	sqlD, err := c.metaSQL(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if c.pluginHost != nil {
+		cid, err := c.metaConnID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var out []dbcore.ForeignKeyInfo
-		err := c.pluginHost.Call(ctx, "viva.foreignkeys", pluginMeta{ConnID: c.pluginID, Schema: schema, Name: table}, &out)
-		if err == nil || !strings.Contains(err.Error(), "unknown method") {
+		err = c.pluginHost.Call(ctx, "viva.foreignkeys", pluginMeta{ConnID: cid, Schema: schema, Name: table}, &out)
+		if err == nil || !isUnknownWireMethod(err) {
 			return out, err
 		}
 	}
 	return sqlD.ListForeignKeys(ctx, schema, table)
 }
 
+// isUnknownWireMethod reports the plugin's "unknown method" answer, so an
+// older plugin binary can still fall back to the kernel's metadata methods
+// while any real error is surfaced.
+func isUnknownWireMethod(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "unknown method")
+}
+
 // listGrants reads one table's privilege rows through the engine's own
-// dictionary query. The query runs through execOne, so it reaches a plugin
-// connection the same way every read does; the row mapping is this file's.
+// dictionary query. It runs on the metadata slot (Stage 3) so a long user
+// query cannot block the privilege pane; the row mapping is this file's.
 func (c *dbConn) listGrants(ctx context.Context, schema, table string) ([]grantInfo, error) {
 	sql, ok := grantsListSQL(c.Profile.Kind, schema, table)
 	if !ok {
 		return nil, dbcore.ErrNotSupported
 	}
-	view, err := c.execOne(ctx, sql)
+	view, err := c.metaExecute(ctx, sql)
 	if err != nil {
 		return nil, err
 	}
@@ -1749,7 +1944,7 @@ func (c *dbConn) listUsers(ctx context.Context) ([]userInfo, error) {
 	if !ok {
 		return nil, dbcore.ErrNotSupported
 	}
-	view, err := c.execOne(ctx, sql)
+	view, err := c.metaExecute(ctx, sql)
 	if err != nil {
 		return nil, err
 	}

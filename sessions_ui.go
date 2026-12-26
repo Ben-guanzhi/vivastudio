@@ -2,9 +2,9 @@ package main
 
 // sessions_ui.go — the session-manager pane (Phase 4): list the live
 // connection's other sessions and kill one after an inline two-step
-// confirmation. Engine support: MySQL / PostgreSQL / MSSQL / Oracle; SQLite
-// has no session model and DM is not wired yet — both show an explicit reason
-// instead of an empty grid.
+// confirmation. Engine support (sessions.go sessionListSQL): MySQL / PostgreSQL /
+// MSSQL / Oracle / DM8 / ClickHouse / Trino; SQLite and Redis have no session
+// model — they show an explicit reason instead of an empty grid.
 
 import (
 	"errors"
@@ -13,17 +13,36 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-// errSessionsUnsupported marks engines whose session catalog this client does
-// not read yet (SQLite: no session model; DM: view not wired).
+// errSessionsUnsupported marks engines whose session catalog this client
+// does not read (SQLite/Redis: no session model; other non-SQL engines).
 var errSessionsUnsupported = errors.New("此引擎不支持会话查看")
 
 // errLocksUnsupported marks engines whose lock view this client does not read
-// (SQLite locks at the database level only; DM's view is not wired).
+// (SQLite locks at the database level only; lockListSQL covers PG/MySQL/MSSQL/Oracle/DM8).
 var errLocksUnsupported = errors.New("此引擎不支持锁监视")
+
+// sessionViewLabels names the three sub-views of the 会话 tab. The keys are
+// already in the i18n dictionary.
+var sessionViewLabels = map[string]string{
+	"sessions": "会话视图",
+	"locks":    "锁视图",
+	"monitor":  "监控视图",
+}
 
 // sessionsPane renders the 会话/锁 views for the active connection.
 func (m *model) sessionsPane(c ui.C) {
 	theme := c.Theme()
+	kind := ""
+	if conn := m.activeConn(); conn != nil {
+		kind = conn.Profile.Kind
+	}
+	// A view that was selected on a previous connection may be unsupported on
+	// the new one; fall back to the first view this engine offers.
+	if kind != "" && !visibleSessionView(kind, m.sessMode) {
+		if def := defaultSessionView(kind); def != "" {
+			m.sessMode = def
+		}
+	}
 	loading := m.sessLoading
 	if m.sessMode == "locks" {
 		loading = m.lockLoading
@@ -34,9 +53,13 @@ func (m *model) sessionsPane(c ui.C) {
 	ui.Column(c).Fill().Gap(6).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text(c, tr("会话")).FontSize(14).Bold()
-			m.sessModeButton(c, "sessions", tr("会话视图"))
-			m.sessModeButton(c, "locks", tr("锁视图"))
-			m.sessModeButton(c, "monitor", tr("监控视图"))
+			// Hide rather than grey out: only views with a verified engine
+			// recipe appear (capSession / capLocks / capMonitor).
+			for _, v := range sessionViewCapabilities {
+				if visibleSessionView(kind, v.Mode) {
+					m.sessModeButton(c, v.Mode, tr(sessionViewLabels[v.Mode]))
+				}
+			}
 			if conn := m.activeConn(); conn != nil {
 				ui.Text(c, engineLabel(conn.Profile.Kind)).FontSize(11).Muted()
 			}

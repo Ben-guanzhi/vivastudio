@@ -82,6 +82,7 @@ func (m *model) armMultiExport() {
 		return
 	}
 	m.gen++
+	m.multiProgress.reset(m.requestRepaint)
 	m.multiKey = multiExportKey{conn: conn, tables: strings.Join(tables, "\x01"), kind: m.multiKind, dir: dir,
 		limit: resolveExportCap(m.settings.ExportRowLimit), gen: m.gen}
 	m.multiRunning = true
@@ -102,7 +103,21 @@ func runMultiExport(ctx context.Context, k multiExportKey) (multiExportOutcome, 
 		return o, tr("无法创建目录：") + err.Error()
 	}
 	cap := resolveExportCap(k.limit)
-	for _, key := range strings.Split(k.tables, "\x01") {
+	keys := strings.Split(k.tables, "\x01")
+	planned := 0
+	for _, key := range keys {
+		if key != "" {
+			planned++
+		}
+	}
+	setProgressTotal(ctx, planned)
+	for _, key := range keys {
+		if ctx.Err() != nil {
+			if o.Err == "" {
+				o.Err = ctx.Err().Error()
+			}
+			break
+		}
 		if key == "" {
 			continue
 		}
@@ -153,6 +168,7 @@ func runMultiExport(ctx context.Context, k multiExportKey) (multiExportOutcome, 
 		if len(rows) >= cap {
 			o.Dropped = append(o.Dropped, table)
 		}
+		addProgress(ctx, 1)
 	}
 	if o.Files == 0 && o.Err == "" {
 		o.Err = tr("没有写出任何文件")

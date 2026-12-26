@@ -37,6 +37,20 @@ func TestSetCommentDDLPerEngine(t *testing.T) {
 		t.Fatalf("oracle: %q", stmt)
 	}
 
+	// DuckDB uses the same COMMENT ON spelling (probed 2026-12-26, read back
+	// through duckdb_tables() / duckdb_columns()).
+	stmt, err = setCommentDDL(table, "the users", "duckdb")
+	if err != nil {
+		t.Fatalf("duckdb: %v", err)
+	}
+	if stmt != `COMMENT ON TABLE "app"."users" IS 'the users';` {
+		t.Fatalf("duckdb table: %q", stmt)
+	}
+	stmt, err = clearCommentDDL(column, "duckdb")
+	if err != nil || !strings.Contains(stmt, `COMMENT ON COLUMN "app"."users"."email" IS ''`) {
+		t.Fatalf("duckdb clear: %q err=%v", stmt, err)
+	}
+
 	// SQL Server keeps it in an extended property.
 	stmt, err = setCommentDDL(table, "the users", "mssql")
 	if err != nil {

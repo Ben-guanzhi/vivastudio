@@ -151,6 +151,7 @@ func (m *model) armSync() {
 		names = append(names, syncTableKey(p.Schema, p.Table))
 	}
 	m.gen++
+	m.syncProgress.reset(m.requestRepaint)
 	m.syncKey = syncKey{src: src, dst: dst, tables: strings.Join(names, "\x01"), gen: m.gen}
 	m.syncRunning = true
 	m.syncErr = ""
@@ -165,6 +166,8 @@ func (m *model) cancelSync() {
 	}
 	m.syncState.Cancel()
 	m.syncRunning = false
+	// Zero the key so the next paint does not re-declare and restart the run.
+	m.syncKey = syncKey{}
 	m.syncErr = tr("已取消同步")
 	m.requestRepaint()
 }

@@ -43,7 +43,7 @@ func maintenanceActions(kind string) []maintenanceAction {
 
 // maintenanceSupported reports whether the engine offers any maintenance.
 func maintenanceSupported(kind string) bool {
-	return len(maintenanceActions(kind)) > 0
+	return engineSupports(kind, capMaintenance)
 }
 
 // allMaintenanceActions lists every action with its engine evidence. The
@@ -60,7 +60,7 @@ func allMaintenanceActions(kind string) []maintenanceAction {
 			Build: func(schema, table string) (string, bool) {
 				return "ANALYZE " + designerTableName(schema, table, kind), true
 			},
-			Engines: map[string]bool{"postgres": true, "mysql": true},
+			Engines: map[string]bool{"postgres": true, "mysql": true, "duckdb": true},
 		},
 		{
 			Label: tr("收集统计信息"),
@@ -96,7 +96,7 @@ func allMaintenanceActions(kind string) []maintenanceAction {
 			Build: func(schema, table string) (string, bool) {
 				return "VACUUM", true
 			},
-			Engines: map[string]bool{"postgres": true, "sqlite": true},
+			Engines: map[string]bool{"postgres": true, "sqlite": true, "duckdb": true},
 		},
 		{
 			Label: tr("清空表 (TRUNCATE)"),
@@ -104,8 +104,11 @@ func allMaintenanceActions(kind string) []maintenanceAction {
 				return "TRUNCATE TABLE " + designerTableName(schema, table, kind), true
 			},
 			Destructive: true,
-			Engines: map[string]bool{"postgresql": true, "mysql": true,
-				"sqlite": true, "dm": true, "oracle": true, "mssql": true},
+			// Keys are kernelKind spellings: "postgresql" never matched
+			// (kernelKind normalizes it to "postgres"), so PostgreSQL's
+			// TRUNCATE item was silently absent from the Tools menu.
+			Engines: map[string]bool{"postgres": true, "mysql": true,
+				"sqlite": true, "dm": true, "oracle": true, "mssql": true, "duckdb": true},
 		},
 	}
 }

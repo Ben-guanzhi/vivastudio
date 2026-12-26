@@ -39,6 +39,14 @@ func (m *model) page(c ui.C) {
 	if m.qKey.gen > 0 && m.qKey.conn != nil {
 		ui.Effect(c, m.exec, m.qKey)
 	}
+	// Each console declares its own execution effect: a running statement
+	// in SQL 1 keeps running while SQL 2 executes on another session.
+	for i := range m.consoles {
+		con := &m.consoles[i]
+		if con.exec != nil && con.execKey.gen > 0 && con.execKey.conn != nil {
+			ui.Effect(c, con.exec, con.execKey)
+		}
+	}
 	if m.bKey.gen > 0 && m.bKey.conn != nil {
 		ui.Effect(c, m.browse, m.bKey)
 	}
@@ -208,7 +216,7 @@ func (m *model) page(c ui.C) {
 	m.pluginManagerDialog(c)
 	m.renameDialog(c)
 	m.driverParamsDialog(c)
-	m.exportTasksDialog(c)
+	m.tasksDialog(c)
 	m.transferDialog(c)
 	m.syncDialog(c)
 	m.virtualFKDialog(c)
@@ -706,6 +714,9 @@ func (m *model) dataPane(c ui.C) {
 			ui.Text(c, m.browseTitle()).FontSize(14).Bold()
 			if m.browsing {
 				ui.Spinner(c)
+				if ui.Button(c, tr("停止")).Outline().Small().Clicked() {
+					c.After(func() { m.cancelBrowse() })
+				}
 			}
 			ui.Spacer(c)
 			if ui.Button(c, tr("＋ 新建表")).Ghost().Small().Clicked() {
@@ -1246,6 +1257,12 @@ func (m *model) aboutPane(c ui.C) {
 		ui.Text(c, tr("写防护: ")+guardLabel(m.settings.GuardLevel)).FontSize(12)
 		ui.Text(c, tr("编辑器: 多控制台 · 别名补全 · 格式化 · 当前语句执行 · 原地语法着色 · 查找替换 · 模板 · 错误定位 · 撤销重做")).FontSize(11).Muted()
 		ui.Text(c, tr("提示: 「着色」开关控制编辑时的原地高亮；「高亮视图」另开一块带行号的只读视图。")).FontSize(10).Muted()
+		// Diagnostics: cache signature hash, protocol and declared capabilities.
+		// Never SQL text, hosts, users or credentials (diagnostics.go).
+		ui.Text(c, tr("诊断")).FontSize(12).Bold()
+		for _, line := range diagnosticsLines(m) {
+			ui.Text(c, line).FontSize(11).Muted().Mono()
+		}
 	})
 }
 

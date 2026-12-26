@@ -93,6 +93,7 @@ func open(t *testing.T, m *model) *app.Driver {
 	}
 	t.Cleanup(func() {
 		driver.Close()
+		m.closeAllSessions()
 		for _, conn := range m.conns {
 			conn.Close() // release database files for TempDir cleanup
 		}

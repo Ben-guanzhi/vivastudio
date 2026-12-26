@@ -67,8 +67,11 @@ func planPartitionBrowse(schema, table, partition, bound, dialect string) partit
 	default:
 		// Oracle's partitions live in the table and are told apart by the
 		// boundary; SQL Server's by the partition function. Neither can be
-		// read alone without the engine's own syntax.
-		plan.Kind = partitionBrowseUnsupported
+		// read alone without the engine's own syntax. The declarative
+		// capability table states which engines can reach one partition.
+		if !engineSupports(dialect, capPartitionBrowse) {
+			plan.Kind = partitionBrowseUnsupported
+		}
 	}
 	return plan
 }

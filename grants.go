@@ -131,8 +131,7 @@ func mapGrantRow(kind string, row []string) grantInfo {
 
 // grantsSupported reports whether the engine has a privilege catalog to show.
 func grantsSupported(kind string) bool {
-	_, ok := grantsListSQL(kind, "", "")
-	return ok
+	return engineSupports(kind, capGrants)
 }
 
 // usersListSQL returns the engine's user catalog and whether it has one.
@@ -154,8 +153,7 @@ func usersListSQL(kind string) (string, bool) {
 
 // usersSupported reports whether the engine has a user catalog to show.
 func usersSupported(kind string) bool {
-	_, ok := usersListSQL(kind)
-	return ok
+	return engineSupports(kind, capUsers)
 }
 
 // normalizeGrantable normalizes the engine's grantable spelling to

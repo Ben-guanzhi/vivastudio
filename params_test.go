@@ -141,8 +141,13 @@ func TestExecuteNowPromptsForParams(t *testing.T) {
 	if m.paramOpen || m.paramPendingSQL != "" {
 		t.Fatal("dialog did not close after submit")
 	}
-	if !m.running || m.qKey.params == "" || m.qKey.sql != "SELECT :a, :b" {
-		t.Fatalf("run not armed: running=%v params=%q", m.running, m.qKey.params)
+	// Multi-mode consoles arm their own con.execKey; Single/shared runs arm m.qKey.
+	armed := m.qKey
+	if con := m.activeConsole(); con != nil && con.execKey.gen > 0 {
+		armed = con.execKey
+	}
+	if !m.running || armed.params == "" || armed.sql != "SELECT :a, :b" {
+		t.Fatalf("run not armed: running=%v params=%q", m.running, armed.params)
 	}
 	// The session remembers the values for the next prompt.
 	rows := m.paramRowsFor([]string{"b"})

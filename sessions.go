@@ -186,8 +186,8 @@ func killSessionSQL(kind string, s sessionInfo) (string, bool) {
 }
 
 // sessionEngineSupported reports whether session management is available for
-// the given engine kind.
+// the given engine kind. The answer comes from the declarative capability
+// table; sessionListSQL remains the per-engine SQL/map contract.
 func sessionEngineSupported(kind string) bool {
-	_, ok := sessionListSQL(kind)
-	return ok
+	return engineSupports(kind, capSession)
 }

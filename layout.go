@@ -150,10 +150,11 @@ func (m *model) toolbar(c ui.C) {
 				if menu.Item(tr("多表导出向导…")).Clicked() {
 					c.After(func() { m.openMultiExport() })
 				}
-				// The export queue's panel: what is running, what finished.
-				if menu.Item(tr("导出任务…")).Clicked() {
+				// The background task panel: export queue + in-flight import,
+				// sync, transfer and multi-table export, with cancel.
+				if menu.Item(tr("后台任务…")).Clicked() {
 					c.After(func() {
-						m.exportTasksOpen = true
+						m.tasksOpen = true
 						m.requestRepaint()
 					})
 				}
@@ -191,17 +192,36 @@ func (m *model) toolbar(c ui.C) {
 		// the commit/rollback pair. The badge's border marks the danger:
 		// uncommitted writes live in it.
 		if m.activeConn() != nil {
-			conn := m.activeConn()
-			inTx := conn.InManualTx()
+			// Session mode switch (PL/SQL Developer §19 Multi / Single):
+			// Multi gives each console its own server session; Single
+			// shares the connection container's session across consoles.
+			con := m.activeConsole()
+			if con != nil {
+				mode := con.sessionMode
+				if mode == "" {
+					mode = sessionModeMulti
+				}
+				if ui.Button(c, sessionModeLabel(mode)).Outline().Small().Tooltip(tr("切换会话模式：Multi 独立会话 / Single 共享会话 / Dual 双会话")).Clicked() {
+					c.After(func() { m.toggleSessionMode() })
+				}
+			}
+			conn := m.activeTxConn()
+			inTx := conn != nil && conn.InManualTx()
+			manualOn := false
+			if conn != nil {
+				conn.txmu.Lock()
+				manualOn = conn.manualMode
+				conn.txmu.Unlock()
+			}
 			modeLabel := tr("自动提交")
-			if conn.manualMode {
+			if manualOn {
 				modeLabel = tr("手动提交")
 			}
 			modeBadge := ui.Row(c).PadX(8).PadY(3).Radius(6).Background(theme.Card).Items(ui.Center).
 				Hit(ui.ID(c), "tx-mode").Gap(6).Children(func() {
 				ui.Text(c, modeLabel).FontSize(10)
 			})
-			if conn.manualMode {
+			if manualOn {
 				modeBadge = modeBadge.Border(1, theme.Accent)
 			}
 			if modeBadge.Clicked() {
@@ -367,7 +387,7 @@ func (m *model) navigator(c ui.C) ui.Box {
 					c.After(func() { m.startLoad() })
 				}
 				if ui.Button(c, tr("清缓存")).Ghost().XSmall().Tooltip(tr("清除目录缓存并重新加载")).Clicked() {
-					c.After(func() { _ = clearCatalogCache(); m.startLoad() })
+					c.After(func() { _ = clearCatalogCache(); m.catalogGeneration = ""; m.startLoad() })
 				}
 			}
 		})
@@ -616,9 +636,19 @@ func (m *model) resultsPane(c ui.C) ui.Box {
 	if m.hitShortcut(c, "copy") && m.tab == tabQuery {
 		m.copyResult()
 	}
+	tabs := visibleTabs(m.activeConn())
+	// A connection switch or a hidden engine tab must never leave the strip
+	// without a selection while the pane below still shows the old tab.
+	if !tabIn(tabs, m.tab) {
+		if conn := m.activeConn(); conn != nil && conn.isKVOnly() {
+			m.tab = tabKV
+		} else {
+			m.tab = tabQuery
+		}
+	}
 	return ui.Column(c).Fill().Gap(0).Children(func() {
 		m.panelHeader(c, tr("结果"), func() {
-			ui.Tabs(c, &m.tab, tabValues, tabLabel)
+			ui.Tabs(c, &m.tab, tabs, tabLabel)
 		})
 		ui.Column(c).Fill().Gap(0).Children(func() {
 			switch m.tab {
@@ -649,6 +679,16 @@ func (m *model) resultsPane(c ui.C) ui.Box {
 			}
 		})
 	})
+}
+
+// tabIn reports whether t is one of the visible tab strip entries.
+func tabIn(tabs []tabKind, t tabKind) bool {
+	for _, v := range tabs {
+		if v == t {
+			return true
+		}
+	}
+	return false
 }
 
 // gridFooter is a grid's status line (DBeaver's grid status bar): the row
@@ -713,11 +753,39 @@ func (m *model) statusBar(c ui.C) {
 			ui.Text(c, engineLabel(m.activeConn().Profile.Kind)).FontSize(10).Color(theme.MutedForeground)
 			ui.Text(c, "·").FontSize(10).Color(theme.Border)
 			ui.Text(c, "schema: "+m.browseSchemaOrDefault()).FontSize(10).Color(theme.MutedForeground)
-			// The transaction state rides the status line too: an open
-			// manual transaction is the one thing a user must not forget.
-			if conn := m.activeConn(); conn.InManualTx() {
-				ui.Text(c, "·").FontSize(10).Color(theme.Border)
-				ui.Text(c, tr("未提交事务")).FontSize(10).Color(theme.Accent)
+			// The transaction state rides the status line too. Local manual
+			// transactions are known; plugin sessions opened outside manual
+			// mode report "事务状态: 未知" rather than guessing idle (铁律二).
+			if conn := m.activeTxConn(); conn != nil {
+				switch localTxState(conn) {
+				case txActive:
+					ui.Text(c, "·").FontSize(10).Color(theme.Border)
+					ui.Text(c, tr("未提交事务")).FontSize(10).Color(theme.Accent)
+				case txUnknown:
+					ui.Text(c, "·").FontSize(10).Color(theme.Border)
+					ui.Text(c, tr("事务状态: 未知")).FontSize(10).Color(theme.MutedForeground)
+				}
+			}
+			// In Dual mode the primary connection's transaction stays alive
+			// alongside the console's own session: surface it separately so
+			// neither transaction is silently hidden or lost.
+			if con := m.activeConsole(); con != nil && con.sessionMode == sessionModeDual {
+				if primary := m.activeConn(); primary != nil {
+					switch localTxState(primary) {
+					case txActive:
+						ui.Text(c, "·").FontSize(10).Color(theme.Border)
+						ui.Text(c, tr("主连接未提交事务")).FontSize(10).Color(theme.Danger)
+						if ui.Button(c, tr("提交主连接")).Ghost().Small().Clicked() {
+							c.After(func() { m.commitPrimaryTx() })
+						}
+						if ui.Button(c, tr("回滚主连接")).Ghost().Small().Clicked() {
+							c.After(func() { m.rollbackPrimaryTx() })
+						}
+					case txUnknown:
+						ui.Text(c, "·").FontSize(10).Color(theme.Border)
+						ui.Text(c, tr("主连接事务状态: 未知")).FontSize(10).Color(theme.MutedForeground)
+					}
+				}
 			}
 		} else {
 			ui.Text(c, tr("未连接")).FontSize(10).Color(theme.MutedForeground)

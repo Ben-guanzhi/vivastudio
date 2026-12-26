@@ -121,8 +121,8 @@ func mapLockRow(kind string, columns []string, row []string) lockInfo {
 // engine (PG pid, MySQL trx_mysql_thread_id, MSSQL session_id, Oracle sid).
 
 // lockEngineSupported reports whether lock monitoring is available for the
-// given engine kind.
+// given engine kind. The answer comes from the declarative capability table;
+// lockListSQL remains the per-engine SQL/map contract.
 func lockEngineSupported(kind string) bool {
-	_, ok := lockListSQL(kind)
-	return ok
+	return engineSupports(kind, capLocks)
 }

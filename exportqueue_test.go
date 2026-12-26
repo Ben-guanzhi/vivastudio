@@ -4,8 +4,11 @@ package main
 // in order, and a cancelled task leaves no half-written file behind.
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -167,5 +170,34 @@ func TestExportTaskProgressText(t *testing.T) {
 	}
 	if exportTaskProgress(exportTask{State: exportFailed, Err: "boom"}) == "" {
 		t.Fatal("a failed task has no progress text")
+	}
+	running := exportTaskProgress(exportTask{State: exportRunning, Rows: 3, Stage: "准备数据"})
+	if !strings.Contains(running, "准备数据") || !strings.Contains(running, "3 行") {
+		t.Fatalf("running progress should include stage and rows: %q", running)
+	}
+}
+
+// A cancelled export must notice the cancellation before serializing and
+// must never leave a final or partial file behind.
+func TestWriteExportFileRespectsCancellation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cancelled.csv")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stages []string
+	err := writeExportFile(ctx, &exportTask{
+		Kind: "csv", Path: path, Source: queueFixture(),
+	}, func(s string) { stages = append(stages, s) })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled export returned %v, want context.Canceled", err)
+	}
+	if len(stages) != 1 || stages[0] != "准备数据" {
+		t.Fatalf("stages = %v, want only 准备数据", stages)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("cancelled export left a final file")
+	}
+	if _, err := os.Stat(path + ".partial"); !os.IsNotExist(err) {
+		t.Fatal("cancelled export left a partial file")
 	}
 }
