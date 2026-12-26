@@ -37,10 +37,9 @@ const (
 // legacyMax records, per file, the line count it had when this gate was
 // added. Lower an entry when the file shrinks; never raise one.
 var legacyMax = map[string]int{
-	"db.go":                      2457,
-	"page.go":                    1855,
-	"tree.go":                    1256,
-	"cmd/viva-sqlplugin/main.go": 1254,
+	"db.go":   2457,
+	"page.go": 1855,
+	"tree.go": 1256,
 }
 
 // lineBudgetViolations applies the budget to every non-test .go file directly
