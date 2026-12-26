@@ -7,6 +7,7 @@
 2. [`docs/roadmap.md`](roadmap.md)：M0–M15 已建档里程碑，按序推进、不跨里程碑顺手实现。
 3. [`docs/dbeaver-ce-gap-analysis.md`](dbeaver-ce-gap-analysis.md) §6：明确非目标（不做 OSGi/Eclipse 插件生态、100+ 引擎、企业 Kerberos/SSO、PL/SQL 与 T-SQL 调试器、像素级复刻、VCS/Git 集成）。
 4. 本文：**只在上述边界内**提出后续里程碑候选与前置检查，不重述已完成能力。
+5. [`evolution-plan-2.md`](evolution-plan-2.md)（2026-12-26 起）：本文各阶段收口后的第二程（收口 → 减负 → 解锁），带进度表与待决策项。
 
 **现状基线（2026-12-25 工作树）**：M0–M10、M12–M15 完成；M11 三条宿主侧绕行（内核缺陷 3/5/6）已提 dbcore PR #12/#13/#14（CI 全绿，待合并发版），宿主侧绕行仍生效。当前 `main` 最近提交 `839bdfc`（`viva.browse`/`viva.indexes`/`viva.foreignkeys` + 直发 `closeConn`）。
 

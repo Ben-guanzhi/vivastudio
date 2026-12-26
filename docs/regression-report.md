@@ -4,7 +4,44 @@
 > 范围：本会话全部工作 —— vivastudio（客户端）+ dbcore（内核）
 > 命令口径：所有结论都来自实际执行，不以文档自述或历史记录为准。
 
-## 复刻计划收尾总回归（2026-11-27，最终）
+## 落盘收口回归（2026-12-26）
+
+> 范围：`7071cdc` 之后的四笔提交——`5c3ecbd`（gofmt）、`1fa89fd`（演进计划阶段 1–4 与并行清单，55 个文件）、`39a8c72`（文档）、`1937d8e`（CI 门禁）。
+> 口径：本节数字均来自当日本机实际执行；**live 未布防**，真机证据不在本节声明范围内。
+> 自本节往下（2026-11-27 及更早）为历史快照，其中的版本号与计数不再反映现状。
+
+| 项目 | vivastudio（根 module） | cmd/viva-sqlplugin |
+|---|---|---|
+| `GOWORK=off go build ./...` | ✅ 0（9s） | — |
+| `GOWORK=off go vet ./...` | ✅ 0 | ✅ 0 |
+| `viva vet .`（上游 CLI v0.6.5） | ✅ 0 | — |
+| `go test -count=1 -v -skip <五剪贴板> ./...` | ✅ `ok 39.5s` | ✅ `ok 0.106s` |
+| 同上 + `-race` | ✅ `ok 59.8s`，0 DATA RACE（在最终提交的树上复跑） | — |
+| `gofmt -l`（已提交 blob，排除 `viva-local/`） | 332 个文件 0 红 | 计入 332 |
+| `govulncheck@v1.11.0` | ⚠️ 4 项可达（全部在 go1.27.4 标准库） | ⚠️ 5 项可达（同 4 项 + brotli） |
+| 工作树 | 干净 | — |
+
+**测试计数**：根 module 1,054 个测试函数 = 1,016 PASS + 33 SKIP + 5（CI skip 名单内的剪贴板测试，未跑）；子测试 26 PASS / 5 SKIP / 0 FAIL。插件 module 6 个测试函数全绿。
+
+**33 个 SKIP 全部是「未布防」，不是失败**（原因逐条取自 skip 文案）：
+- 8 + 1：`build/.ddl-live`、`build/.cross-sync-live` 标记文件不存在
+- 5：`VIVASTUDIO_LIVE_CHANNELS` 未设（插件通道真机）
+- 7 / 3 / 1 / 1：`VIVASTUDIO_PLUGIN_DM` / `_TRINO` / `_MONGO` / `_CLICKHOUSE` 未设
+- 3 + 1：`VIVASTUDIO_LIVE_MYSQL` / `_PG` 未设
+- 1：本机无 Oracle（127.0.0.1:51521）
+- 2：本机无 ollama（127.0.0.1:11434）
+
+子测试的 5 个 SKIP 均为 `TestLiveEngines/{postgresql,mysql,mssql,oracle,dm}`。
+
+**本节未做**：任何 live 真机测试。带插件的端到端用例用的是本机 `build\vivastudio-sqlplugin.exe`（构建于 12-26 12:05，晚于 `cmd/viva-sqlplugin/main.go` 的 03:17，未触发「二进制过期」门禁）。当日更早的真机结果见 `BUILD.md` 的「2026-12-26」各节，系此前会话跑出，本节不重复声明。
+
+**发现与处置**
+- gofmt：提交前按 CI 口径全量扫描，发现 7 个红文件（3 个已提交、4 个随本批次），全部是纯对齐，已 `gofmt -w`；CI 新增 Format 硬门禁。
+- govulncheck：GO-2026-7052 / 7051 / 7049 / 7038（`net/http`、`encoding/json`，go1.27.5 修复）与 GO-2026-6888（brotli v1.2.0，v1.2.7 修复）。前者受工作区 D5「统一 pin go1.27.4」约束，后者是插件 module 的间接依赖；**两者均未修**，CI 中为提示性步骤（`continue-on-error`），转硬条件写在该步骤注释里，决策项见 [`evolution-plan-2.md`](evolution-plan-2.md) §9。
+
+---
+
+## 复刻计划收尾总回归（2026-11-27，最终，历史快照）
 
 | 项目 | vivastudio | dbcore |
 |---|---|---|

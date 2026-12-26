@@ -114,3 +114,4 @@
 5. ~~**B3 第 1 段 + B4 剩余探针**（长查询并发真机 live 验收 + DM8/MariaDB/CH/Trino 探针）~~ ✅ 2026-12-26 已收口：长查询并发 PG/MySQL/CH 3/3 PASS；DM8/CH/Trino 真机确认无可用探针、fail-closed 正确；仅 MariaDB 因无容器/镜像未验（属环境，非代码欠账）
 6. ~~**B2**（purpose 消费者；B6 i18n 清单）~~ ✅ 2026-12-26 已收口
 7. **阶段 0 / B3 第 3 段**（等上游 PR 合并）
+8. 本清单收口后的顺序、验收与回滚见 [`evolution-plan-2.md`](evolution-plan-2.md)（2026-12-26 起，带进度表）。

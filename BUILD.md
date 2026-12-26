@@ -1850,3 +1850,27 @@ WSL 内留常驻进程（`nohup sleep 900`）钉住实例，否则 Trino JVM 反
 - MariaDB：本机未布防 MariaDB 容器/镜像，`events_transactions_current` 未在 MariaDB 上真机验证，仍按 fail-closed `txUnknown`（属环境，非代码欠账）。
 - 服务端语句终止：本验收仅断言宿主侧 ctx 取消与通道分离；服务端终止仍依赖上游 requestId 转发（B3 第 3 段 / D 桶）。
 - 插件线多引擎双事务并发（B4 剩余）与 `:memory:` SQLite / 桩驱动共享容器限制未动。
+
+## 修复日志（2026-12-26 四）：落盘收口——格式债、CI 门禁与文档快照
+
+对应 `docs/evolution-plan-2.md` 阶段 A。此前工作树有 62 个未提交文件（阶段 1–4 / 并行清单的全部产物），`origin/main` 停在 12-23。
+
+**改动文件**
+- 格式：`bracket_match_test.go` / `plugindl_ui.go` / `sqleditor.go`（已提交的格式债，单独成笔 `5c3ecbd`，`git diff -w` 为空）；`i18n.go` / `sessions_ui_test.go` / `capabilities.go` / `sessionscope_test.go` 的对齐随 `1fa89fd` 带走。
+- 提交：`1fa89fd` 代码 + 测试（55 个文件：16 新增、1 删除、38 修改；含 `go.mod` host-sdk v1.5.0 → v1.6.0）、`39a8c72` 文档、`1937d8e` CI。
+- CI（`.github/workflows/ci.yml`）：新增 Format 硬门禁（`gofmt -l` 扫已跟踪 `.go`，排除 `viva-local/`，非空即红）；新增 Vulnerability scan 提示性步骤（两个 module 跑 `govulncheck@v1.11.0`，`continue-on-error`）。
+- 文档：新增 `docs/evolution-plan-2.md`（第二程计划，带进度表）；`docs/regression-report.md` 顶部加「落盘收口回归」并把旧节标为历史快照；`docs/delivery-notes.md` 顶部加「2026-12-26 更新」并更正四处过时断言。
+
+**测试数量变化**：净增 0、删除 0、改名 0。测试清单（`go test -list '.*'`，1,058 项，含 Benchmark / Example）与提交前一致。
+
+**验证（2026-12-26 20:57–21:10，本机，live 未布防）**
+- `GOWORK=off go build ./...` 绿（9s）；`go vet ./...` 绿；`viva vet .`（上游 CLI v0.6.5）绿。
+- `go test -count=1 -v -skip "<五剪贴板测试>" ./...` 绿（`ok 39.5s`）：1,016 PASS / 0 FAIL / 33 SKIP；子测试 26 PASS / 5 SKIP / 0 FAIL。
+- 同命令加 `-race`，在最终提交 `1937d8e` 的树上复跑：`ok 59.8s`，0 DATA RACE。
+- 插件 module：`GOWORK=off go vet ./...` 绿，`go test -count=1 ./...` 绿（`ok 0.106s`）。
+- gofmt 按 CI 口径（已提交 blob、LF、排除 `viva-local/`）核对 332 个文件：0 红。
+
+**已知限制与未做清单**
+- govulncheck 不干净，**未修**：GO-2026-7052 / 7051 / 7049 / 7038 在 go1.27.4 的 `net/http` / `encoding/json`（go1.27.5 修复），受工作区 D5「统一 pin go1.27.4」约束；GO-2026-6888 在插件 module 的间接依赖 brotli v1.2.0（v1.2.7 修复）。故该步骤为提示性而非硬门禁。
+- 33 个 SKIP 全部是未布防的 live 或本机没有的服务（Oracle、ollama），原因见 `docs/regression-report.md` 当日一节；本次没有跑任何真机测试。
+- 提交与推送只覆盖到 `main`；tag 以 CI 结果为准，见下一节日志。

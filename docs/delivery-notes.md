@@ -22,6 +22,26 @@
 
 > 提交数、测试数与词条数随每次提交变化；**准确值以 `git log --oneline`、`go test` 与 `i18n_coverage_test` 为准**。
 
+## 0. 2026-12-26 更新（先读这一节）
+
+本文第 1–6 节是 2026-11-22 / 11-27 的交付快照，**其状态标记、计数与「下一步」已被后续工作取代**。现状以下列文档为准：
+
+| 现状权威 | 内容 |
+|---|---|
+| [`roadmap.md`](roadmap.md) | M0–M15 里程碑：M9 市场安装链、M10 八引擎真机回归、M11 内核缺陷、M12 i18n、M13 信任引导、M14 方言事实、M15 viva 上游 PR 均已完成 |
+| [`evolution-plan.md`](evolution-plan.md) | 架构研读落地版演进计划：阶段 1–4 与并行清单已落地，含各阶段实施记录 |
+| [`evolution-plan-2.md`](evolution-plan-2.md) | 第二程（收口 → 减负 → 解锁）的顺序、验收与回滚 |
+| [`remaining-gaps-analysis.md`](remaining-gaps-analysis.md) | A / B / C / D 四桶盘点：B1–B7 已收口，剩余为上游合并与次级入口显隐 |
+| [`regression-report.md`](regression-report.md) | 最新一节为 2026-12-26 落盘收口回归 |
+
+**规模（2026-12-26）**：根 module 生产代码 151 个文件 / 43,966 行，测试 177 个文件 / 31,213 行、1,054 个测试函数；插件 module `cmd/viva-sqlplugin` 约 1,400 行。依赖：`dbcore v0.21.0`、`host-sdk v1.6.0`、`plugin-runtime v0.1.1`、`viva v0.6.5`（`replace` 到 `viva-local/`）。
+
+**对下文的更正**
+- §4「剩余差距」：行色与粘贴块已落地；包 / 作业 / 同义词由内核 `PackageReader` / `JobReader` / `SynonymReader` 提供；书签、权限、快捷键、AI 助手已实现。现行清单见 `remaining-gaps-analysis.md`。
+- §5「UI 框架是本地副本」：分叉差异已不是「两处改动」，而是 22 个文件；对应的上游 PR 已全部合入（[`upstream-viva-prs.md`](upstream-viva-prs.md)），等上游发布含 `c59034a9` 的版本后即可删除 `replace` 与 `viva-local/`。
+- §5「每项改动四道验证」：测试命令现为带 `-skip` 名单的版本，五个剪贴板测试的说明见 `CLAUDE.md`；名单以 `ci.yml` 为权威源。
+- §6「建议的下一步」：第 1 项（viva 上游 PR）已完成；现行计划见 `evolution-plan-2.md`。
+
 ### 2.1 目标点名的十项 —— 逐项证据
 
 | 目标点名的能力 | 状态 | 代码证据 |
