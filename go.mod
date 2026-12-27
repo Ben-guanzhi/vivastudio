@@ -2,7 +2,7 @@ module github.com/Ben-guanzhi/vivastudio
 
 go 1.27.3
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/Ben-guanzhi/dbcore v0.21.0
