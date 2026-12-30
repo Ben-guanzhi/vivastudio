@@ -240,6 +240,11 @@ func buildConformingPlugin(t *testing.T) []byte {
 	// Resolve the conformance test plugin from the module cache, not a sibling
 	// checkout (../plugin-runtime/...). A clean CI runner has no sibling repo,
 	// so the old relative path failed there while passing on one workstation.
+	// `go list -m` prints an empty Dir for a module not yet downloaded, so
+	// download it explicitly first.
+	if out, err := exec.Command("go", "mod", "download", "github.com/Ben-guanzhi/plugin-runtime").CombinedOutput(); err != nil {
+		t.Fatalf("download plugin-runtime module: %v\n%s", err, out)
+	}
 	modDir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/Ben-guanzhi/plugin-runtime").Output()
 	if err != nil {
 		t.Fatalf("resolve plugin-runtime module: %v", err)
