@@ -4,7 +4,7 @@
 定位到行的根因。提交后在下面表格登记链接与状态；上游合并发版后按"移除条件"清理本仓库侧的
 对应记录（BUILD.md 已知限制、受影响的测试注释）。
 
-- 内核版本：`github.com/Ben-guanzhi/dbcore v0.21.0`（go.mod）
+- 内核版本：`github.com/Ben-guanzhi/dbcore v0.22.0`（go.mod；7 个 PR 已合入 #10/#7/#8/#9/#12/#13/#14 +#15，见下方提交记录）
 - 发现途径：vivastudio 的 MSSQL/Oracle/DM8 同步与 DDL 端到端真机验证（2026-12-15，
   SQL Server 2022 CU27 / Oracle Free 23 / DM8 20241022 / PostgreSQL 16 / MySQL 8.4，
   全部为 WSL Docker 容器，记录见 BUILD.md 修复日志）；
@@ -17,10 +17,27 @@
 |---|---|---|---|---|---|
 | 1 | DM8 列目录强制大写化表名参数，带引号小写名的表查不到列 | `dm/catalog.go:34-35` | 高 | **已提交** → [dbcore#2](https://github.com/Ben-guanzhi/dbcore/issues/2) + [PR #7](https://github.com/Ben-guanzhi/dbcore/pull/7)（2026-12-18） | 内核发版包含修复；vivastudio 侧 DM8 网格编辑/同步重跑恢复后，撤掉 `ddl_live_test.go` 里对应的记录性注释 |
 | 2 | MSSQL 上报的 nchar/nvarchar 长度被折半 | `mssql/mssql.go:502` | 高 | **已提交** → [dbcore#3](https://github.com/Ben-guanzhi/dbcore/issues/3) + [PR #8](https://github.com/Ben-guanzhi/dbcore/pull/8)（2026-12-18；含测试更正） | 同上；撤掉 `ddl_live_test.go` 中"目录长度折半"的说明 |
-| 3 | 插件连接一律读不到索引与外键（协议无通道，底层驱动明明实现了）——**宿主侧已通过自有通道 `viva.indexes`/`viva.foreignkeys` 绕过（2026-12-25）** | `plugindriver/conndriver.go:404-412` | 中高 | **已提交** → [dbcore#4](https://github.com/Ben-guanzhi/dbcore/issues/4)（2026-12-18）+ [PR #13](https://github.com/Ben-guanzhi/dbcore/pull/13)（2026-12-25，内核把 `viva.indexes`/`viva.foreignkeys` 纳入连接态契约，未知方法降级 `ErrNotSupported`） | 内核合入 PR #13 且发版后，宿主撤掉 `db.go` `listIndexes`/`listForeignKeys` 的自有通道分派，收敛到内核 `Conn.ListIndexes`/`ListForeignKeys` |
-| 4 | 连接态线协议不携带 schema，导致把空名解析不到默认作用域的引擎目录恒为空（**宿主已自行绕过**，此处仍建议内核改进） | `plugindriver/conndriver.go:387`、`connproto.go:104-112` | 中（宿主可绕） | **已提交** → [dbcore#5](https://github.com/Ben-guanzhi/dbcore/issues/5) + [PR #9](https://github.com/Ben-guanzhi/dbcore/pull/9)（2026-12-18） | 内核在两处请求里带上调用方传入的 schema，宿主侧 `catalogScope` 的替代逻辑即可删除 |
-| 5 | 浏览路径的线协议没有翻页腿，且 Trino 方言的 `LIMIT n OFFSET m` 服务器根本不接受——**翻页在插件引擎上静默重复第一页**——**宿主侧已通过自有通道 `viva.browse` 绕过（2026-12-25）** | `plugindriver/connproto.go:163-171`、`trino/dialect.go:36-44` | **高** | **已提交** → [dbcore#6](https://github.com/Ben-guanzhi/dbcore/issues/6)（2026-12-18）+ [PR #14](https://github.com/Ben-guanzhi/dbcore/pull/14)（2026-12-25，`ConnBrowseParams` 加 page/offset + keyset 抑制、Trino 方言改 `OFFSET n ROWS FETCH FIRST m ROWS ONLY`；真机 Trino 476 翻页验证） | 内核合入 PR #14 且发版后，宿主删 `viva.browse` 通道；`trino_paging_live_test.go` 第二条已翻成正向断言 |
-| 6 | 连接关闭方法与连接断开方法同名，宿主关一个连接会把整个插件进程连同其他连接一起杀掉——**宿主侧已绕过（2026-12-25）** | `plugindriver/conndriver.go:65`、`conndriver.go:235`（`callConn` 先试 `close`）、`cmd/viva-sqlplugin/main.go:194` | **高** | **已提交** → [dbcore#11](https://github.com/Ben-guanzhi/dbcore/issues/11) + [PR #12](https://github.com/Ben-guanzhi/dbcore/pull/12)（2026-12-25，`CloseConn` 先发 `closeConn`、仅 unknown-method 回退 `close`） | 内核合入 PR #12 且发版后，宿主 `db.go` `Close` 改回调 `CloseConn`，撤掉直发 `MethodCloseConn` 的绕过 |
+| 3 | 插件连接一律读不到索引与外键（协议无通道，底层驱动明明实现了） | `plugindriver/conndriver.go:404-412` | 中高 | **已合入** → PR #13，v0.22.0 已发版（2026-12-31） | 宿主已撤掉 `db.go` 自有通道分派，收敛到内核 `Conn.ListIndexes`/`ListForeignKeys` |
+| 4 | 连接态线协议不携带 schema，导致把空名解析不到默认作用域的引擎目录恒为空 | `plugindriver/conndriver.go:387`、`connproto.go:104-112` | 中（宿主可绕） | **已合入** → PR #9，v0.22.0 已发版（2026-12-31） | 宿主 `scopeFor` 透传真实 schema；`catalogScope` 仅保留作 ""/数据库标签的默认 scope 兜底（connBrowse wire 仍无 schema） |
+| 5 | 浏览路径的线协议没有翻页腿，且 Trino 方言的 `LIMIT n OFFSET m` 服务器根本不接受——翻页在插件引擎上静默重复第一页 | `plugindriver/connproto.go:163-171`、`trino/dialect.go:36-44` | **高** | **已合入** → PR #14，v0.22.0 已发版（2026-12-31） | 宿主已删 `viva.browse` 通道，走内核 `Conn.BrowseRows`；`trino_paging_live_test.go` 第二条为正向上翻页断言 |
+| 6 | 连接关闭方法与连接断开方法同名，宿主关一个连接会把整个插件进程连同其他连接一起杀掉 | `plugindriver/conndriver.go:65`、`conndriver.go:235`（`callConn` 先试 `close`）、`cmd/viva-sqlplugin/main.go:194` | **高** | **已合入** → PR #12，v0.22.0 已发版（2026-12-31） | 宿主 `Close` 已回调 `Conn.Close()`，直发 `closeConn` 的绕过已删 |
+| 7 | 取消三段链断在最后一段：`abandonNotify` 只发 `connId`（无 `requestId`）且先发旧拼写 `cancel`、重试条件写反，内核词汇插件收不到取消；宿主 ctx 取消后服务端语句继续跑完 | `plugindriver/driver.go:324`、`plugindriver/host.go` | 中高 | **已合入** → [PR #15](https://github.com/Ben-guanzhi/dbcore/pull/15)（2026-12-31，`requestId` 随通知下发 + unknown-method 回退 `connCancel`；`freeze-exception`） | 宿主取消链已接上（`cancelQuery`/`cancelBrowse` → run ctx → `abandonNotify`），插件 `cancel` 分支按 `requestId` 取消 |
+
+### 提交记录（2026-12-31）
+
+- 全部 7 个 PR（#10 → #7 → #8 → #9 → #12 → #13 → #14）＋ #15 已合入 `dbcore` main，
+  tag `v0.22.0` 已发版（GitHub API 核对，main `7558e6f`）。#13/#14 在临时克隆 rebase 解决
+  `plugindriver/driver_test.go` 假插件 switch 冲突，测试全绿。
+- B1'' conformance：`plugin-runtime/conformance/` 的 statement 协议族不含 `closeConn`/`connBrowseParams`/
+  schema 透传方法（dbcore 的 conn 线只在 dbcore 自己的 `plugindriver` 测试覆盖：`conndriver_close_test.go`
+  / `conndriver_browse_test.go` / `conndriver_meta_test.go`）→ 在 `dev-assets/workspace-orchestrator/`
+  `DECISIONS-2026-12-05.md` 登记豁免。
+- 宿主收敛（v0.22.0）：`db.go` 删 `viva.browse` / `viva.indexes` / `viva.foreignkeys` 分派与直发
+  `closeConn`（改 `Conn.Close()`）；删 `pluginbrowse.go` 与插件 `browse.go`/`browse_test.go`；
+  `cmd/viva-sqlplugin/dispatch.go` `connBrowse` 改用 `p.Page`、`cancel` + `connCancel` 都按
+  `requestId` 取消、`scopeFor` 透传真实 schema（"" 或数据库标签仍落 `catalogScope`）；
+  新增 `dispatch_test.go` 与 `TestPluginCancelQueryNotifiesPluginRequest`。
+- 待真机：`VIVASTUDIO_LIVE_CHANNELS=1` 三条 live 验收（见 `evolution-plan-2.md` §4 验收）当前环境未布防，未跑。
 
 ### 提交记录（2026-12-25）
 

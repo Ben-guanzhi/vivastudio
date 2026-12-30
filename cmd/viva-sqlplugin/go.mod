@@ -5,7 +5,7 @@ go 1.27.3
 toolchain go1.27.5
 
 require (
-	github.com/Ben-guanzhi/dbcore v0.21.0
+	github.com/Ben-guanzhi/dbcore v0.22.0
 	github.com/sijms/go-ora/v2 v2.9.0
 )
 

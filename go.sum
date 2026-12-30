@@ -1,9 +1,7 @@
 filippo.io/edwards25519 v1.2.0 h1:crnVqOiS4jqYleHd9vaKZ+HKtHfllngJIiOpNpoJsjo=
 filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q77mc=
-github.com/Ben-guanzhi/dbcore v0.21.0 h1:ss/mM8Jc/sq13iIdhd+tF/H9oVhyY7+KI+Cnxuo8VbQ=
-github.com/Ben-guanzhi/dbcore v0.21.0/go.mod h1:3rDtY6UcrNsNBUzwXAwnm9dBqUvcJUzaGmKDfhwyK7U=
-github.com/Ben-guanzhi/host-sdk v1.5.0 h1:RyeBU+nRtDvMul6bkcENZ+i//VxVqX1F//14VHF7Xgw=
-github.com/Ben-guanzhi/host-sdk v1.5.0/go.mod h1:Wdz9j39ap/QsMmMkzKJkGy5IIlxYMSj2ZB3T93S/HRg=
+github.com/Ben-guanzhi/dbcore v0.22.0 h1:9Fyy4a+SIT/odZA4FjnlEkf0nSUg2jLI8Z2RXWoIpHM=
+github.com/Ben-guanzhi/dbcore v0.22.0/go.mod h1:3rDtY6UcrNsNBUzwXAwnm9dBqUvcJUzaGmKDfhwyK7U=
 github.com/Ben-guanzhi/host-sdk v1.6.0 h1:nk3EoIPtHbxLK6jx93AI51D/1HiUmTgZQxzu3aGzHBw=
 github.com/Ben-guanzhi/host-sdk v1.6.0/go.mod h1:Wdz9j39ap/QsMmMkzKJkGy5IIlxYMSj2ZB3T93S/HRg=
 github.com/Ben-guanzhi/plugin-runtime v0.1.1 h1:K1kLFlZ5UM7VOjTXYFa1pGSUzUyk1lwMuwQhCG8Ddp4=
