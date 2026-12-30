@@ -307,13 +307,13 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		}
 		send(nil, "", "")
 
-	case plugindriver.MethodConnCancel:
-		// Stage 3: cancel the exact in-flight wire request named by
-		// requestId, so one abandoned call cannot abort a sibling query on
-		// the same connection. dbcore's abandonNotify (v0.21.0) sends only
-		// connId, so until upstream forwards requestId the cancel is scoped
-		// by the host's own per-request context timeout; a bare connId is
-		// acknowledged here without touching other in-flight calls.
+	case "cancel", plugindriver.MethodConnCancel:
+		// Cancel the exact in-flight wire request named by requestId, so
+		// one abandoned call cannot abort a sibling query on the same
+		// connection. dbcore v0.22.0's abandonNotify sends the abandoned
+		// request's own wire id (under "cancel" first, then connCancel);
+		// a bare connId (requestId 0) is acknowledged without touching
+		// other in-flight calls.
 		var p struct {
 			RequestID int64 `json:"requestId"`
 		}
@@ -342,10 +342,12 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		// can address — a cross-schema flattening would return names the
 		// protocol has no way to qualify.
 		//
-		// The kernel's wire carries no schema, and "" is only a valid spelling of
-		// "the default scope" for some drivers; catalogScope substitutes it for the
-		// ones where it silently matches nothing (DuckDB, ClickHouse, Trino).
-		tables, err := sqlD.ListTables(ctx, s.scopeOf(req))
+		// The caller's schema (dbcore v0.22.0) is honored when it names a real
+		// schema; "" and the database label fall back to catalogScope for the
+		// engines where "" silently matches nothing (DuckDB, ClickHouse, Trino).
+		var ref plugindriver.ConnRef
+		_ = json.Unmarshal(req.Params, &ref)
+		tables, err := sqlD.ListTables(ctx, s.scopeFor(req, ref.Schema))
 		if err != nil {
 			fail(err)
 			return
@@ -370,7 +372,7 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		}
 		var ref plugindriver.ConnTableRef
 		_ = json.Unmarshal(req.Params, &ref)
-		cols, err := sqlD.ListColumns(ctx, s.scopeOf(req), ref.Table)
+		cols, err := sqlD.ListColumns(ctx, s.scopeFor(req, ref.Schema), ref.Table)
 		if err != nil {
 			fail(err)
 			return
@@ -517,7 +519,11 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 		if limit <= 0 {
 			limit = 200
 		}
-		r := &dbcore.TableRowsRequest{Page: 1, PageSize: limit}
+		page := p.Page
+		if page <= 0 {
+			page = 1
+		}
+		r := &dbcore.TableRowsRequest{Page: page, PageSize: limit}
 		for _, sk := range p.Sort {
 			r.Sort = append(r.Sort, dbcore.SortKey{Column: sk.Column, Desc: sk.Desc})
 		}
@@ -537,11 +543,10 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 			}
 			r.After = append(r.After, v)
 		}
-		// The kernel suppresses OFFSET when a keyset cursor is applicable, so
-		// Page=2 with a single After+Sort is exactly the continuation request.
-		if len(r.After) > 0 && len(r.Sort) == 1 {
-			r.Page = 2
-		}
+		// Page/Offset carry the paging leg (dbcore v0.22.0, issue #6): the
+		// kernel suppresses OFFSET when a keyset cursor (single After+Sort) is
+		// applicable, and sends Page + (Page-1)*Limit otherwise; the kernel's
+		// TrinoDialect renders OFFSET n ROWS FETCH FIRST m ROWS ONLY.
 		// The scope rides the connection, not the wire: ConnBrowseParams has no
 		// schema field (dbcore/plugindriver/connproto.go), so the host's schema
 		// argument never arrives. Pass the connection's own scope instead of "":
@@ -561,44 +566,9 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 	// views/routines/triggers): the host's tree shows them as lazy groups,
 	// and an engine without the concept answers ErrNotSupported so the host
 	// hides the section instead of surfacing an error. One wire shape —
-	// {connID, schema, name} — for the whole family.
-	case "viva.browse":
-		var p struct {
-			ConnID   string                     `json:"connID"`
-			Schema   string                     `json:"schema"`
-			Table    string                     `json:"table"`
-			Page     int                        `json:"page"`
-			PageSize int                        `json:"pageSize"`
-			Sort     []plugindriver.SortArg     `json:"sort"`
-			Filter   []plugindriver.FilterArg   `json:"filter"`
-			After    []plugindriver.CellPayload `json:"after"`
-		}
-		if err := json.Unmarshal(req.Params, &p); err != nil {
-			fail(err)
-			return
-		}
-		drv, ok := s.driverOf(req, send)
-		if !ok {
-			return
-		}
-		scope := p.Schema
-		if scope == "" {
-			scope = s.scopeOf(req)
-		}
-		res, err := browsePage(ctx, *drv, s.kind, scope, p.Table, browsePageArgs{
-			Page: p.Page, PageSize: p.PageSize,
-			Sort: p.Sort, Filter: p.Filter, After: p.After,
-		})
-		if err != nil {
-			fail(err)
-			return
-		}
-		send(browseReply{
-			Result:     toConnResult(&dbcore.QueryResult{Columns: res.Columns, Rows: res.Rows}),
-			Total:      res.Total,
-			TotalFound: res.TotalFound,
-		}, "", "")
-
+	// {connID, schema, name} — for the whole family. viva.indexes /
+	// viva.foreignkeys are the kernel's Conn.ListIndexes / ListForeignKeys
+	// wire (dbcore v0.22.0, issue #4).
 	case "viva.indexes", "viva.foreignkeys":
 		var p struct {
 			ConnID string `json:"connID"`
@@ -615,10 +585,7 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 			send(nil, "engine is not SQL", dbcore.ErrCodeNotSupported)
 			return
 		}
-		scope := p.Schema
-		if scope == "" {
-			scope = s.scopeOf(req)
-		}
+		scope := s.scopeFor(req, p.Schema)
 		if req.Method == "viva.indexes" {
 			idxs, err := sqlD.ListIndexes(ctx, scope, p.Name)
 			if err != nil {

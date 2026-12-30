@@ -37,7 +37,7 @@ const (
 // legacyMax records, per file, the line count it had when this gate was
 // added. Lower an entry when the file shrinks; never raise one.
 var legacyMax = map[string]int{
-	"db.go":   2457,
+	"db.go":   2375,
 	"page.go": 1575,
 	"tree.go": 1256,
 }
@@ -109,7 +109,7 @@ func TestLineBudgetGateBites(t *testing.T) {
 	write("small.go", 40)
 	write("i18n_extra.go", 5000) // translation tables are exempt
 	write("big_test.go", 5000)   // tests are exempt
-	write("db.go", 3000)         // legacy entry: 2457 is the ceiling
+	write("db.go", 3000)         // legacy entry: 2375 is the ceiling
 	scratch := filepath.Join(dir, "scratch.go")
 	if err := os.WriteFile(scratch, []byte(strings.Repeat("// x\n", defaultMaxLines+1)), 0o644); err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestLineBudgetGateBites(t *testing.T) {
 		t.Fatalf("checked %d files, want 3 (small.go, db.go, scratch.go); exemptions leaked or files were missed: %v", checked, violations)
 	}
 	joined := strings.Join(violations, "\n")
-	for _, want := range []string{"scratch.go is", "db.go is 3000 lines, above its legacy ceiling of 2457"} {
+	for _, want := range []string{"scratch.go is", "db.go is 3000 lines, above its legacy ceiling of 2375"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("no violation mentioning %q; got:\n%s", want, joined)
 		}

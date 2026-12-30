@@ -74,15 +74,34 @@ func (s *server) scopeOf(req plugindriver.Request) string {
 	return s.scopes[p.ConnID]
 }
 
-// catalogScope is the scope a connection's catalog queries must name explicitly.
+// scopeFor resolves the catalog scope for a tables/columns/indexes request
+// (dbcore v0.22.0 carries ConnRef.Schema / ConnTableRef.Schema). The caller's
+// schema is honored when it names a real schema; "" and the connection's
+// database label still mean "the connection's default scope", because the
+// host's tree passes ListSchemas' answer — the database label (e.g. "dbcore"
+// on PostgreSQL) — as the schema name, which is not a schema on engines where
+// database != schema. ConnBrowseParams carries no schema, so browse keeps
+// scopeOf.
+func (s *server) scopeFor(req plugindriver.Request, schema string) string {
+	var p plugindriver.ConnRef
+	_ = json.Unmarshal(req.Params, &p)
+	s.mu.Lock()
+	db := s.specs[p.ConnID].Database
+	scope := s.scopes[p.ConnID]
+	s.mu.Unlock()
+	if schema != "" && schema != db {
+		return schema
+	}
+	return scope
+}
+
+// catalogScope is the scope a connection's catalog queries must name explicitly
+// when the caller passes "" or the database label (see scopeFor).
 //
-// The kernel's connection-oriented wire sends NO schema for ListTables and a
-// table name only for ListColumns (plugindriver/conndriver.go:387 and :395 —
-// ConnRef has just an id, ConnTableRef just table+id). Passing "" down to the
-// driver works for the engines whose ListX resolves an empty name to the
-// connection's default (PostgreSQL's current_schema, MySQL's current database,
-// MSSQL's dbo, Oracle's login schema, DM8's login schema). It does NOT work for
-// three engines, measured on live servers 2026-12-16:
+// Passing "" down to the driver works for the engines whose ListX resolves an
+// empty name to the connection's default (PostgreSQL's current_schema, MySQL's
+// current database, MSSQL's dbo, Oracle's login schema, DM8's login schema). It
+// does NOT work for three engines, measured on live servers 2026-12-16:
 //
 //   - DuckDB: information_schema.tables filtered on an EMPTY table_schema returns
 //     no rows. Its default scope is "main".

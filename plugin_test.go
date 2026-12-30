@@ -35,10 +35,16 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Ben-guanzhi/dbcore"
 	"github.com/Ben-guanzhi/dbcore/plugindriver"
 )
+
+// fakePending holds the hang-until-cancelled requests by wire id, so a cancel
+// notification can find exactly the request it names.
+var fakePending = map[int64]chan string{}
+var fakePendingMu sync.Mutex
 
 func main() {
 	out := bufio.NewWriter(os.Stdout)
@@ -115,6 +121,10 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 			send(nil, "the fake exploded", dbcore.ErrCodeNotSupported)
 			return
 		}
+		if strings.Contains(p.SQL, "HANG") {
+			hang(req.ID, send)
+			return
+		}
 		send(plugindriver.ConnQueryResult{
 			Columns: []plugindriver.ConnColumn{{Name: "id", Type: "INTEGER"}, {Name: "name", Type: "TEXT"}},
 			Rows: [][]any{
@@ -127,6 +137,10 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 		json.Unmarshal(req.Params, &p)
 		if strings.Contains(p.SQL, "BOOM") {
 			send(nil, "the fake exploded", dbcore.ErrCodeNotSupported)
+			return
+		}
+		if strings.Contains(p.SQL, "HANG") {
+			hang(req.ID, send)
 			return
 		}
 		cols := []plugindriver.ColumnPayload{{Name: "id", Type: "INTEGER"}, {Name: "name", Type: "TEXT"}}
@@ -175,6 +189,22 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 		delete(pluginTx, p.ConnID)
 		pluginTxMu.Unlock()
 		send(nil, "", "")
+	case "cancel", plugindriver.MethodConnCancel:
+		var p struct{ RequestID int64 } // json matches "requestId" case-insensitively
+		json.Unmarshal(req.Params, &p)
+		fakePendingMu.Lock()
+		ch, ok := fakePending[p.RequestID]
+		fakePendingMu.Unlock()
+		if ok {
+			if path := os.Getenv("FAKE_CANCEL_MARKER"); path != "" {
+				_ = os.WriteFile(path, []byte(fmt.Sprintf("%d", p.RequestID)), 0o644)
+			}
+			select {
+			case ch <- "cancelled":
+			default:
+			}
+		}
+		send(nil, "", "")
 	case plugindriver.MethodConnRollback:
 		var p plugindriver.ConnRef
 		json.Unmarshal(req.Params, &p)
@@ -205,6 +235,29 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 		send([]dbcore.SynonymInfo{{Name: "syn_a", Owner: "APP", TargetOwner: "APP", TargetName: "t1", TargetType: "TABLE"}}, "", "")
 	default:
 		send(nil, "unknown method "+req.Method, dbcore.ErrCodeNotSupported)
+	}
+}
+
+// hang blocks one request until a cancel notification names its wire id; a
+// cancel that names a different id leaves it running (sibling isolation).
+func hang(id int64, send func(interface{}, string, string)) {
+	ch := make(chan string, 1)
+	fakePendingMu.Lock()
+	fakePending[id] = ch
+	fakePendingMu.Unlock()
+	if path := os.Getenv("FAKE_HANG_STARTED"); path != "" {
+		_ = os.WriteFile(path, []byte(fmt.Sprintf("%d", id)), 0o644)
+	}
+	defer func() {
+		fakePendingMu.Lock()
+		delete(fakePending, id)
+		fakePendingMu.Unlock()
+	}()
+	select {
+	case msg := <-ch:
+		send(nil, msg, "")
+	case <-time.After(15 * time.Second):
+		send(nil, "fake hang timed out", "")
 	}
 }
 `
@@ -373,6 +426,66 @@ func TestPluginEngineEndToEnd(t *testing.T) {
 	}
 	_ = driver2
 	pluginHosts.releaseHost(binary, nil)
+}
+
+// TestPluginCancelQueryNotifiesPluginRequest pins the cancel chain's last leg
+// (dbcore v0.22.0 abandonNotify): cancelQuery cancels the run's ctx, the
+// kernel sends "cancel" naming the abandoned request's wire id, and the plugin
+// cancels exactly that in-flight request. A cancel that named no request
+// (the v0.21.0 shape) is acknowledged without touching the hung call.
+func TestPluginCancelQueryNotifiesPluginRequest(t *testing.T) {
+	binary := buildFakePlugin(t, false)
+	dir := t.TempDir()
+	old := profileDirOverride
+	profileDirOverride = dir
+	t.Cleanup(func() { profileDirOverride = old })
+
+	started := filepath.Join(dir, "started")
+	cancelled := filepath.Join(dir, "cancelled")
+	t.Setenv("VIVASTUDIO_PLUGIN_FAKESQL", binary)
+	t.Setenv("FAKE_HANG_STARTED", started)
+	t.Setenv("FAKE_CANCEL_MARKER", cancelled)
+
+	m := newTestModel(t)
+	driver := open(t, m)
+	clickName(t, driver, "连接…")
+	m.editing.Name = "fake"
+	m.editing.Kind = "fakesql"
+	m.editing.Host = "localhost"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickName(t, driver, "保存并连接")
+	settleLong(t, driver, func() bool { return m.activeConn() != nil || m.connectErr != "" })
+	if m.activeConn() == nil {
+		t.Fatalf("the plugin connection never adopted (err=%q)", m.connectErr)
+	}
+	defer m.disconnect()
+
+	m.query.SetText("SELECT HANG")
+	m.runEditor()
+	settleLong(t, driver, func() bool { return m.running || m.runErr != "" })
+	settleLong(t, driver, func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	startedID, err := os.ReadFile(started)
+	if err != nil {
+		t.Fatalf("read hang start marker: %v", err)
+	}
+
+	m.cancelQuery()
+	settleLong(t, driver, func() bool {
+		_, err := os.Stat(cancelled)
+		return err == nil
+	})
+	got, err := os.ReadFile(cancelled)
+	if err != nil {
+		t.Fatalf("read cancel marker: %v", err)
+	}
+	if string(got) != string(startedID) {
+		t.Fatalf("cancel named request %q, the hung request was %q", got, startedID)
+	}
 }
 
 // TestPluginWithoutStreamingFallsBack covers a plugin written before the wire
