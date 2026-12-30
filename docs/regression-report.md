@@ -4,7 +4,39 @@
 > 范围：本会话全部工作 —— vivastudio（客户端）+ dbcore（内核）
 > 命令口径：所有结论都来自实际执行，不以文档自述或历史记录为准。
 
-## 落盘收口回归（2026-12-26）
+## 落盘回归（2026-12-30，§7 阶段 1）
+
+> 范围：设计草案 A/B/C 三笔（能力表驱动显隐、事务态服务端探针、AST 边界门禁扩面）
+> 与 F1/F2 插件市场闭环/卸载链、design-drafts/architecture-studies 文档——即 12-26 之后
+> 工作树上全部未提交内容（33 改 + 5 新增文件）。
+> 口径：本节数字均来自 2026-12-30 本机实际执行；**live 未布防**，真机证据不在本节声明范围内。
+> 自本节往下（2026-12-26 及更早）为历史快照，其中的版本号与计数不再反映现状。
+
+| 项目 | vivastudio（根 module） | cmd/viva-sqlplugin |
+|---|---|---|
+| `GOWORK=off go build ./...` | ✅ 0 | ✅ 0 |
+| `GOWORK=off go vet ./...` | ✅ 0 | ✅ 0 |
+| `viva vet .`（上游 CLI v0.6.5，联网 `go run`） | ✅ 0 | — |
+| `go test -count=1 -skip <CI 五剪贴板名单> ./...` | ✅ `ok 36.0s` | ✅ `ok 0.4s` |
+| 同上 + `-race` | ✅ `ok 72.5s`，0 DATA RACE（在最终提交的树上复跑） | — |
+| `check-viva-parity.ps1` | ✅ PASS（794 unchanged，22 changed 恰为改动清单） | — |
+| `gofmt -l`（已跟踪文件，排除 `viva-local/`） | 356 个文件 0 红（含 5 个新增文件） | 计入 |
+| `govulncheck@v1.11.0` | 由上一节的 4+1 项 → 0 项可达（`ec85e87` 起为阻断门禁） | ✅ |
+
+**测试计数**：根 module 1,085 个测试函数 = 1,049 PASS + 35 SKIP（全部为未布防的 live，清单见下）+ 1
+（`TestCopyTableName`：CI skip 名单内的剪贴板 flake，本机 `-v` 长跑中复现一次、单独复跑与 CI 口径命令均 PASS）；
+子测试 31 PASS / 0 FAIL。插件 module 6 个测试函数全绿。`-race` 复跑 0 DATA RACE。
+
+**35 个 SKIP 全部是「未布防」，不是失败**：15 个 `VIVASTUDIO_LIVE_CHANNELS` 插件通道真机
+（Trino/Mongo/DM/MSSQL/Oracle 长查询与分页）、DDL/live 导出/同步标记文件、
+`VIVASTUDIO_LIVE_MYSQL`/`_PG`、本机无 Oracle/ollama。与 12-26 相比净增 2 个
+（`TestAIListModelsLocalServer` 等 AI 本地服务类随新增测试进入）。
+
+**本节未做**：任何 live 真机测试；`v0.1.0` tag 与推送后 CI 结果见本节下方追记。
+
+---
+
+## 落盘收口回归（2026-12-26，历史快照）
 
 > 范围：`7071cdc` 之后的四笔提交——`5c3ecbd`（gofmt）、`1fa89fd`（演进计划阶段 1–4 与并行清单，55 个文件）、`39a8c72`（文档）、`1937d8e`（CI 门禁）。
 > 口径：本节数字均来自当日本机实际执行；**live 未布防**，真机证据不在本节声明范围内。

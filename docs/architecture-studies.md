@@ -5,13 +5,13 @@
 **纪律**：
 - 只记录已读的一手资料（官方文档、仓库自带架构文件、原始源码），无法直接抓取的页面注明限制与替代来源；`[INFERENCE]` 标注推断，不当事实。
 - 「可借鉴」是设计储备，不是已实施计划；按序推进与里程碑边界见 [`roadmap.md`](roadmap.md) 与 [`dbeaver-ce-gap-analysis.md`](dbeaver-ce-gap-analysis.md) §6。
-- 本仓现状行号以 2026-12-25 工作树为准。
+- 本仓现状行号以 2026-12-25 工作树为准。2026-12-27 第五轮追加 1.12–1.16（Fyne / SQLiteStudio(Letos) / pgAdmin 4 / Antares SQL / Go database/sql）。
 
 ---
 
 ## 目录
 
-1. [数据库客户端（GUI / IDE）](#1-数据库客户端gui--ide)
+1. [数据库客户端（GUI / IDE）](#1-数据库客户端gui--ide)（含 1.12 Fyne v2 · 1.13 SQLiteStudio/Letos · 1.14 pgAdmin 4 · 1.15 Antares SQL · 1.16 Go `database/sql`）
 2. [数据库内核与存储引擎](#2-数据库内核与存储引擎)
 3. [分布式 SQL 系统](#3-分布式-sql-系统)
 4. [Unix / Linux 与系统软件经典](#4-unix--linux-与系统软件经典)
@@ -127,6 +127,36 @@
 ### 1.11 SQLGlot
 
 **架构支点**：单一 AST + 30+ 方言转译器。无依赖 SQL 解析器/转译器/优化器；AST 节点用 `arg_types` 声明子槽位、父指针双向遍历；刻意宽松解析、只保语义不保格式，是 transpiler 而非 validator。
+
+### 1.12 Fyne v2（本仓 GUI 底座）
+
+**架构支点**：`fyne.Widget`（行为与状态）与 `fyne.WidgetRenderer`（绘制）分离；包分层按 `fyne`（接口）→ `canvas`（绘制原语）→ `container`/`layout` → `widget`/`collection` → `data/binding`，应用逻辑不碰驱动细节。官方文档《Using Goroutines》要求 UI 更新回到 run loop；自定义 widget 必须同时实现 `Refresh()`（状态变化）与 `CreateRenderer()`/`Layout()`（几何变化）。
+
+**对 VivaStudio / fynequery**：fynequery 的 `dataTable` / `lineGutter` / `cellView` 自定义 widget 与 `safeDo` 回 UI 线程严格对应这一分层；本仓对大结果的逐批 `AppendData` 与 generation-guarded 会话取消，正是「渲染器只重绘可见区域、状态更新与绘制分离」的应用。`docs/architecture.md` 的纯逻辑文件 + 薄 `*_ui.go` 与 Fyne 的包边界同构。
+
+### 1.13 SQLiteStudio / Letos（C++ Qt）
+
+**架构支点**：核心 `coreLetos` 共享库与 GUI/CLI 客户端分离（仅依赖 QtCore/QtXml/QtNetwork，不依赖 QtGui）；`Letos` 单例提供 `DbManager` / `ConfigManager` / `PluginManager`；配置用声明式对象 + `ConfigMapper` 自动绑定 UI 表单，插件可在无 GUI 依赖下声明配置 UI；插件 JSON 元数据内嵌于二进制，Qt 无需加载共享库即可扫描类型/版本/依赖/最小应用版本；枚举 `switch-case` 强制列全所有分支且不写 `default`，新增枚举值时编译器强制补齐。代码约定明确「优先复用既有抽象，不做平行实现」，且数据库安全要求「测试只用一次性 fixture，永不针对真实用户库做破坏性操作」。
+
+**对 VivaStudio / fynequery**：fynequery 的 `db` 内核与 UI 层分离、插件 `Meta` 握手（现需启动插件二进制取 `Meta`，与 Letos 静态 JSON 元数据不同，是一个可权衡的差异）；`db/caps_test.go` 与 `zz_capability_guard_test.go` 把「能力表代替驱动名分支」机械化，`proto/dispatch_guard_test.go` 保证每个协议方法常量都有分派入口（流式方法须有 `serve()` 拦截），呼应 Letos 的枚举穷尽性门禁；测试一律用临时 SQLite 文件与 fake plugin，不接触用户真实库。
+
+### 1.14 pgAdmin 4
+
+**架构支点**：Python Flask 后端 + Electron 桌面运行时；`PgAdminModule`（Flask Blueprint 子类）动态加载，模块提供 `get_own_menuitems` / `get_own_javascripts` / `get_panels` 等钩子扩展菜单、脚本与面板，缺失钩子由调用方先检查并优雅跳过；`NodeView` 统一暴露 list/create/update/delete/children/statistics 等 REST 操作；前端 require.js 按节点 lazily 加载（加载 database 模块仅在 server 节点展开后）；用户配置存 SQLite `settings` 表并以斜杠命名空间。
+
+**对 VivaStudio / fynequery**：`proto.Features` + `ErrNotSupported` 回退机制与 pgAdmin「钩子可缺失、调用方先检查」等价；fynequery 侧栏树 `loadInventory` 按连接展开、按能力显隐对应其懒加载与钩子检查；本仓 `connstore.go` 以本地文件保存连接与设置（非 SQLite `settings` 表），但配置命名空间思路相同。
+
+### 1.15 Antares SQL
+
+**架构支点**：Electron 主/渲染/Waiter 分层，渲染层永不按引擎名分支（`Customizations` 标志表驱动 UI）；`EngineRegistry` 懒加载各引擎（静态导入驱动/AI SDK 被单元测试禁止）；`DatabaseClient` 契约把可选能力拆成独立 capability 接口，由 `requireCapability(client, 'routines')` 显式获取或抛 `UnsupportedCapabilityError`，`BaseClient` 不留 `not implemented` 桩；`capabilities.spec.ts` 保证 customization 启用的能力都已实现；`ConnectionLease` 按 tab 租借连接（事务/长流独占）；SQL 字面量经引擎方言处理（`quoteString`/`formatValue`），IPC handler 无引擎 switch；`runOnSource` 导出/摘要前用 `changesData()` 拒绝会改动数据的语句避免重跑两次；`test:cell-editing` / `test:grid-scrolling` 专门回归虚拟网格的编辑文本/高亮与滚动区外选中/复制/编辑；可访问性要求纯键盘可达且鼠标体验不变（焦点只在键盘模态出现）。
+
+**对 VivaStudio / fynequery**：与 fynequery 本轮收敛高度同构——`db.Capabilities` + `As*` 可选接口 + 负向 `FeatureCreateDBUnsupported` 对应 `requireCapability` + `Customizations`；`zz_capability_guard_test.go` 对应渲染层禁止引擎分支与启动期静态导入门禁；`remoteSession` 的 metadata slot 与 `AsRebuildObserver.TakeRebuilt` 对应 `ConnectionLease` 与事务独占；`quoteSQLString`/`QuoteIdent` 对应方言层字面量处理。`runOnSource` 的「导出不得重跑有副作用的 SQL」在 fynequery 中已由结构保证：`dataio.go` 的 `exportContent` 直接复用已取回的 `TableData`，不重跑用户 SQL，因此无需额外的 `changesData()` 拦截器。`test:grid-scrolling` 的滚动区外选中/复制/编辑已由 `rowswidget_virtual_test.go` 的 `TestOffscreenRowSelectionCopyAndEdit` 覆盖。
+
+### 1.16 Go `database/sql`
+
+**架构支点**：`*sql.DB` 是连接池而非单连接，`*sql.Tx` 绑定到单一物理连接直至 Commit/Rollback；`SetMaxOpenConns(1)` 时事务会占满整个池，任何并行的 `db.Query` 必然阻塞；`SetConnMaxLifetime` / `SetConnMaxIdleTime` 控制连接回收，驱动需实现 `driver.ErrBadConn` 让池剔除坏连接；`PingContext` 不验证事务状态，`sql.ErrTxDone` 表示事务已结束。
+
+**对 VivaStudio / fynequery**：本仓 `plugins/internal/pluginkit/pluginkit.go` 的 `meta.slot`（元数据独立 `*sql.DB`）直接解决「主池单连接 + 用户事务占满池导致目录刷新死锁」；`db/mysql.go` 的 `clearDeadTx` 在 `sql.ErrTxDone`/`driver.ErrBadConn` 后立即清理失效事务指针；SQLite `:memory:` 第二连接是空白库，因此 `OpenMetaSlot` 显式返回 `ErrNotSupported` 让宿主回退主连接。这些约束都是 `database/sql` 语义的直接推论，而非驱动特例。
 
 ---
 
@@ -304,6 +334,8 @@ Agent Skills：`SKILL.md` = YAML frontmatter（`name`/`description`/`compatibili
 ## 8. 一手来源索引
 
 **数据库客户端**：[DBeaver architecture skill](https://github.com/dbeaver/dbeaver/blob/devel/.agents/skills/dbeaver-architecture/SKILL.md) · [DBPDataSource.java](https://github.com/dbeaver/dbeaver/blob/devel/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/DBPDataSource.java) · [DBCExecutionContext.java](https://github.com/dbeaver/dbeaver/blob/devel/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/exec/DBCExecutionContext.java) · [postgresql/plugin.xml](https://github.com/dbeaver/dbeaver/devel/plugins/org.jkiss.dbeaver.ext.postgresql/plugin.xml) · [CloudBeaver Server Architecture](https://dbeaver.com/docs/cloudbeaver/Server-Architecture/) · [WebSession.java](https://github.com/dbeaver/cloudbeaver/blob/devel/server/bundles/io.cloudbeaver.model/src/io/cloudbeaver/model/session/WebSession.java) · [Beekeeper CLAUDE.md](https://github.com/beekeeper-studio/beekeeper-studio/blob/master/CLAUDE.md) · [utility.ts](https://github.com/beekeeper-studio/beekeeper-studio/blob/master/apps/studio/src-commercial/entrypoints/utility.ts) · [clients/index.ts](https://github.com/beekeeper-studio/beekeeper-studio/blob/master/apps/studio/src/lib/db/clients/index.ts) · [BasicDatabaseClient.ts](https://github.com/beekeeper-studio/beekeeper-studio/blob/master/apps/studio/src/lib/db/clients/BasicDatabaseClient.ts) · [plugin modules README](https://github.com/beekeeper-studio/beekeeper-studio/blob/master/apps/studio/src/services/plugin/modules/README.md) · [TablePlus 十年回顾](https://tableplus.com/blog/2026/11/tableplus-2026-ten-years.html) · [设计哲学](https://tableplus.com/blog/2018/10/how-to-build-a-product-people-love.html) · [PL/SQL Developer 14 Manual PDF](https://origin2.cdn.componentsource.com/sites/default/files/resources/allround-automations/718836/plsql-developer-manual-14.pdf) · [Plug-In interface PDF](https://www.developpez.net/forums/attachments/p76105d1303122616/environnements-developpement/delphi/langage/plugin-ssh-sftp-deconnection-lente/plugindoc.pdf) · [Oracle SQL Developer 架构](https://download.oracle.com/oll/tutorials/SQLDeveloper/html/productovw.htm) · [Veesker CE](https://github.com/Veesker-Cloud/veesker-community-edition) · [DataGrip EP List](https://plugins.jetbrains.com/docs/intellij/data-grip-extension-point-list.html.md) · [DDL Data Sources](https://www.jetbrains.com/help/datagrip/ddl-data-sources.html) · [Navicat Model Conversion](https://help.navicat.com/hc/en-us/articles/217804488-How-can-I-synchronize-a-model-to-different-server-types) · [RustGrip](https://github.com/yazouv/rustgrip)（`lib.rs`/`tx.rs`/`SECURITY.md`/`docs/development.md`） · [RustGrid](https://yisier.github.io/rustgrid/) · [RSQL](https://github.com/rust-dd/rsql) · [DbGate CLAUDE.md](https://github.com/dbgate/dbgate/blob/master/CLAUDE.md) · [Chat2DB IPlugin.java](https://github.com/OtterMind/Chat2DB/blob/main/chat2db-community-server/chat2db-community-spi/src/main/java/ai/chat2db/spi/IPlugin.java) · [java-plugin-contracts.md](https://github.com/OtterMind/Chat2DB/blob/main/spec/code/server/java-plugin-contracts.md) · [SQLGlot](https://github.com/tobymao/sqlglot) · [AST Primer](https://github.com/tobymao/sqlglot/blob/main/posts/ast_primer.md)
+
+**第五轮追加**：[Fyne Custom Widget](https://docs.fyne.io/extend/custom-widget/) · [Fyne Organisation and Packages](https://docs.fyne.io/architecture/organisation/) · [Fyne Using Goroutines](https://docs.fyne.io/started/goroutines/) · [Letos/SQLiteStudio AGENTS.md](https://github.com/pawelsalawa/letos/blob/master/AGENTS.md) · [Developers manual](https://github.com/pawelsalawa/sqlitestudio/wiki/Developers_manual) · [Plugin's JSON file](https://github.com/pawelsalawa/sqlitestudio/wiki/Plugin%27s_json_file) · [pgAdmin 4 Code Overview](https://www.pgadmin.org/docs/pgadmin4/latest/code_overview.html) · [pgadmin/utils.py](https://github.com/pgadmin-org/pgadmin4/blob/master/web/pgadmin/utils/__init__.py) · [Antares AGENTS.md](https://github.com/antares-sql/antares/blob/develop/AGENTS.md) · [Go database/sql](https://pkg.go.dev/database/sql)
 
 **内核与存储引擎**：[PostgreSQL Arch](https://www.postgresql.org/docs/current/tutorial-arch.html) · [WAL](https://www.postgresql.org/docs/current/wal-intro.html) · [MVCC](https://www.postgresql.org/docs/current/mvcc-intro.html) · [InnoDB Architecture](https://dev.mysql.com/doc/refman/9.7/en/innodb-architecture.html) · [Doublewrite](https://dev.mysql.com/doc/refman/9.7/en/innodb-doublewrite-buffer.html) · [DuckDB Overview](https://duckdb.org/docs/current/internals/overview) · [Vector](https://duckdb.org/docs/current/internals/vector) · [Lightweight Compression](https://duckdb.org/2022/10/28/lightweight-compression.html) · [RocksDB WAL](https://github.com/meta/rocksdb/wiki/Write-Ahead-Log-(WAL)) · [SQLite Arch](https://sqlite.org/arch.html) · [VFS](https://sqlite.org/vfs.html) · [WAL](https://sqlite.org/wal.html) · [ClickHouse Parts](https://clickhouse.com/docs/concepts/core-concepts/parts) · [FoundationDB Engineering](https://apple.github.io/foundationdb/engineering.html) · [Testing](https://apple.github.io/foundationdb/testing.html) · [TiDB Architecture](https://docs.pingcap.com/tidb/stable/tidb-architecture) · [Computing](https://docs.pingcap.com/tidb/stable/tidb-computing) · [TSO](https://docs.pingcap.com/tidb/stable/tso) · [CockroachDB SQL Layer](https://docs.cockroachlabs.com/docs/stable/architecture/sql-layer) · [Transaction Layer](https://docs.cockroachlabs.com/docs/stable/architecture/transaction-layer) · [Spanner External Consistency](https://cloud.google.com/blog/products/databases/strict-serializability-and-external-consistency-in-spanner) · [Vitess VSchema](https://vitess.io/docs/archive/22.0/reference/features/vschema/)
 
