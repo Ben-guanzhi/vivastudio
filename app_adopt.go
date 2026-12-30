@@ -72,6 +72,9 @@ func (m *model) adopt() {
 			}
 			m.persistLastConnect(c.Profile.Name)
 			m.toast.Show(tr("已连接"), fmt.Sprintf("%s · %s", engineLabel(c.Profile.Kind), c.Profile.Name), ui.ToastSuccess)
+			// The new connection is the active session: read its transaction
+			// state back from the server (engines with a verified probe only).
+			m.armTxProbe(m.activeTxConn())
 			// The context menu's 打开数据: re-open this connection's last
 			// browsed table once its catalog lands (the browse needs the
 			// live conn, which exists already; the catalog is for the tree).
@@ -280,6 +283,16 @@ func (m *model) adopt() {
 		} else {
 			m.txMsg = ""
 			m.toast.Show(tr("事务已")+txOpLabel(out.Op), "", ui.ToastSuccess)
+		}
+		m.armTxProbe(m.activeTxConn())
+	}
+	// The transaction-state read-back lands: store only the result that still
+	// matches the current key; a stale generation is discarded.
+	if m.txProbeState != nil {
+		if out, err, ok := m.txProbeState.Take(); ok {
+			if err == nil && m.adoptTxProbe(out) {
+				m.requestRepaint()
+			}
 		}
 	}
 	// Full-text search lands.

@@ -343,3 +343,176 @@ func TestSettingsSessionModeRoundTrips(t *testing.T) {
 		t.Fatalf("SessionMode did not round-trip: %q", got)
 	}
 }
+
+// TestTxProbeTableUsesExactSpellings pins the probe registry: aliases that
+// share a kernel kind do NOT automatically share a verified probe.
+func TestTxProbeTableUsesExactSpellings(t *testing.T) {
+	for _, k := range []string{"postgres", "postgresql", "mysql", "oracle", "mssql", "sqlserver"} {
+		if _, ok := txProbeFor(k); !ok {
+			t.Errorf("%s should have a verified probe", k)
+		}
+	}
+	for _, k := range []string{"mariadb", "dm", "dm8", "clickhouse", "trino", "duckdb", "sqlite", "redis", "mongo", "unknown", ""} {
+		if _, ok := txProbeFor(k); ok {
+			t.Errorf("%s must not inherit a probe", k)
+		}
+	}
+	if _, ok := txProbeFor("  MySQL "); !ok {
+		t.Error("probe lookup should trim and lower-case the spelling")
+	}
+}
+
+// TestTxProbeAliasFailsClosed proves MariaDB (normalizeKind -> mysql) does not
+// run the MySQL probe until its own probe is verified (铁律四).
+func TestTxProbeAliasFailsClosed(t *testing.T) {
+	st := &stubDriver{kind: dbcore.KindMySQL, rows: [][]dbcore.Value{{dbcore.ValueOf(int64(1))}}}
+	c := &dbConn{Profile: connProfile{Kind: "mariadb"}, Driver: st}
+	if got, err := probeTxState(context.Background(), c); got != txUnknown || err == nil {
+		t.Fatalf("mariadb probe = %v err=%v, want txUnknown + error", got, err)
+	}
+	if st.executeN != 0 {
+		t.Fatal("unverified mariadb alias must not execute the MySQL probe")
+	}
+}
+
+// TestTxProbeDoesNotAutoBeginManualTx: asking for the state must not open a
+// transaction as a side effect when manual commit mode is on.
+func TestTxProbeDoesNotAutoBeginManualTx(t *testing.T) {
+	st := &stubDriver{kind: dbcore.KindPostgres, rows: [][]dbcore.Value{{dbcore.ValueOf("808")}}}
+	c := &dbConn{Profile: connProfile{Kind: "postgres"}, Driver: st}
+	c.manualMode = true
+	got, err := probeServerTxState(context.Background(), c)
+	if err != nil || got != txActive {
+		t.Fatalf("probe = %v err=%v, want active", got, err)
+	}
+	if c.InManualTx() {
+		t.Fatal("the probe auto-began a manual transaction")
+	}
+	if st.executeN != 1 {
+		t.Fatalf("probe executed %d statements, want 1", st.executeN)
+	}
+}
+
+func TestTxBadgeText(t *testing.T) {
+	cases := []struct {
+		name      string
+		local     txState
+		server    txState
+		hasServer bool
+		want      string
+		wantAcc   bool
+	}{
+		{"local active no server", txActive, txUnknown, false, "未提交事务", true},
+		{"local active server active", txActive, txActive, true, "未提交事务", true},
+		{"local active server idle", txActive, txIdle, true, "未提交事务（服务端读回: 空闲）", true},
+		{"local active server unknown", txActive, txUnknown, true, "未提交事务", true},
+		{"local idle no server", txIdle, txUnknown, false, "", false},
+		{"local idle server active", txIdle, txActive, true, "未提交事务（服务端读回）", true},
+		{"local idle server idle", txIdle, txIdle, true, "事务状态: 空闲（服务端读回）", false},
+		{"local unknown no server", txUnknown, txUnknown, false, "事务状态: 未知", false},
+		{"local unknown server active", txUnknown, txActive, true, "未提交事务（服务端读回）", true},
+		{"local unknown server idle", txUnknown, txIdle, true, "事务状态: 空闲（服务端读回）", false},
+		{"local unknown server unknown", txUnknown, txUnknown, true, "事务状态: 未知", false},
+	}
+	for _, tc := range cases {
+		got, acc := txBadgeText(tc.local, tc.server, tc.hasServer)
+		if got != tc.want || acc != tc.wantAcc {
+			t.Errorf("%s: txBadgeText = %q/%v, want %q/%v", tc.name, got, acc, tc.want, tc.wantAcc)
+		}
+	}
+}
+
+func TestTxProbeStaleResultDiscarded(t *testing.T) {
+	m := newTestModel(t)
+	conn := &dbConn{Profile: connProfile{Name: "p", Kind: "postgres"}, Driver: &stubDriver{kind: dbcore.KindPostgres}}
+	m.armTxProbe(conn)
+	gen := m.txProbeKey.gen
+	if gen == 0 {
+		t.Fatal("armTxProbe did not arm a generation")
+	}
+	if !m.adoptTxProbe(txProbeOutcome{conn: conn, gen: gen, state: txIdle}) {
+		t.Fatal("fresh read-back was not adopted")
+	}
+	if obs, fresh := m.txObservationFor(conn); !fresh || obs.State != txIdle {
+		t.Fatalf("observation = %+v fresh=%v, want idle", obs, fresh)
+	}
+	m.invalidateTxProbe(conn)
+	if _, fresh := m.txObservationFor(conn); fresh {
+		t.Fatal("invalidated observation must not read fresh")
+	}
+	if m.adoptTxProbe(txProbeOutcome{conn: conn, gen: gen, state: txActive}) {
+		t.Fatal("stale read-back was adopted after invalidation")
+	}
+	m.armTxProbe(conn)
+	newGen := m.txProbeKey.gen
+	if newGen == gen {
+		t.Fatal("armTxProbe did not advance the generation")
+	}
+	if m.adoptTxProbe(txProbeOutcome{conn: conn, gen: gen, state: txActive}) {
+		t.Fatal("superseded read-back was adopted")
+	}
+	if !m.adoptTxProbe(txProbeOutcome{conn: conn, gen: newGen, state: txActive}) {
+		t.Fatal("current read-back was not adopted")
+	}
+	dm := &dbConn{Profile: connProfile{Name: "dm", Kind: "dm"}, Driver: &stubDriver{kind: dbcore.KindDM}}
+	m.armTxProbe(dm)
+	if m.txProbeKey.gen != 0 {
+		t.Fatalf("dm armed a probe (gen=%d), but has no verified probe", m.txProbeKey.gen)
+	}
+}
+
+func TestTxProbeNotRecordedInHistory(t *testing.T) {
+	ctx := WithExecContext(context.Background(), appExec(purposeTxProbe))
+	ec := ExecContextFrom(ctx)
+	if ec.By != "app" || ec.Purpose != purposeTxProbe {
+		t.Fatalf("probe exec context = %+v, want app/txprobe", ec)
+	}
+	if purposeLabel(purposeTxProbe) != "事务状态探针" {
+		t.Fatalf("label = %q", purposeLabel(purposeTxProbe))
+	}
+	var r execRecorder
+	r.record(appExec(purposeTxProbe), historyEntry{SQL: "SELECT 1"})
+	if got := r.drain(); len(got) != 0 {
+		t.Fatalf("probe entered user history: %+v", got)
+	}
+}
+
+func TestPaintThreadNeverRunsTxProbe(t *testing.T) {
+	m := newTestModel(t)
+	st := &stubDriver{kind: dbcore.KindPostgres, rows: [][]dbcore.Value{{dbcore.Value{Kind: dbcore.ValNull}}}}
+	conn := &dbConn{Profile: connProfile{Name: "p", Kind: "postgres"}, Driver: st}
+	m.conns["p"] = conn
+	m.activeKey = "p"
+	driver := open(t, m)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if st.executeN != 0 {
+		t.Fatalf("painting the page executed %d probe statements, want 0", st.executeN)
+	}
+}
+
+func TestTxBadgeRenderedInStatusBar(t *testing.T) {
+	m := newTestModel(t)
+	st := &stubDriver{kind: dbcore.KindPostgres, rows: [][]dbcore.Value{{dbcore.Value{Kind: dbcore.ValNull}}}}
+	conn := &dbConn{Profile: connProfile{Name: "p", Kind: "postgres"}, Driver: st}
+	m.conns["p"] = conn
+	m.activeKey = "p"
+	driver := open(t, m)
+	m.armTxProbe(conn)
+	settle(t, driver, func() bool {
+		obs, fresh := m.txObservationFor(conn)
+		return fresh && obs.State == txIdle
+	})
+	settle(t, driver, func() bool { return shows(driver, "事务状态: 空闲（服务端读回）") })
+	if st.executeN == 0 {
+		t.Fatal("the probe never executed")
+	}
+	// An engine with no verified probe shows unknown, never idle.
+	dm := &dbConn{Profile: connProfile{Name: "dm", Kind: "dm"}, Driver: &stubDriver{kind: dbcore.KindDM}}
+	m.conns["dm"] = dm
+	m.activeKey = "dm"
+	m.armTxProbe(dm)
+	m.requestRepaint()
+	settle(t, driver, func() bool { return shows(driver, "事务状态: 未知") })
+}

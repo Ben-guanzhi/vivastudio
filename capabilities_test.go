@@ -8,7 +8,20 @@ package main
 // predicate and SQL contract, and (c) the "unknown fails closed" rule. A cell
 // that changes in one place and not the other fails here.
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// capabilitySet builds a table row from the capabilities it grants, so the
+// matrix cases below stay readable after the struct became an indexed array.
+func capabilitySet(cs ...capability) engineCapabilities {
+	var e engineCapabilities
+	for _, c := range cs {
+		e[c] = true
+	}
+	return e
+}
 
 func TestCapabilityTableMatchesVerifiedMatrix(t *testing.T) {
 	// Exact §10.2a matrix (partitionBrowse is "partition data browse").
@@ -16,31 +29,19 @@ func TestCapabilityTableMatchesVerifiedMatrix(t *testing.T) {
 		engine string
 		want   engineCapabilities
 	}{
-		{"postgresql", engineCapabilities{Session: true, Locks: true, Monitor: true, Isolation: true, Comment: true, Check: true, PartitionBrowse: true, Databases: true, Grants: true, Users: true, Maintenance: true}},
-		{"postgres", engineCapabilities{Session: true, Locks: true, Monitor: true, Isolation: true, Comment: true, Check: true, PartitionBrowse: true, Databases: true, Grants: true, Users: true, Maintenance: true}},
-		{"mysql", engineCapabilities{Session: true, Locks: true, Monitor: true, Isolation: true, Comment: true, Check: true, PartitionBrowse: true, Databases: true, Grants: true, Users: true, Maintenance: true}},
-		{"mariadb", engineCapabilities{Session: true, Locks: true, Monitor: true, Isolation: true, Comment: true, Check: true, PartitionBrowse: true, Databases: true, Grants: true, Users: true, Maintenance: true}},
-		{"mssql", engineCapabilities{Session: true, Locks: true, Monitor: true, Isolation: true, Comment: true, Check: true, Databases: true, Grants: true, Users: true, Maintenance: true}},
-		{"oracle", engineCapabilities{Session: true, Locks: true, Isolation: true, Comment: true, Check: true, Grants: true, Users: true, Maintenance: true}},
-		{"dm", engineCapabilities{Session: true, Locks: true, Monitor: true, Isolation: true, Comment: true, Check: true, PartitionBrowse: true, Grants: true, Users: true, Maintenance: true}},
-		{"clickhouse", engineCapabilities{Session: true}},
-		{"trino", engineCapabilities{Session: true}},
-		{"duckdb", engineCapabilities{Comment: true, Maintenance: true}},
-		{"mongo", engineCapabilities{}},
-		{"sqlite", engineCapabilities{Maintenance: true}},
-		{"redis", engineCapabilities{}},
-	}
-	// Every registered engine (10 external + 2 builtin) must have a row in
-	// the table, not rely on the unknown-engine zero value (stage 1 gate).
-	for _, e := range externalEngines {
-		if _, ok := engineCapabilityTable[normalizeKind(e.Env)]; !ok {
-			t.Errorf("external engine %q has no capability row", e.Env)
-		}
-	}
-	for _, k := range []string{builtInKind, builtInKVKind} {
-		if _, ok := engineCapabilityTable[k]; !ok {
-			t.Errorf("builtin engine %q has no capability row", k)
-		}
+		{"postgresql", capabilitySet(capSession, capLocks, capMonitor, capIsolation, capComment, capCheck, capPartitionBrowse, capDatabases, capGrants, capUsers, capMaintenance)},
+		{"postgres", capabilitySet(capSession, capLocks, capMonitor, capIsolation, capComment, capCheck, capPartitionBrowse, capDatabases, capGrants, capUsers, capMaintenance)},
+		{"mysql", capabilitySet(capSession, capLocks, capMonitor, capIsolation, capComment, capCheck, capPartitionBrowse, capDatabases, capGrants, capUsers, capMaintenance)},
+		{"mariadb", capabilitySet(capSession, capLocks, capMonitor, capIsolation, capComment, capCheck, capPartitionBrowse, capDatabases, capGrants, capUsers, capMaintenance)},
+		{"mssql", capabilitySet(capSession, capLocks, capMonitor, capIsolation, capComment, capCheck, capDatabases, capGrants, capUsers, capMaintenance)},
+		{"oracle", capabilitySet(capSession, capLocks, capIsolation, capComment, capCheck, capGrants, capUsers, capMaintenance)},
+		{"dm", capabilitySet(capSession, capLocks, capMonitor, capIsolation, capComment, capCheck, capPartitionBrowse, capGrants, capUsers, capMaintenance)},
+		{"clickhouse", capabilitySet(capSession)},
+		{"trino", capabilitySet(capSession)},
+		{"duckdb", capabilitySet(capComment, capMaintenance)},
+		{"mongo", capabilitySet()},
+		{"sqlite", capabilitySet(capMaintenance)},
+		{"redis", capabilitySet(capKV)},
 	}
 	for _, c := range cases {
 		got := capabilitiesFor(c.engine)
@@ -60,15 +61,61 @@ func TestCapabilityTableMatchesVerifiedMatrix(t *testing.T) {
 	}
 }
 
+// TestCapabilityTablesCoverEveryEngineKind requires both declarative tables
+// to have an explicit row for every registered engine, not rely on the
+// unknown-engine zero value (stage 1 gate).
+func TestCapabilityTablesCoverEveryEngineKind(t *testing.T) {
+	for _, e := range externalEngines {
+		kind := normalizeKind(e.Env)
+		if _, ok := engineCapabilityTable[kind]; !ok {
+			t.Errorf("external engine %q has no capability row", e.Env)
+		}
+		if _, ok := connFieldTable[kind]; !ok {
+			t.Errorf("external engine %q has no connection-field row", e.Env)
+		}
+	}
+	for _, k := range []string{builtInKind, builtInKVKind} {
+		if _, ok := engineCapabilityTable[k]; !ok {
+			t.Errorf("builtin engine %q has no capability row", k)
+		}
+		if _, ok := connFieldTable[k]; !ok {
+			t.Errorf("builtin engine %q has no connection-field row", k)
+		}
+	}
+}
+
 func TestCapabilityTableFailsClosedForUnknownNames(t *testing.T) {
 	for _, name := range []string{"", "unknown", "not-an-engine"} {
 		got := capabilitiesFor(name)
 		if got != (engineCapabilities{}) {
 			t.Errorf("unknown engine %q got %+v, want no capabilities", name, got)
 		}
+		cf := connFieldsFor(name)
+		if cf.SSL || cf.SSLCert || cf.Database || cf.UserEmpty || cf.Tunnel || cf.File ||
+			len(cf.SSLModes) != 0 || cf.FileHint != "" {
+			t.Errorf("unknown engine %q got connection fields %+v, want zero", name, cf)
+		}
 	}
-	if engineSupports("sqlite", capability("not-a-capability")) {
-		t.Error("unknown capability name must fail closed")
+	if engineSupports("sqlite", capability(capCount+5)) {
+		t.Error("out-of-range capability must fail closed")
+	}
+}
+
+// TestEveryCapabilityHasLabel makes the capabilityLabel array exhaustive: a
+// new capability constant with no label fails here instead of printing a
+// placeholder in diagnostics.
+func TestEveryCapabilityHasLabel(t *testing.T) {
+	for i := 0; i < int(capCount); i++ {
+		c := capability(i)
+		if capabilityLabels[c] == "" {
+			t.Errorf("capability %d has no label in capabilityLabels", i)
+		}
+		if got := capabilityLabel(c); got == "" || strings.HasPrefix(got, "capability(") {
+			t.Errorf("capabilityLabel(%d) = %q, want a human label", i, got)
+		}
+	}
+	if got := capabilityLabel(capCount); !strings.HasPrefix(got, "capability(") {
+		t.Errorf("out-of-range label = %q, want capability(n) placeholder", got)
 	}
 }
 
@@ -144,6 +191,35 @@ func TestCapabilityTableAgreesWithSQLContracts(t *testing.T) {
 		}
 		if engineSupports(kind, capMonitor) != (len(monitorMetrics(kernelKind(kind))) > 0) {
 			t.Errorf("%s monitorMetrics disagrees with capability table", kind)
+		}
+	}
+}
+
+// TestFileEngineMatchesConnFieldTable pins the file-backed-engine gate that
+// replaced the engine-name comparisons in connection_dialog.go / app_connect.go.
+func TestFileEngineMatchesConnFieldTable(t *testing.T) {
+	for _, kind := range []string{"sqlite", "duckdb"} {
+		if !fileEngine(kind) {
+			t.Errorf("%s must be a file engine", kind)
+		}
+		if connFieldsFor(kind).FileHint == "" {
+			t.Errorf("%s has no file hint", kind)
+		}
+	}
+	for _, kind := range knownEngineKinds() {
+		if kind != "sqlite" && kind != "duckdb" && fileEngine(kind) {
+			t.Errorf("%s must not be a file engine", kind)
+		}
+	}
+	if fileEngine("unknown-db") {
+		t.Error("unknown engine must not be a file engine")
+	}
+	// The hints exist as translation keys (capabilities.go is in the i18n
+	// coverage list, so a CJK literal without an entry fails
+	// TestTranslationCoverage; this assertion pins the wording is filled).
+	for _, kind := range []string{"sqlite", "duckdb"} {
+		if _, ok := translations[connFieldsFor(kind).FileHint]; !ok {
+			t.Errorf("%s FileHint %q has no translation entry", kind, connFieldsFor(kind).FileHint)
 		}
 	}
 }

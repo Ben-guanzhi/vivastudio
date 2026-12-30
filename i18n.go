@@ -217,6 +217,7 @@ var translations = map[string]map[string]string{
 	"权限列表":               {"en": "Privilege List"},
 	"用户列表":               {"en": "User List"},
 	"维护动作":               {"en": "Maintenance Actions"},
+	"键值浏览":               {"en": "Key-Value Browser"},
 	"没有待处理的锁或阻塞。":        {"en": "No pending locks or blocking."},
 	"共 %d 条锁记录 · %d 条等待": {"en": "%d lock entries · %d waiting"},
 	"等待中":                {"en": "waiting"},

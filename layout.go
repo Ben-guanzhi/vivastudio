@@ -754,16 +754,18 @@ func (m *model) statusBar(c ui.C) {
 			ui.Text(c, "·").FontSize(10).Color(theme.Border)
 			ui.Text(c, "schema: "+m.browseSchemaOrDefault()).FontSize(10).Color(theme.MutedForeground)
 			// The transaction state rides the status line too. Local manual
-			// transactions are known; plugin sessions opened outside manual
-			// mode report "事务状态: 未知" rather than guessing idle (铁律二).
+			// transactions and the cached server read-back are merged by
+			// txBadgeText; an unknown or failed read-back never says idle
+			// (铁律二).
 			if conn := m.activeTxConn(); conn != nil {
-				switch localTxState(conn) {
-				case txActive:
+				obs, fresh := m.txObservationFor(conn)
+				if text, accent := txBadgeText(localTxState(conn), obs.State, fresh); text != "" {
+					color := theme.MutedForeground
+					if accent {
+						color = theme.Accent
+					}
 					ui.Text(c, "·").FontSize(10).Color(theme.Border)
-					ui.Text(c, tr("未提交事务")).FontSize(10).Color(theme.Accent)
-				case txUnknown:
-					ui.Text(c, "·").FontSize(10).Color(theme.Border)
-					ui.Text(c, tr("事务状态: 未知")).FontSize(10).Color(theme.MutedForeground)
+					ui.Text(c, tr(text)).FontSize(10).Color(color)
 				}
 			}
 			// In Dual mode the primary connection's transaction stays alive

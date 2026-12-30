@@ -110,7 +110,7 @@ func TestPurposeLabelsCoverAllDeclaredPurposes(t *testing.T) {
 	for _, p := range []execPurpose{
 		purposeUser, purposeCatalog, purposeSession, purposeMonitor, purposeSync,
 		purposeExport, purposeImport, purposeBrowse, purposePlan, purposeSearch,
-		purposeDesign, purposeTx, purposeInternal,
+		purposeDesign, purposeTx, purposeTxProbe, purposeInternal,
 	} {
 		if label := purposeLabel(p); label == "" {
 			t.Errorf("purpose %q has no label", p)

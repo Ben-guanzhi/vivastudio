@@ -63,6 +63,7 @@ func (m *model) openFavorite(f favorite) {
 		m.schemas, m.schemaErr = nil, ""
 		m.result, m.results = nil, nil
 		m.browseData, m.browseTable = nil, ""
+		m.armTxProbe(m.activeTxConn())
 	}
 	m.openTable(f.Schema, f.Table)
 }

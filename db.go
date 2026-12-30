@@ -211,17 +211,7 @@ type dbConn struct {
 // process and opens a connection on it. When the profile asks for SSH or a
 // proxy, the transport comes up first and the engine dials its local end.
 func openConnection(ctx context.Context, p connProfile, password, sshPassword, proxyPassword string) (*dbConn, error) {
-	var c *dbConn
-	var err error
-	if p.Kind == builtInKind || p.Kind == builtInKVKind {
-		c, err = openBuiltin(ctx, p, password)
-	} else {
-		spec, ok := pluginFor(p.Kind)
-		if !ok {
-			return nil, fmt.Errorf("%s 没有插件：设置 %s=/path/to/plugin[;arg] 后重启", engineLabel(p.Kind), engineEnvKey(p.Kind))
-		}
-		c, err = openPlugin(ctx, p, password, sshPassword, proxyPassword, spec)
-	}
+	c, err := dialEngine(ctx, p, password, sshPassword, proxyPassword)
 	if err != nil {
 		return nil, err
 	}
@@ -752,7 +742,7 @@ func (c *dbConn) execOneArgs(ctx context.Context, sql string, args ...dbcore.Val
 	c.txmu.Lock()
 	manual := c.manualMode
 	c.txmu.Unlock()
-	if manual && !c.InManualTx() {
+	if manual && !c.InManualTx() && !skipAutoBegin(ctx) {
 		if err := c.BeginManualTx(context.WithoutCancel(ctx)); err != nil {
 			return nil, fmt.Errorf("开启事务失败：%w", err)
 		}
@@ -2439,19 +2429,4 @@ func splitSQLWords(stmt string) []string {
 
 func isWordByte(c byte) bool {
 	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-// portDefault returns the engine's default port as text ("" for none), for
-// the dialog's placeholder. Aliased engine kinds (MariaDB → the kernel's MySQL
-// kind) resolve through the host's mapping first.
-func portDefault(kind string) string {
-	if k, ok := dbcoreKind(kind); ok {
-		if p := dbcore.DefaultPort(k); p > 0 {
-			return strconv.Itoa(p)
-		}
-	}
-	if p := dbcore.DefaultPort(dbcore.DatabaseKind(kind)); p > 0 {
-		return strconv.Itoa(p)
-	}
-	return ""
 }

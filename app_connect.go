@@ -102,6 +102,7 @@ func (m *model) switchConnection(name string) {
 		m.tree.rebuild(m.schemas, m.catalogVersion)
 	}
 	m.startLoad()
+	m.armTxProbe(m.activeTxConn())
 	m.requestRepaint()
 }
 
@@ -112,6 +113,7 @@ func (m *model) disconnect() {
 	}
 	m.closeSessionsForContainer(conn.Profile.Name)
 	conn.Close()
+	m.forgetTxProbe(conn)
 	delete(m.conns, conn.Profile.Name)
 	// Move to another live connection if there is one.
 	for k := range m.conns {
@@ -195,7 +197,7 @@ func (m *model) saveAndConnect() {
 		m.dialogErr = "给连接起个名字"
 		return
 	}
-	if p.Kind == builtInKind || p.Kind == "duckdb" {
+	if fileEngine(p.Kind) {
 		// SQLite and DuckDB are embedded: their address is a file path.
 		// Blank the network fields so a stale host cannot confuse the UI,
 		// but keep File — it is the whole address.
@@ -428,7 +430,7 @@ func (m *model) validateForm() string {
 	if strings.TrimSpace(p.Name) == "" {
 		return "给连接起个名字"
 	}
-	if p.Kind == builtInKind || p.Kind == "duckdb" {
+	if fileEngine(p.Kind) {
 		// Both embedded engines address a file, not a host. An empty path
 		// means an in-memory database and needs no directory check.
 		if f := strings.TrimSpace(p.File); f != "" && f != ":memory:" {
@@ -497,5 +499,6 @@ func (m *model) switchConn(name string) {
 		m.browseColFilter, m.browseColValue = "", ""
 		m.detail, m.detailErr, m.detailLoading = nil, "", false
 		m.startLoad()
+		m.armTxProbe(m.activeTxConn())
 	}
 }

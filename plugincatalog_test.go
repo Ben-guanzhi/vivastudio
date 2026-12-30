@@ -181,7 +181,7 @@ func TestDownloadPluginInstallsVerifiedFile(t *testing.T) {
 	defer srv.Close()
 
 	entry := catalogEntry{
-		Engine: "mysql", Version: "1.0.0", OS: "windows", Arch: "amd64",
+		Engine: "sqlite", Version: "1.0.0", OS: "windows", Arch: "amd64",
 		URL: srv.URL, SHA256: hex.EncodeToString(sum[:]),
 	}
 	path, err := downloadPlugin(context.Background(), srv.Client(), entry, dir, nil)

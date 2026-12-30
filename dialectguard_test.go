@@ -54,6 +54,8 @@ var dialectOwnerFiles = map[string]bool{
 	"buildinfo.go":      true,  // engine labels
 	"plugincatalog.go":  true,  // engine manifest parsing
 	"plugindl.go":       true,  // plugin downloads per engine
+	"monitor.go":        true,  // server-variable metric recipes per engine
+	"planoracle.go":     true,  // Oracle text-plan parsing
 	"app.go":            false, // the common layer: checked
 	"page.go":           false,
 	"db.go":             false,
@@ -183,7 +185,7 @@ func exprTestsDialect(e ast.Expr) bool {
 		case *ast.CallExpr:
 			if id, ok := x.Fun.(*ast.Ident); ok {
 				switch id.Name {
-				case "kernelKind", "normalizeKind", "dbcoreKind", "engineSupports", "capabilitiesFor":
+				case "kernelKind", "normalizeKind", "dbcoreKind", "engineSupports", "capabilitiesFor", "isBuiltInKind":
 					found = true
 				}
 			}
@@ -205,8 +207,8 @@ func kindSel(e ast.Expr) bool {
 	return ok && sel.Sel.Name == "Kind"
 }
 
-// engineLiteral matches a string literal naming an engine, or a call to
-// engineLabel/engineEnvKey (which take the engine kind).
+// engineLiteral matches a string literal naming an engine, the built-in kind
+// constants, or a call to engineLabel/engineEnvKey (which take the engine kind).
 func engineLiteral(e ast.Expr) bool {
 	switch x := e.(type) {
 	case *ast.BasicLit:
@@ -215,6 +217,8 @@ func engineLiteral(e ast.Expr) bool {
 		}
 		s := strings.Trim(x.Value, `"`+"`")
 		return dialectKindStrings[s]
+	case *ast.Ident:
+		return x.Name == "builtInKind" || x.Name == "builtInKVKind"
 	case *ast.CallExpr:
 		if id, ok := x.Fun.(*ast.Ident); ok {
 			switch id.Name {
@@ -274,7 +278,11 @@ func nodeGeneratesSQL(n ast.Node) bool {
 // TestDialectBoundaryInCommonLayer is the gate: every root non-test Go file
 // that is not a dialect owner is scanned, and any dialect branch that builds
 // or executes SQL fails the build.
-func TestDialectBoundaryInCommonLayer(t *testing.T) {
+// rootCommonLayerFiles lists the root module's non-test Go files that are NOT
+// dialect owners: the files both architecture gates scan. The allowlist is
+// fail-safe: a brand-new file is scanned unless it explicitly becomes an owner.
+func rootCommonLayerFiles(t *testing.T) []string {
+	t.Helper()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("read dir: %v", err)
@@ -291,8 +299,12 @@ func TestDialectBoundaryInCommonLayer(t *testing.T) {
 		files = append(files, name)
 	}
 	sort.Strings(files)
+	return files
+}
+
+func TestDialectBoundaryInCommonLayer(t *testing.T) {
 	var all []dialectViolation
-	for _, name := range files {
+	for _, name := range rootCommonLayerFiles(t) {
 		data, err := os.ReadFile(filepath.Join(".", name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)

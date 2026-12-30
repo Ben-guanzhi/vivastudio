@@ -140,6 +140,58 @@ func TestVisibleTabsFollowCapabilityTable(t *testing.T) {
 	}
 }
 
+// TestTabGateTableCoversVisibleTabs pins the declarative tab gate: every tab
+// in the strip must have a row (an unlisted tab fails closed), every gated
+// capability must be in range, and visibleTabs must agree with the table's
+// any-of semantics for every known engine.
+func TestTabGateTableCoversVisibleTabs(t *testing.T) {
+	for _, tk := range tabValues {
+		if _, ok := tabGateTable[tk]; !ok {
+			t.Errorf("tab %d has no row in tabGateTable", tk)
+		}
+	}
+	for tk, caps := range tabGateTable {
+		for _, c := range caps {
+			if c >= capCount {
+				t.Errorf("tab %d gates on out-of-range capability %d", tk, c)
+			}
+		}
+	}
+	for _, kind := range knownEngineKinds() {
+		conn := &dbConn{Profile: connProfile{Kind: kind}}
+		got := visibleTabs(conn)
+		for _, tk := range tabValues {
+			caps := tabGateTable[tk]
+			want := len(caps) == 0
+			for _, c := range caps {
+				if engineSupports(kind, c) {
+					want = true
+				}
+			}
+			if tabIn(got, tk) != want {
+				t.Errorf("%s tab %d visible=%v, want %v from tabGateTable", kind, tk, tabIn(got, tk), want)
+			}
+		}
+	}
+}
+
+// TestKVTabRuntimeFallback keeps a third-party KV-only driver (engine spelling
+// with no table row) on the keyspace browser tab.
+func TestKVTabRuntimeFallback(t *testing.T) {
+	conn := &dbConn{Profile: connProfile{Kind: "some-kv-plugin"}, Driver: &kvStubDriver{}}
+	if !conn.isKVOnly() {
+		t.Fatal("kvStubDriver must be KV-only")
+	}
+	if !tabIn(visibleTabs(conn), tabKV) {
+		t.Fatal("a runtime KV-only driver must still expose the KV tab")
+	}
+	// The table still decides for known engines: an unknown SQL driver has no KV tab.
+	sqlConn := &dbConn{Profile: connProfile{Kind: "some-sql-plugin"}, Driver: &stubDriver{}}
+	if tabIn(visibleTabs(sqlConn), tabKV) {
+		t.Fatal("a runtime SQL driver must not expose the KV tab")
+	}
+}
+
 func TestSessionKillTwoStepFlow(t *testing.T) {
 	m := newTestModel(t)
 	// A synthetic MySQL connection: confirmKillSession only reads the

@@ -30,6 +30,7 @@ const (
 	purposeSearch   execPurpose = "search"   // cross-object search
 	purposeDesign   execPurpose = "design"   // table designer apply
 	purposeTx       execPurpose = "tx"       // explicit commit / rollback
+	purposeTxProbe  execPurpose = "txprobe"  // transaction-state server read-back probes
 	purposeInternal execPurpose = "internal" // connection probes and metadata helpers
 )
 
@@ -61,6 +62,8 @@ func purposeLabel(p execPurpose) string {
 		return "表设计器"
 	case purposeTx:
 		return "事务提交"
+	case purposeTxProbe:
+		return "事务状态探针"
 	default:
 		return "内部查询"
 	}

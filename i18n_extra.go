@@ -1216,4 +1216,32 @@ func init() {
 	add("首次连接该 SSH 主机，请核对弹窗中的指纹后决定是否信任。", "First connection to this SSH host: verify the fingerprint in the dialog before trusting it.")
 	add("SSH 主机密钥与 known_hosts 中已记录的不一致：拒绝连接以防中间人攻击；确认服务器换钥后先备份并移除 known_hosts 中对应旧行再重连。", "SSH host key differs from known_hosts: connection refused to prevent a man-in-the-middle attack. After confirming a legitimate server key change, back up and remove the old entry in known_hosts, then reconnect.")
 
+	// Plugin marketplace and uninstall (F1/F2).
+	add("确认卸载", "Uninstall")
+	add("已安装的插件", "Installed Plugins")
+	add("卸载", "Uninstall")
+	add("导出数据", "Export Data")
+	add("导出插件用户数据", "Export Plugin User Data")
+	add("用户数据已导出", "User Data Exported")
+	add("插件已卸载", "Plugin Uninstalled")
+	add("确认卸载 %s 插件？将停止其子进程并关闭相关连接。", "Uninstall the %s plugin? Its child process will be stopped and its connections closed.")
+	add("插件 %s 未通过协议 v1 一致性检查：%v", "Plugin %s failed the protocol v1 conformance check: %v")
+	add("插件已卸载并注销", "Plugin uninstalled and unregistered")
+	add("关闭连接 %d", "%d connections closed")
+	add("关闭独立会话 %d", "%d dedicated sessions closed")
+	add("停止子进程 %d", "%d child processes stopped")
+	add("删除文件 %d", "%d files removed")
+	add("外部插件文件已保留", "External plugin file kept")
+
+	// Transaction-state server read-back (docs/design-drafts.md B).
+	add("事务状态探针", "Transaction-state probe")
+	add("未提交事务（服务端读回: 空闲）", "Uncommitted transaction (server read-back: idle)")
+	add("未提交事务（服务端读回）", "Uncommitted transaction (server read-back)")
+	add("事务状态: 空闲（服务端读回）", "Tx state: idle (server read-back)")
+	add("事务探针: 有 · 上次读回: %s", "Tx probe: yes · last read-back: %s")
+	add("事务探针: 有 · 尚未读回", "Tx probe: yes · not read back yet")
+	add("事务探针: 无（该引擎未验证服务端读回）", "Tx probe: none (server read-back not verified for this engine)")
+	add("有活动事务", "Active transaction")
+	add("空闲", "Idle")
+
 }

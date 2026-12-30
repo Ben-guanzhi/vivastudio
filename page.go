@@ -68,6 +68,7 @@ func (m *model) page(c ui.C) {
 	if m.txKey.gen > 0 && m.txKey.conn != nil {
 		ui.Effect(c, m.tx, m.txKey)
 	}
+	m.declareTxProbeEffect(c)
 	if m.multiKey.gen > 0 && m.multiKey.conn != nil {
 		ui.Effect(c, m.multi, m.multiKey)
 	}

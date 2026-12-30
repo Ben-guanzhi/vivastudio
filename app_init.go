@@ -240,6 +240,21 @@ func newModel() *model {
 		}
 		return o, err
 	})
+	// The transaction-state server read-back (docs/design-drafts.md B): runs on
+	// the console's own session, off the window thread. A probe failure is a
+	// plain observation (unknown + reason), never an effect failure.
+	m.txProbeState = ui.NewEffectKeyed(func(ctx context.Context, k txProbeKey) (o txProbeOutcome, err error) {
+		defer guardEffect("txProbe", &err)
+		ctx = WithExecContext(ctx, appExec(purposeTxProbe))
+		pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		st, perr := probeServerTxState(pctx, k.conn)
+		o = txProbeOutcome{conn: k.conn, gen: k.gen, state: st}
+		if perr != nil {
+			o.reason = firstLine(perr.Error())
+		}
+		return o, nil
+	})
 	m.importTarget = ui.NewEffectKeyed(func(ctx context.Context, k importTargetKey) (o []string, err error) {
 		defer guardEffect("importTargetCols", &err)
 		cols, exists := k.conn.tableColumns(ctx, k.schema, k.table)
@@ -534,10 +549,9 @@ func newModel() *model {
 				b.WriteByte('\n')
 			}
 			o := planOutcome{Raw: b.String(), Format: "text"}
-			if kernelKind(k.conn.Profile.Kind) == "oracle" {
-				if root, pe := parseOraclePlan(b.String()); pe == nil {
-					o.Root = root
-				} else {
+			if root, pe := maybeOraclePlan(k.conn.Profile.Kind, b.String()); root != nil || pe != nil {
+				o.Root = root
+				if pe != nil {
 					o.Err = "Oracle 计划解析失败：" + firstLine(pe.Error())
 				}
 			}

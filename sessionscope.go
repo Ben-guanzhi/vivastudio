@@ -33,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -103,10 +104,16 @@ func (r *sessionRegistry) drop(id string) {
 // engines return txUnknown with an explanatory error (铁律二).
 type sessionProbe func(ctx context.Context, c *dbConn) (txState, error)
 
-// sessionProbes holds server-side read-backs verified on real engines (铁律四).
-// The probe runs through c.execOne, which rides the same *sql.Tx / plugin
+// txProbeTable maps a profile's engine spelling to a verified server-side
+// transaction-state read-back (铁律四). It is deliberately keyed by spelling,
+// NOT by normalizeKind: normalizeKind("mariadb") == "mysql" would make MariaDB
+// inherit the MySQL probe, which has never been live-verified on MariaDB.
+// MariaDB stays absent -> txProbeFor returns false -> txUnknown.
+//
+// The probe runs through c.execProbe, which rides the same *sql.Tx / plugin
 // s.txs[connID] as the manual transaction, so it reads the transaction's own
-// backend rather than a pooled sibling connection.
+// backend rather than a pooled sibling connection, and never auto-begins a
+// transaction in manual mode.
 //
 // Verified 2026-12-26 via docker exec:
 //   - PostgreSQL 16.15: pg_current_xact_id_if_assigned() returns an xid after
@@ -125,15 +132,38 @@ type sessionProbe func(ctx context.Context, c *dbConn) (txState, error)
 // SQLite's bundled modernc driver has no sqlite3_get_autocommit(), and
 // PRAGMA transaction_list reads a pooled connection; its state comes from
 // c.InManualTx(). Unverified plugin engines report txUnknown.
-var sessionProbes = map[string]sessionProbe{
-	"postgres": probePostgresTx,
-	"mysql":    probeMySQLTx,
-	"oracle":   probeOracleTx,
-	"mssql":    probeMSSQLTx,
+var txProbeTable = map[string]sessionProbe{
+	"postgres":   probePostgresTx,
+	"postgresql": probePostgresTx,
+	"mysql":      probeMySQLTx,
+	"oracle":     probeOracleTx,
+	"mssql":      probeMSSQLTx,
+	"sqlserver":  probeMSSQLTx,
+}
+
+// txProbeFor resolves a profile's engine spelling to a verified probe.
+func txProbeFor(engine string) (sessionProbe, bool) {
+	p, ok := txProbeTable[strings.ToLower(strings.TrimSpace(engine))]
+	return p, ok
+}
+
+// noAutoBeginKey marks a context whose statement must not auto-begin a manual
+// transaction: the transaction-state probe observes, never opens.
+type noAutoBeginKey struct{}
+
+func skipAutoBegin(ctx context.Context) bool {
+	v, _ := ctx.Value(noAutoBeginKey{}).(bool)
+	return v
+}
+
+// execProbe runs one read-only observation without the manual-mode auto-BEGIN:
+// a probe must observe the session, never open a transaction as a side effect.
+func (c *dbConn) execProbe(ctx context.Context, sql string) (*resultView, error) {
+	return c.execOneArgs(context.WithValue(ctx, noAutoBeginKey{}, true), sql)
 }
 
 func probePostgresTx(ctx context.Context, c *dbConn) (txState, error) {
-	v, err := c.execOne(ctx, "SELECT pg_current_xact_id_if_assigned()::text")
+	v, err := c.execProbe(ctx, "SELECT pg_current_xact_id_if_assigned()::text")
 	if err != nil {
 		return txUnknown, err
 	}
@@ -148,7 +178,7 @@ func probePostgresTx(ctx context.Context, c *dbConn) (txState, error) {
 }
 
 func probeMySQLTx(ctx context.Context, c *dbConn) (txState, error) {
-	v, err := c.execOne(ctx, "SELECT COUNT(*) FROM performance_schema.events_transactions_current WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND STATE = 'ACTIVE'")
+	v, err := c.execProbe(ctx, "SELECT COUNT(*) FROM performance_schema.events_transactions_current WHERE THREAD_ID = PS_CURRENT_THREAD_ID() AND STATE = 'ACTIVE'")
 	if err != nil {
 		return txUnknown, err
 	}
@@ -165,7 +195,7 @@ func probeMySQLTx(ctx context.Context, c *dbConn) (txState, error) {
 }
 
 func probeOracleTx(ctx context.Context, c *dbConn) (txState, error) {
-	v, err := c.execOne(ctx, "SELECT COUNT(*) FROM v$transaction t JOIN v$session s ON t.ses_addr = s.saddr WHERE s.audsid = SYS_CONTEXT('USERENV','SESSIONID')")
+	v, err := c.execProbe(ctx, "SELECT COUNT(*) FROM v$transaction t JOIN v$session s ON t.ses_addr = s.saddr WHERE s.audsid = SYS_CONTEXT('USERENV','SESSIONID')")
 	if err != nil {
 		return txUnknown, err
 	}
@@ -182,7 +212,7 @@ func probeOracleTx(ctx context.Context, c *dbConn) (txState, error) {
 }
 
 func probeMSSQLTx(ctx context.Context, c *dbConn) (txState, error) {
-	v, err := c.execOne(ctx, "SELECT @@TRANCOUNT")
+	v, err := c.execProbe(ctx, "SELECT @@TRANCOUNT")
 	if err != nil {
 		return txUnknown, err
 	}
@@ -229,11 +259,145 @@ func probeTxState(ctx context.Context, c *dbConn) (txState, error) {
 	if c.pluginConn == nil && normalizeKind(c.Profile.Kind) == "sqlite" {
 		return txIdle, nil
 	}
-	probe, ok := sessionProbes[normalizeKind(c.Profile.Kind)]
+	probe, ok := txProbeFor(c.Profile.Kind)
 	if !ok {
 		return txUnknown, fmt.Errorf(tr("%s 服务端事务状态未做读回探针，当前为未知"), engineLabel(c.Profile.Kind))
 	}
 	return probe(ctx, c)
+}
+
+// probeServerTxState runs the verified probe regardless of local manual-tx
+// state, so "local says active while the server reads idle" (an implicit DDL
+// commit) can be observed. Engines without a verified probe return txUnknown
+// with an explanatory error (铁律二: unknown is never reported as idle).
+func probeServerTxState(ctx context.Context, c *dbConn) (txState, error) {
+	if c == nil {
+		return txUnknown, errors.New("no session connection")
+	}
+	probe, ok := txProbeFor(c.Profile.Kind)
+	if !ok {
+		return txUnknown, fmt.Errorf(tr("%s 服务端事务状态未做读回探针，当前为未知"), engineLabel(c.Profile.Kind))
+	}
+	return probe(ctx, c)
+}
+
+// txObservation is one cached server-side read-back. A zero Gen is "no
+// observation"; a Gen that differs from txProbeKey.gen is stale (a later arm,
+// invalidate, or run start superseded it) and is not displayed.
+type txObservation struct {
+	State  txState // idle | active | unknown
+	Source string  // "server"
+	Reason string  // probe error text when State == unknown
+	Gen    uint64  // observation generation
+}
+
+// armTxProbe arms one background read-back on conn. Engines without a verified
+// probe are invalidated instead (no pointless round trip). A model literal
+// with no effects (unit tests) is left alone.
+func (m *model) armTxProbe(conn *dbConn) {
+	if conn == nil {
+		return
+	}
+	if _, ok := txProbeFor(conn.Profile.Kind); !ok {
+		m.invalidateTxProbe(conn)
+		return
+	}
+	if m.txProbeState == nil {
+		return
+	}
+	m.txProbeSeq++
+	m.txProbeKey = txProbeKey{conn: conn, gen: m.txProbeSeq}
+	m.requestRepaint()
+}
+
+// invalidateTxProbe supersedes any in-flight or cached observation for conn:
+// a user query may change the transaction state, so the old read-back must not
+// be shown while the new one is pending (gen 0 = no effect armed).
+func (m *model) invalidateTxProbe(conn *dbConn) {
+	if conn == nil {
+		return
+	}
+	m.txProbeSeq++
+	m.txProbeKey = txProbeKey{conn: conn}
+}
+
+// forgetTxProbe drops the cached read-back for a closed connection.
+func (m *model) forgetTxProbe(conn *dbConn) {
+	if conn == nil {
+		return
+	}
+	if m.txObs != nil {
+		delete(m.txObs, conn)
+	}
+	if m.txProbeKey.conn == conn {
+		m.txProbeSeq++
+		m.txProbeKey = txProbeKey{}
+	}
+}
+
+// txObservationFor reports the cached server read-back for conn when it is
+// fresh for the current key (not superseded by a later arm/invalidate).
+func (m *model) txObservationFor(conn *dbConn) (txObservation, bool) {
+	if conn == nil || m.txObs == nil {
+		return txObservation{}, false
+	}
+	obs, ok := m.txObs[conn]
+	if !ok || obs.Gen == 0 || obs.Gen != m.txProbeKey.gen || m.txProbeKey.conn != conn {
+		return txObservation{}, false
+	}
+	return obs, true
+}
+
+// adoptTxProbe stores a finished read-back only when it still matches the
+// current key; a stale generation is discarded (runID pattern, like
+// viva-local/ui/effects.go:217). It returns whether the result was adopted.
+func (m *model) adoptTxProbe(out txProbeOutcome) bool {
+	if m.txProbeKey.gen == 0 || out.gen != m.txProbeKey.gen || out.conn != m.txProbeKey.conn {
+		return false
+	}
+	if m.txObs == nil {
+		m.txObs = map[*dbConn]txObservation{}
+	}
+	m.txObs[out.conn] = txObservation{State: out.state, Source: "server", Reason: out.reason, Gen: out.gen}
+	return true
+}
+
+// txBadgeText is the single source for the status bar's transaction wording.
+// It returns the label (a translation key; the caller passes it through tr)
+// and whether the badge should use the accent colour. An unknown or failed
+// read-back never renders as idle. A local idle with no server observation
+// keeps the pre-probe behaviour (no badge).
+func txBadgeText(local, server txState, hasServer bool) (string, bool) {
+	if local == txActive {
+		if hasServer && server == txIdle {
+			return "未提交事务（服务端读回: 空闲）", true
+		}
+		return "未提交事务", true
+	}
+	if hasServer {
+		switch server {
+		case txActive:
+			return "未提交事务（服务端读回）", true
+		case txIdle:
+			return "事务状态: 空闲（服务端读回）", false
+		}
+	}
+	if local == txIdle {
+		return "", false
+	}
+	return "事务状态: 未知", false
+}
+
+// txStateLabel names a read-back state for the diagnostics pane.
+func txStateLabel(s txState) string {
+	switch s {
+	case txActive:
+		return tr("有活动事务")
+	case txIdle:
+		return tr("空闲")
+	default:
+		return tr("未知")
+	}
 }
 
 // ddlImplicitCommitNote is the warning PL/SQL Developer §19 attaches to

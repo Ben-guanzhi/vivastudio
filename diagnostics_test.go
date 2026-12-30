@@ -55,12 +55,21 @@ func TestDiagnosticsUnknownAndUnsupportedAreExplicit(t *testing.T) {
 	if !strings.Contains(text, "未验证") {
 		t.Fatalf("unknown engine was not reported as unverified:\n%s", text)
 	}
-	// Redis declares no capabilities: explicit "unsupported", not an empty list.
-	m.conns["r"] = &dbConn{Profile: connProfile{Name: "r", Kind: "redis"}}
+	// An engine with a declared zero row reports explicit "unsupported",
+	// not an empty list (mongo has a row, all false).
+	m.conns["r"] = &dbConn{Profile: connProfile{Name: "r", Kind: "mongo"}}
 	m.activeKey = "r"
 	text = strings.Join(diagnosticsLines(m), "\n")
 	if !strings.Contains(text, "不支持") {
-		t.Fatalf("redis was not reported as unsupported:\n%s", text)
+		t.Fatalf("mongo was not reported as unsupported:\n%s", text)
+	}
+	// Redis's KV browser is a declared capability (capKV), so diagnostics
+	// names it instead of claiming unsupported.
+	m.conns["r"] = &dbConn{Profile: connProfile{Name: "r", Kind: "redis"}}
+	m.activeKey = "r"
+	text = strings.Join(diagnosticsLines(m), "\n")
+	if !strings.Contains(text, "键值浏览") {
+		t.Fatalf("redis capability was not listed:\n%s", text)
 	}
 }
 

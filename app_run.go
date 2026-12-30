@@ -102,6 +102,9 @@ func (m *model) startRun(sql, params string) {
 	if conn == nil {
 		return
 	}
+	// A new statement may change the session's transaction state: the old
+	// read-back is stale until the run ends and re-arms the probe.
+	m.invalidateTxProbe(conn)
 	m.gen++
 	m.qKey = queryKey{conn: conn, sql: sql, params: params, ec: userExec(), gen: m.gen}
 	m.running = true
@@ -134,6 +137,9 @@ func (m *model) armConsoleRun(con *sqlConsole, sql, params string, explain bool)
 			conn = con.sessionConn
 		}
 	}
+	// The statement about to run can change the transaction state; the old
+	// read-back is stale until the run ends and re-arms the probe.
+	m.invalidateTxProbe(conn)
 	// Containers that share the primary connection run through the
 	// model-wide m.exec so m.qKey observes the armed run (grid/tests/pickers).
 	if !openSession && con.sessionConn == nil {

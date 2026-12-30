@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
 )
 
@@ -195,6 +196,62 @@ func (m *model) pluginManagerDialog(c ui.C) {
 					m.plugTrust = capturePluginTrust(m.settings.PluginTrustRoot, m.settings.PluginRequireSignature)
 				})
 			}
+			// 已注册插件的卸载与用户数据导出（F1/F2）：即使引擎不在当前目录里，
+			// 手动注册的第三方插件也必须能注销并导出配置，不能只靠目录行。
+			if len(m.settings.PluginPaths) > 0 {
+				ui.Text(c, tr("已安装的插件")).FontSize(12).Bold()
+				ui.Scroll(c).Height(110).FillWidth().Gap(4).Children(func() {
+					engines := make([]string, 0, len(m.settings.PluginPaths))
+					for eng := range m.settings.PluginPaths {
+						engines = append(engines, eng)
+					}
+					sort.Strings(engines)
+					for _, eng := range engines {
+						eng := eng
+						ui.Row(c).FillWidth().Gap(8).Items(ui.Center).PadY(2).Children(func() {
+							ui.Text(c, engineLabel(eng)).FontSize(11).Grow(1)
+							ui.Text(c, m.settings.PluginPaths[eng]).FontSize(10).Mono().Muted()
+							if ui.Button(c, tr("导出数据")).Ghost().XSmall().Clicked() {
+								c.After(func() { m.pickPluginUserDataExport(eng) })
+							}
+							if ui.Button(c, tr("卸载")).Ghost().XSmall().Clicked() {
+								c.After(func() {
+									if _, _, err := m.uninstallTarget(eng); err != nil {
+										m.plugErr = err.Error()
+										m.requestRepaint()
+										return
+									}
+									m.plugConfirmU = eng
+									m.plugErr = ""
+									m.requestRepaint()
+								})
+							}
+						})
+					}
+				})
+			}
+			if m.plugConfirmU != "" {
+				ui.Row(c).FillWidth().Gap(8).Items(ui.Center).Pad(8).Children(func() {
+					ui.Text(c, tr("确认卸载 %s 插件？将停止其子进程并关闭相关连接。")).FontSize(11).Color(theme.Danger).Grow(1)
+					if ui.Button(c, tr("取消")).Ghost().Small().Clicked() {
+						m.plugConfirmU = ""
+					}
+					if ui.Button(c, tr("确认卸载")).Destructive().Small().Clicked() {
+						eng := m.plugConfirmU
+						c.After(func() {
+							rep, err := m.uninstallPlugin(eng)
+							m.plugConfirmU = ""
+							if err != nil {
+								m.plugErr = err.Error()
+							} else {
+								m.plugErr = ""
+								m.toast.Show(tr("插件已卸载"), uninstallReportText(rep), ui.ToastSuccess)
+							}
+							m.requestRepaint()
+						})
+					}
+				})
+			}
 			// T5.1：扩展条目（kind=extension）——不可下载，随宿主编译；
 			// 展开看版本历史与权限。显示在可下载插件列表之前：扩展是
 			// 目录文档的一部分，先看有什么扩展再看可装什么。
@@ -327,4 +384,31 @@ func (m *model) registerDownloadedPlugin(engine, path string, argsJSON string) {
 	saveSettings(m.settings)
 	plugins.loadWithArgs(m.settings.PluginPaths, m.settings.PluginArgs)
 	m.toast.Show(tr("插件已安装并注册"), engineLabel(engine), ui.ToastSuccess)
+}
+
+// pickPluginUserDataExport lets the user save the engine's connection
+// profiles before uninstalling (AGENTS.md rule 10: user data exportable).
+func (m *model) pickPluginUserDataExport(engine string) {
+	path, err := app.SaveFile(app.SaveFileOptions{
+		Title:            tr("导出插件用户数据"),
+		SuggestedName:    "vivastudio-" + engine + "-profiles.json",
+		DefaultExtension: "json",
+	})
+	if err != nil {
+		if err != app.ErrUnsupported {
+			m.plugErr = err.Error()
+			m.requestRepaint()
+		}
+		return
+	}
+	if path == "" {
+		return // cancelled
+	}
+	if err := exportPluginUserData(path, m.profiles, engine,
+		m.settings.PluginPaths[engine], m.settings.PluginArgs[engine]); err != nil {
+		m.plugErr = err.Error()
+		m.requestRepaint()
+		return
+	}
+	m.toast.Show(tr("用户数据已导出"), path, ui.ToastSuccess)
 }

@@ -23,117 +23,117 @@ package main
 // masquerading as "there are none" (CLAUDE.md iron rule 2).
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 )
 
-// capability is one named ability of a database engine.
-type capability string
+// capability is one named ability of a database engine. It is an index into
+// engineCapabilities ([capCount]bool) rather than a free-form string: the
+// sentinel capCount makes "added the constant but forgot the label/table
+// wiring" a test-time failure instead of a silent false.
+type capability uint8
 
 const (
-	capSession         capability = "session"         // list/kill server sessions or active queries
-	capLocks           capability = "locks"           // lock/blocking monitor
-	capMonitor         capability = "monitor"         // server variable metrics
-	capIsolation       capability = "isolation"       // set transaction isolation level
-	capComment         capability = "comment"         // table/column comment editor
-	capCheck           capability = "check"           // CHECK constraint editor
-	capPartitionBrowse capability = "partitionBrowse" // reach rows of one partition
-	capDatabases       capability = "databases"       // database list
-	capGrants          capability = "grants"          // privilege catalog
-	capUsers           capability = "users"           // user catalog
-	capMaintenance     capability = "maintenance"     // maintenance actions
+	capSession         capability = iota // list/kill server sessions or active queries
+	capLocks                             // lock/blocking monitor
+	capMonitor                           // server variable metrics
+	capIsolation                         // set transaction isolation level
+	capComment                           // table/column comment editor
+	capCheck                             // CHECK constraint editor
+	capPartitionBrowse                   // reach rows of one partition
+	capDatabases                         // database list
+	capGrants                            // privilege catalog
+	capUsers                             // user catalog
+	capMaintenance                       // maintenance actions
+	capKV                                // key-value browser tab (redis)
+	capCount                             // sentinel: always last; only append before it
 )
 
 // engineCapabilities holds one engine's entire ability set. Keys are kernelKind
 // spellings (mariadb normalizes to mysql, postgresql to postgres).
-type engineCapabilities struct {
-	Session         bool
-	Locks           bool
-	Monitor         bool
-	Isolation       bool
-	Comment         bool
-	Check           bool
-	PartitionBrowse bool
-	Databases       bool
-	Grants          bool
-	Users           bool
-	Maintenance     bool
+type engineCapabilities [capCount]bool
+
+// Has reports whether capability c is supported. Unknown/out-of-range
+// capabilities are never supported: a typo must fail closed, not accidentally
+// pass.
+func (e engineCapabilities) Has(c capability) bool { return c < capCount && e[c] }
+
+// capabilityLabels is the human-readable name of every capability, indexed by
+// capability. TestEveryCapabilityHasLabel requires every slot to be non-empty;
+// a new capability missing its label fails the test instead of rendering a
+// placeholder.
+var capabilityLabels = [capCount]string{
+	capSession:         "会话管理",
+	capLocks:           "锁监视",
+	capMonitor:         "服务器监控",
+	capIsolation:       "隔离级别",
+	capComment:         "注释编辑",
+	capCheck:           "CHECK 约束",
+	capPartitionBrowse: "分区数据浏览",
+	capDatabases:       "数据库列表",
+	capGrants:          "权限列表",
+	capUsers:           "用户列表",
+	capMaintenance:     "维护动作",
+	capKV:              "键值浏览",
 }
 
-// Has reports whether capability c is supported. Unknown capability names are
-// never supported: a typo must fail closed, not accidentally pass.
-func (e engineCapabilities) Has(c capability) bool {
-	switch c {
-	case capSession:
-		return e.Session
-	case capLocks:
-		return e.Locks
-	case capMonitor:
-		return e.Monitor
-	case capIsolation:
-		return e.Isolation
-	case capComment:
-		return e.Comment
-	case capCheck:
-		return e.Check
-	case capPartitionBrowse:
-		return e.PartitionBrowse
-	case capDatabases:
-		return e.Databases
-	case capGrants:
-		return e.Grants
-	case capUsers:
-		return e.Users
-	case capMaintenance:
-		return e.Maintenance
-	default:
-		return false
+// capabilityLabel is the human-readable name of a capability, for diagnostics
+// and the capability gate test. An out-of-range value prints its index instead
+// of pretending to be a known capability.
+func capabilityLabel(c capability) string {
+	if c < capCount && capabilityLabels[c] != "" {
+		return capabilityLabels[c]
 	}
+	return fmt.Sprintf("capability(%d)", int(c))
 }
 
-// capabilityOrder is the display/check order of all named capabilities.
-var capabilityOrder = []capability{
-	capSession, capLocks, capMonitor, capIsolation, capComment,
-	capCheck, capPartitionBrowse, capDatabases, capGrants, capUsers,
-	capMaintenance,
-}
+// capabilityOrder is the display/check order of all named capabilities,
+// derived from the sentinel so there is no second hand-written list to drift.
+var capabilityOrder = func() []capability {
+	out := make([]capability, capCount)
+	for c := capability(0); c < capCount; c++ {
+		out[c] = c
+	}
+	return out
+}()
 
 // engineCapabilityTable is the one source of truth for engine abilities.
 // Every true cell must have live or code evidence; adding an engine means
 // probing it first and filling in this row (docs/dialect-facts.md).
 var engineCapabilityTable = map[string]engineCapabilities{
 	"postgres": {
-		Session: true, Locks: true, Monitor: true, Isolation: true,
-		Comment: true, Check: true, PartitionBrowse: true,
-		Databases: true, Grants: true, Users: true, Maintenance: true,
+		capSession: true, capLocks: true, capMonitor: true, capIsolation: true,
+		capComment: true, capCheck: true, capPartitionBrowse: true,
+		capDatabases: true, capGrants: true, capUsers: true, capMaintenance: true,
 	},
 	"mysql": {
-		Session: true, Locks: true, Monitor: true, Isolation: true,
-		Comment: true, Check: true, PartitionBrowse: true,
-		Databases: true, Grants: true, Users: true, Maintenance: true,
+		capSession: true, capLocks: true, capMonitor: true, capIsolation: true,
+		capComment: true, capCheck: true, capPartitionBrowse: true,
+		capDatabases: true, capGrants: true, capUsers: true, capMaintenance: true,
 	},
 	"mssql": {
-		Session: true, Locks: true, Monitor: true, Isolation: true,
-		Comment: true, Check: true,
-		Databases: true, Grants: true, Users: true, Maintenance: true,
+		capSession: true, capLocks: true, capMonitor: true, capIsolation: true,
+		capComment: true, capCheck: true,
+		capDatabases: true, capGrants: true, capUsers: true, capMaintenance: true,
 	},
 	"oracle": {
 		// One database per instance: no database list (see conndb_test.go).
-		Session: true, Locks: true, Isolation: true,
-		Comment: true, Check: true,
-		Grants: true, Users: true, Maintenance: true,
+		capSession: true, capLocks: true, capIsolation: true,
+		capComment: true, capCheck: true,
+		capGrants: true, capUsers: true, capMaintenance: true,
 	},
 	"dm": {
 		// One database per instance: no database list (see conndb_test.go).
-		Session: true, Locks: true, Monitor: true, Isolation: true,
-		Comment: true, Check: true, PartitionBrowse: true,
-		Grants: true, Users: true, Maintenance: true,
+		capSession: true, capLocks: true, capMonitor: true, capIsolation: true,
+		capComment: true, capCheck: true, capPartitionBrowse: true,
+		capGrants: true, capUsers: true, capMaintenance: true,
 	},
 	"clickhouse": {
-		Session: true,
+		capSession: true,
 	},
 	"trino": {
-		Session: true,
+		capSession: true,
 	},
 	"duckdb": {
 		// Embedded file engine, probed 2026-12-26 against a local DuckDB file:
@@ -141,12 +141,14 @@ var engineCapabilityTable = map[string]engineCapabilities{
 		// ANALYZE, VACUUM and TRUNCATE TABLE succeeded (count(*) read back 0).
 		// CHECK ADD CONSTRAINT and SET TRANSACTION ISOLATION LEVEL are rejected;
 		// no session/lock/monitor/partition/grants/users recipes are wired.
-		Comment: true, Maintenance: true,
+		capComment: true, capMaintenance: true,
 	},
 	"sqlite": {
-		Maintenance: true,
+		capMaintenance: true,
 	},
-	"redis": {},
+	"redis": {
+		capKV: true,
+	},
 	"mongo": {},
 }
 
@@ -200,6 +202,13 @@ type connFieldCapabilities struct {
 	// Builtin Redis opens via openBuiltin -> dbcore.Open, which never reads
 	// SSHEnabled or ProxyType.
 	Tunnel bool
+	// File is true when the engine's address is a local database file
+	// (SQLite, DuckDB) rather than host/port. The UI and the save path read
+	// this instead of comparing the engine name to "sqlite"/"duckdb".
+	File bool
+	// FileHint is the file field's placeholder (a translation key; the caller
+	// renders it through tr).
+	FileHint string
 }
 
 var connFieldTable = map[string]connFieldCapabilities{
@@ -212,13 +221,17 @@ var connFieldTable = map[string]connFieldCapabilities{
 	"mongo":      {SSL: true, SSLModes: []string{"disable", "require"}, Database: true, UserEmpty: true, Tunnel: true},
 	"redis":      {SSL: true, SSLModes: []string{"disable", "require", "verify-ca", "verify-full"}, Database: true, UserEmpty: true},
 	"dm":         {Database: true, Tunnel: true},
-	"sqlite":     {UserEmpty: true},
-	"duckdb":     {UserEmpty: true},
+	"sqlite":     {UserEmpty: true, File: true, FileHint: "C:\\data\\app.db（空 = :memory:）"},
+	"duckdb":     {UserEmpty: true, File: true, FileHint: "C:\\data\\app.duckdb（空 = 内存数据库）"},
 }
 
 func connFieldsFor(engine string) connFieldCapabilities {
 	return connFieldTable[normalizeKind(engine)]
 }
+
+// fileEngine reports whether the engine's address is a local file path.
+// Unknown engines get false: no field is offered without evidence.
+func fileEngine(kind string) bool { return connFieldsFor(kind).File }
 
 // sslModesFor returns the SSL mode choices for the dialog's dropdown. An
 // engine without SSL returns nil so the caller hides the row entirely.
@@ -279,39 +292,64 @@ var sessionViewCapabilities = []struct {
 	{"monitor", capMonitor},
 }
 
+// tabGateTable says when a tab is shown. A tab is visible when its row is
+// empty (always) or the engine supports at least one of the capabilities in
+// its row. A tab with no row is hidden: an unlisted tab fails closed instead
+// of silently appearing.
+//
+// tabKV's declarative capability is capKV; the runtime isKVOnly() fallback in
+// tabVisible covers a KV driver whose engine spelling has no table row (a
+// third-party KV plugin), preserving the pre-table behaviour.
+var tabGateTable = map[tabKind][]capability{
+	tabQuery:     nil,
+	tabData:      nil,
+	tabStructure: nil,
+	tabER:        nil,
+	tabPlan:      nil,
+	tabSearch:    nil,
+	tabScripts:   nil,
+	tabDiff:      nil,
+	tabSessions:  {capSession, capLocks, capMonitor},
+	tabKV:        {capKV},
+	tabHistory:   nil,
+	tabAbout:     nil,
+}
+
 // visibleTabs returns the tab strip for the active connection, hiding tabs
 // that have no capability for that engine ("hide rather than grey out").
 // With no connection open, the full strip stays so the panes can explain the
-// gesture that fills them; the KV tab is only meaningful for KV-only engines.
+// gesture that fills them.
 func visibleTabs(conn *dbConn) []tabKind {
 	if conn == nil {
 		return tabValues
 	}
-	kind := conn.Profile.Kind
-	var sessionViews bool
-	for _, v := range sessionViewCapabilities {
-		if engineSupports(kind, v.Cap) {
-			sessionViews = true
-			break
-		}
-	}
 	out := make([]tabKind, 0, len(tabValues))
 	for _, t := range tabValues {
-		switch t {
-		case tabSessions:
-			if !sessionViews {
-				continue
-			}
-		case tabKV:
-			// KV-only is a driver property at runtime; the builtin KV kind
-			// names the same engine before a driver is attached.
-			if !conn.isKVOnly() && normalizeKind(kind) != builtInKVKind {
-				continue
-			}
+		if tabVisible(t, conn) {
+			out = append(out, t)
 		}
-		out = append(out, t)
 	}
 	return out
+}
+
+// tabVisible applies the declarative gate: empty capability list = always
+// visible, otherwise any-of. A tab with no row fails closed.
+func tabVisible(t tabKind, conn *dbConn) bool {
+	caps, ok := tabGateTable[t]
+	if !ok {
+		return false
+	}
+	if len(caps) == 0 {
+		return true
+	}
+	for _, c := range caps {
+		if engineSupports(conn.Profile.Kind, c) {
+			return true
+		}
+	}
+	// The table says no; a runtime driver that self-identifies as KV-only
+	// (no SQL surface) still gets the keyspace browser.
+	return t == tabKV && conn.isKVOnly()
 }
 
 // visibleSessionView reports whether one sub-view of the 会话 tab is available
@@ -335,37 +373,6 @@ func defaultSessionView(kind string) string {
 		}
 	}
 	return ""
-}
-
-// capabilityLabel is the human-readable name of a capability, for diagnostics
-// and the capability gate test.
-func capabilityLabel(c capability) string {
-	switch c {
-	case capSession:
-		return "会话管理"
-	case capLocks:
-		return "锁监视"
-	case capMonitor:
-		return "服务器监控"
-	case capIsolation:
-		return "隔离级别"
-	case capComment:
-		return "注释编辑"
-	case capCheck:
-		return "CHECK 约束"
-	case capPartitionBrowse:
-		return "分区数据浏览"
-	case capDatabases:
-		return "数据库列表"
-	case capGrants:
-		return "权限列表"
-	case capUsers:
-		return "用户列表"
-	case capMaintenance:
-		return "维护动作"
-	default:
-		return string(c)
-	}
 }
 
 // knownEngineKinds lists the normalized engine kinds in the capability table

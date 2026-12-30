@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -345,6 +346,24 @@ func (r *pluginHostRegistry) releaseHost(path string, args []string) {
 	}
 }
 
+// stopForKey closes every shared child launched for one (path, args) key,
+// ignoring the reference count. Uninstall uses it after closing the model's
+// connections so no leaked slot or forgotten reference can keep an orphan
+// plugin process alive. Removing the map entry first makes any later
+// releaseHost from a stale dbConn a harmless no-op.
+func (r *pluginHostRegistry) stopForKey(path string, args []string) int {
+	key := hostKey(path, args)
+	r.mu.Lock()
+	entry, ok := r.hosts[key]
+	delete(r.hosts, key)
+	r.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	_ = entry.driver.Close()
+	return 1
+}
+
 // pluginLog carries a plugin's stderr into the diagnostics the dialog can
 // show; a plugin that fails to connect must be able to say why.
 type pluginLog struct{}
@@ -454,4 +473,64 @@ func decodeIntList(s string) []int {
 		return nil
 	}
 	return out
+}
+
+// enginePluginState is how an engine is wired, for the UI that reports it.
+// The engine-kind test lives here (a dialect-owner file), so dialogs switch
+// on a state enum instead of comparing engine names (docs/design-drafts.md C).
+type enginePluginState int
+
+const (
+	enginePluginBuiltin enginePluginState = iota
+	enginePluginReady
+	enginePluginMissing
+)
+
+// enginePluginInfo is one engine's wiring status plus the facts the dialogs
+// show for that state.
+type enginePluginInfo struct {
+	State  enginePluginState
+	Path   string // registered plugin path when State == enginePluginReady
+	EnvKey string // environment key to set when State == enginePluginMissing
+}
+
+// pluginStateFor reports how an engine is wired: built-in, a registered
+// plugin, or a missing plugin.
+func pluginStateFor(kind string) enginePluginInfo {
+	if isBuiltInKind(kind) {
+		return enginePluginInfo{State: enginePluginBuiltin}
+	}
+	if spec, ok := pluginFor(kind); ok {
+		return enginePluginInfo{State: enginePluginReady, Path: spec.Path}
+	}
+	return enginePluginInfo{State: enginePluginMissing, EnvKey: engineEnvKey(kind)}
+}
+
+// dialEngine opens a connection through the built-in driver or the engine's
+// plugin. The engine-kind dispatch lives in this owner file so the common
+// connection layer stays engine-blind.
+func dialEngine(ctx context.Context, p connProfile, password, sshPassword, proxyPassword string) (*dbConn, error) {
+	if isBuiltInKind(p.Kind) {
+		return openBuiltin(ctx, p, password)
+	}
+	spec, ok := pluginFor(p.Kind)
+	if !ok {
+		return nil, fmt.Errorf("%s 没有插件：设置 %s=/path/to/plugin[;arg] 后重启", engineLabel(p.Kind), engineEnvKey(p.Kind))
+	}
+	return openPlugin(ctx, p, password, sshPassword, proxyPassword, spec)
+}
+
+// portDefault returns the engine's default port as text ("" for none), for
+// the dialog's placeholder. Aliased engine kinds (MariaDB → the kernel's MySQL
+// kind) resolve through the host's mapping first.
+func portDefault(kind string) string {
+	if k, ok := dbcoreKind(kind); ok {
+		if p := dbcore.DefaultPort(k); p > 0 {
+			return strconv.Itoa(p)
+		}
+	}
+	if p := dbcore.DefaultPort(dbcore.DatabaseKind(kind)); p > 0 {
+		return strconv.Itoa(p)
+	}
+	return ""
 }

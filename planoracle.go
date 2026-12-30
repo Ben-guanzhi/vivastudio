@@ -145,6 +145,16 @@ func oracleCost(s string) (float64, string) {
 	return cost, cpu
 }
 
+// maybeOraclePlan parses the Oracle text plan only for the Oracle family; the
+// engine check lives in this dialect-owner file so the common plan effect
+// stays engine-blind (docs/design-drafts.md C).
+func maybeOraclePlan(kind, raw string) (*planNode, error) {
+	if kernelKind(kind) != "oracle" {
+		return nil, nil
+	}
+	return parseOraclePlan(raw)
+}
+
 // oracleRow is one parsed "| n | Operation | ..." plan row.
 type oracleRow struct {
 	ID          int

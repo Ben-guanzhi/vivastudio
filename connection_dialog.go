@@ -38,14 +38,11 @@ func (m *model) connectionModal(c ui.C) {
 					ui.Select(c, &m.editing.Kind, engineChoices(), engineLabel)
 				})
 			})
-			if m.editing.Kind == builtInKind || m.editing.Kind == "duckdb" {
+			if connFieldsFor(m.editing.Kind).File {
 				ui.Row(c).FillWidth().Gap(10).Items(ui.Center).Children(func() {
 					ui.Column(c).Grow(1).Gap(4).Children(func() {
 						ui.Text(c, tr("数据库文件")).FontSize(11).Muted()
-						hint := tr("C:\\data\\app.db（空 = :memory:）")
-						if m.editing.Kind == "duckdb" {
-							hint = tr("C:\\data\\app.duckdb（空 = 内存数据库）")
-						}
+						hint := tr(connFieldsFor(m.editing.Kind).FileHint)
 						ui.TextField(c, &m.editing.File, tr("文件"), hint)
 					})
 					if ui.Button(c, tr("浏览…")).Outline().Clicked() {
@@ -53,15 +50,15 @@ func (m *model) connectionModal(c ui.C) {
 					}
 				})
 			} else {
-				declared, hasPlugin := pluginFor(m.editing.Kind)
-				switch {
-				case isBuiltInKind(m.editing.Kind):
+				info := pluginStateFor(m.editing.Kind)
+				switch info.State {
+				case enginePluginBuiltin:
 					ui.Text(c, tr("内置引擎，无需插件。")).FontSize(11).Muted()
-				case !hasPlugin:
-					ui.Text(c, fmt.Sprintf(tr("此引擎需要插件：设置 %s 后重启"), engineEnvKey(m.editing.Kind))).
+				case enginePluginMissing:
+					ui.Text(c, fmt.Sprintf(tr("此引擎需要插件：设置 %s 后重启"), info.EnvKey)).
 						FontSize(12).Color(theme.Danger)
 				default:
-					ui.Text(c, tr("插件: ")+declared.Path).FontSize(11).Muted().Mono()
+					ui.Text(c, tr("插件: ")+info.Path).FontSize(11).Muted().Mono()
 				}
 				ui.Row(c).FillWidth().Gap(10).Children(func() {
 					ui.Column(c).Grow(2).Gap(4).Children(func() {

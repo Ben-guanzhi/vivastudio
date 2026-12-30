@@ -102,7 +102,16 @@ func (s *server) handle(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Req
 
 	switch req.Method {
 	case plugindriver.MethodPing:
-		send("pong", "", "")
+		// The v1 ping reply is a Pong object carrying the advertised methods.
+		// dbcore's connection-oriented host ignores the payload, but a v1
+		// conformance client decodes it as {methods:[...]}. Only advertise
+		// methods this binary actually implements — never "execute".
+		send(map[string]any{"methods": []string{
+			plugindriver.MethodPing, plugindriver.MethodOpen,
+			plugindriver.MethodClose, plugindriver.MethodCloseConn,
+			plugindriver.MethodConnQuery, plugindriver.MethodConnBrowse,
+			plugindriver.MethodListConnTables, plugindriver.MethodListConnColumns,
+		}}, "", "")
 
 	case plugindriver.MethodOpen:
 		var p plugindriver.ConnectParams

@@ -444,3 +444,20 @@ type txOutcome struct {
 	Op      string
 	Message string
 }
+
+// txProbeKey names one server-side transaction-state read-back on one
+// connection. gen is a monotonic observation generation: a newer arm or an
+// invalidate changes it so an earlier read-back is discarded.
+type txProbeKey struct {
+	conn *dbConn
+	gen  uint64
+}
+
+// txProbeOutcome is one read-back result. reason is the probe's error text
+// when the state is unknown (铁律二: unknown never shown as idle).
+type txProbeOutcome struct {
+	conn   *dbConn
+	gen    uint64
+	state  txState
+	reason string
+}

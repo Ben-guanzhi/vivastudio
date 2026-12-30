@@ -229,6 +229,9 @@ func (m *model) applyRunOutcome(out execOutcome, runErr error) {
 	}
 	m.saveConsoleView(m.activeConsole())
 	m.refreshDerivedViews()
+	// A finished statement may have opened or ended a transaction (a manual
+	// BEGIN, a DDL implicit commit…): read the session's state back.
+	m.armTxProbe(m.activeTxConn())
 }
 
 // loadConsole puts a console's text and result pane into the editor.
@@ -241,6 +244,8 @@ func (m *model) loadConsole(i int) {
 	m.setEditorText(m.consoles[i].Text)
 	m.restoreConsoleView(&m.consoles[i])
 	m.running = m.consoles[i].running
+	// Switching consoles changes which session owns the transaction.
+	m.armTxProbe(m.activeTxConn())
 	m.requestRepaint()
 }
 
@@ -252,6 +257,7 @@ func (m *model) newConsole() {
 	m.result, m.results, m.resultIdx, m.messages, m.runErr = nil, nil, 0, nil, ""
 	m.running = false
 	m.setEditorText("")
+	m.armTxProbe(m.activeTxConn())
 	m.requestRepaint()
 }
 
@@ -281,6 +287,7 @@ func (m *model) closeConsole() {
 	m.setEditorText(m.consoles[m.consoleIdx].Text)
 	m.restoreConsoleView(&m.consoles[m.consoleIdx])
 	m.running = m.consoles[m.consoleIdx].running
+	m.armTxProbe(m.activeTxConn())
 	m.requestRepaint()
 }
 
@@ -412,6 +419,7 @@ func (m *model) toggleManualCommit() {
 		m.toast.Show(tr("已切回自动提交"), tr("打开的事务已回滚"), ui.ToastInfo)
 	} else {
 		m.toast.Show(tr("手动提交模式"), tr("写语句将打开事务，手动提交或回滚"), ui.ToastInfo)
+		m.armTxProbe(conn)
 	}
 	m.requestRepaint()
 }
@@ -486,7 +494,16 @@ func (m *model) toggleSessionMode() {
 			}
 		}
 	}
+	m.armTxProbe(m.activeTxConn())
 	m.requestRepaint()
+}
+
+// declareTxProbeEffect declares the transaction-state read-back effect. It is
+// a helper so page.go stays at its legacy line ceiling (filebudget_test.go).
+func (m *model) declareTxProbeEffect(c ui.C) {
+	if m.txProbeKey.gen > 0 && m.txProbeKey.conn != nil && m.txProbeState != nil {
+		ui.Effect(c, m.txProbeState, m.txProbeKey)
+	}
 }
 
 // commitPrimaryTx / rollbackPrimaryTx act on the primary connection's manual

@@ -65,20 +65,22 @@ func (m *model) setDensityChoice(code string) {
 
 // engineStatusText is one engine's plugin registration status.
 func (m *model) engineStatusText(kind string) string {
-	if kind == builtInKind {
+	info := pluginStateFor(kind)
+	switch info.State {
+	case enginePluginBuiltin:
 		return tr("内置引擎，无需插件。")
+	case enginePluginReady:
+		return tr("插件已注册：") + info.Path
+	default:
+		return tr("未注册插件：选它将无法连接。")
 	}
-	if spec, ok := pluginFor(kind); ok {
-		return tr("插件已注册：") + spec.Path
-	}
-	return tr("未注册插件：选它将无法连接。")
 }
 
 // saveEnginePlugin persists one engine's custom plugin path (an empty value
 // clears it) and re-runs the registry so the dialog's status follows.
 func (m *model) saveEnginePlugin() {
 	kind := m.prefEngine
-	if kind == "" || kind == builtInKind {
+	if kind == "" || pluginStateFor(kind).State == enginePluginBuiltin {
 		return
 	}
 	path := strings.TrimSpace(m.prefPluginPath)

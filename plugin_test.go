@@ -96,7 +96,7 @@ func reply(out *bufio.Writer, wmu *sync.Mutex, req plugindriver.Request) {
 	}
 	switch req.Method {
 	case plugindriver.MethodPing:
-		send("pong", "", "")
+		send(map[string]any{"methods": []string{plugindriver.MethodPing}}, "", "")
 	case plugindriver.MethodOpen:
 		send(plugindriver.OpenResult{ConnID: "c1", Server: "Fake SQL 1.0"}, "", "")
 	case plugindriver.MethodClose:

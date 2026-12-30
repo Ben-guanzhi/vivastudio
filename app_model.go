@@ -749,6 +749,7 @@ type model struct {
 	plugErr        string
 	plugEntries    []catalogEntry
 	plugInstalling string
+	plugConfirmU   string // engine awaiting the uninstall confirmation
 	plugCatKey     plugCatKey
 	plugCat        *ui.EffectState[catalogLanding, plugCatKey]
 	plugDlKey      plugDlKey
@@ -828,6 +829,9 @@ type model struct {
 	sKey        srcKey
 	iKey        importKey
 	txKey       txKey
+	txProbeKey  txProbeKey
+	txProbeSeq  uint64
+	txObs       map[*dbConn]txObservation
 	colsLoading bool
 	treeErr     string
 
@@ -863,6 +867,7 @@ type model struct {
 	src          *ui.EffectState[string, srcKey]
 	imp          *ui.EffectState[importOutcome, importKey]
 	tx           *ui.EffectState[txOutcome, txKey]
+	txProbeState *ui.EffectState[txProbeOutcome, txProbeKey]
 	importTarget *ui.EffectState[[]string, importTargetKey]
 
 	// manualCommit mirrors the active connection's mode for the effect

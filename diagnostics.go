@@ -92,5 +92,17 @@ func diagnosticsLines(m *model) []string {
 			lines = append(lines, fmt.Sprintf(tr("能力: %s"), strings.Join(names, ", ")))
 		}
 	}
+
+	// Transaction-state probe: whether the engine has a verified server-side
+	// read-back and what the model last observed (safe facts only).
+	if _, ok := txProbeFor(conn.Profile.Kind); ok {
+		if obs, fresh := m.txObservationFor(conn); fresh {
+			lines = append(lines, fmt.Sprintf(tr("事务探针: 有 · 上次读回: %s"), txStateLabel(obs.State)))
+		} else {
+			lines = append(lines, tr("事务探针: 有 · 尚未读回"))
+		}
+	} else {
+		lines = append(lines, tr("事务探针: 无（该引擎未验证服务端读回）"))
+	}
 	return lines
 }
