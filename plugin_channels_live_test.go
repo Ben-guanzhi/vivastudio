@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -90,7 +91,15 @@ func openChannelEngine(t *testing.T, host string, c channelEngineCase) *dbConn {
 		t.Skipf("plugin for %s not configured (set %s or VIVASTUDIO_PLUGIN_BUNDLED)", c.kind, env)
 	}
 	// "path[;arg;arg]"：单二进制多引擎必须显式传引擎 argv，否则插件默认以 mysql 启动。
-	plugins.loadWith(map[string]string{c.kind: bin + ";" + c.kind})
+	// 环境变量声明按 ';' 拆 argv；设置里的自定义路径不做拆分，卡片只收裸路径，
+	// argv 走 loadWithArgs（否则 "path;kind" 整串 os.Stat 失败，只能静默落到 bundled）。
+	parts := strings.Split(bin, ";")
+	argv := parts[1:]
+	if len(argv) == 0 {
+		argv = []string{c.kind}
+	}
+	argJSON, _ := json.Marshal(argv)
+	plugins.loadWithArgs(map[string]string{c.kind: strings.TrimSpace(parts[0])}, map[string]string{c.kind: string(argJSON)})
 	prof := connProfile{
 		Name: "chan-" + c.kind, Kind: c.kind, Host: host, Port: c.port,
 		User: c.user, Database: c.db, Params: c.params,
