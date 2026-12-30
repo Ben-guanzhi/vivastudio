@@ -267,7 +267,17 @@ func hang(id int64, send func(interface{}, string, string)) {
 // host must fall back to the non-streaming method instead of hanging.
 func buildFakePlugin(t *testing.T, legacy bool) string {
 	t.Helper()
-	dir := t.TempDir()
+	// Not t.TempDir(): its RemoveAll has no retry, and on Windows a just-exited
+	// child can hold the exe briefly (Defender scan / handle release).
+	dir, err := os.MkdirTemp("", "fakeplugin-*")
+	if err != nil {
+		t.Fatalf("mkdtemp: %v", err)
+	}
+	t.Cleanup(func() {
+		// Best-effort: on Windows the exe may stay locked past the test end;
+		// leaving it in %TEMP% is harmless, a 30s stall is not.
+		_ = os.RemoveAll(dir)
+	})
 	src := fakePluginSource
 	if legacy {
 		src = strings.Replace(src,
