@@ -128,9 +128,28 @@ func (m *model) adopt() {
 		}
 	}
 	if out, runErr, ok := m.exec.Take(); ok {
-		m.applyRunOutcome(out, runErr)
-		if conn := m.activeConn(); conn != nil && conn.Dead() {
-			m.refreshDerivedViews()
+		owner := m.sessionByID(out.consoleID)
+		if out.consoleID != "" && owner == nil {
+			// The console that launched this shared run was closed: discard the
+			// outcome instead of painting it into whichever console is active.
+			for _, e := range m.execRecorder.drain() {
+				m.history.append(e)
+			}
+			m.endRun()
+			m.running = m.activeConsole().running
+		} else if owner != nil && owner != m.activeConsole() {
+			owner.running = false
+			m.adoptConsoleOutcome(owner, out, runErr)
+			m.running = m.activeConsole().running
+		} else {
+			if owner != nil {
+				owner.running = false
+				owner.cancelled = false
+			}
+			m.applyRunOutcome(out, runErr)
+			if conn := m.activeConn(); conn != nil && conn.Dead() {
+				m.refreshDerivedViews()
+			}
 		}
 	}
 	// Per-console editor runs land on the console that launched them, never
@@ -151,6 +170,7 @@ func (m *model) adopt() {
 				con.sessionConn.inheritSessionSettings(m.conns[out.session.Profile.Name])
 			}
 			if i == m.consoleIdx {
+				con.cancelled = false
 				m.applyRunOutcome(out, runErr)
 				m.running = con.running
 			} else {

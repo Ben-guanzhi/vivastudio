@@ -443,13 +443,17 @@ func plugindriverConnectParams(p connProfile, password string) plugindriver.Conn
 	for k, v := range p.paramsMap() {
 		opts[k] = v
 	}
-	// 服务端侧执行归因（B2 残余）：用户未显式设置 application_name 时，
-	// 默认填 "vivastudio"，使会话页/服务器端进程列表能区分本客户端发起的连接。
-	// 用户显式设置的值永远优先，不覆盖。
-	if kernelKind(p.Kind) == "postgres" {
-		if _, ok := opts["application_name"]; !ok {
-			opts["application_name"] = "vivastudio"
-		}
+	// 服务端侧执行归因：用户未显式设置时，默认填客户端标识，使会话页/
+	// 服务器端进程列表能区分本客户端发起的连接。用户显式设置的值永远优先。
+	switch kernelKind(p.Kind) {
+	case "postgres":
+		setDefaultOpt(opts, "vivastudio", "application_name")
+	case "mysql":
+		setDefaultOpt(opts, "program_name:vivastudio", "connectionAttributes")
+	case "mssql":
+		setDefaultOpt(opts, "vivastudio", "app name", "application name", "app")
+	case "oracle":
+		setDefaultOpt(opts, "vivastudio", "PROGRAM")
 	}
 	return plugindriver.ConnectParams{
 		Name:     p.Name,
@@ -460,6 +464,19 @@ func plugindriverConnectParams(p connProfile, password string) plugindriver.Conn
 		Database: p.Database,
 		Options:  opts,
 	}
+}
+
+// setDefaultOpt sets opts[defaultKey] unless any alias is already present
+// (case-insensitively: the drivers parse keys in different cases).
+func setDefaultOpt(opts map[string]string, value string, defaultKey string, aliases ...string) {
+	for _, k := range append(aliases, defaultKey) {
+		for present := range opts {
+			if strings.EqualFold(present, k) {
+				return
+			}
+		}
+	}
+	opts[defaultKey] = value
 }
 
 // decodeIntList parses the JSON-encoded mapping stored in importKey; an

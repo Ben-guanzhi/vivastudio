@@ -241,8 +241,10 @@ func (m *model) loadConsole(i int) {
 	}
 	m.syncConsole()
 	m.consoleIdx = i
-	m.setEditorText(m.consoles[i].Text)
+	// Restore the pane before setEditorText: the editor's sync-back writes
+	// the live pane into the (now active) console slot.
 	m.restoreConsoleView(&m.consoles[i])
+	m.setEditorText(m.consoles[i].Text)
 	m.running = m.consoles[i].running
 	// Switching consoles changes which session owns the transaction.
 	m.armTxProbe(m.activeTxConn())
@@ -271,6 +273,9 @@ func (m *model) closeConsole() {
 	if removed.exec != nil {
 		removed.exec.Cancel()
 	}
+	m.cancelMatching(func(e queryCancelEntry) bool {
+		return e.Kind == "query" && e.ConsoleID == removed.sessionID
+	})
 	if removed.sessionConn != nil {
 		removed.sessionConn.Close()
 	}
@@ -284,8 +289,8 @@ func (m *model) closeConsole() {
 	} else if m.consoleIdx >= len(m.consoles) {
 		m.consoleIdx = len(m.consoles) - 1
 	}
-	m.setEditorText(m.consoles[m.consoleIdx].Text)
 	m.restoreConsoleView(&m.consoles[m.consoleIdx])
+	m.setEditorText(m.consoles[m.consoleIdx].Text)
 	m.running = m.consoles[m.consoleIdx].running
 	m.armTxProbe(m.activeTxConn())
 	m.requestRepaint()

@@ -18,7 +18,7 @@
 | C | 结构减负：拆 `app.go` / `cmd/viva-sqlplugin/main.go` / `BUILD.md`，杂项归位 | C1 / C2 / C3 / C5 已完成（2026-12-26）；C4（可选）未做 |
 | D | 安全补齐：SSH 隧道主机密钥校验 | 已完成（2026-12-26） |
 | E | viva 升级并删除 `viva-local/` | 触发式（等上游发布含 `c59034a9` 的 tag） |
-| F | 生态与残余：市场一期、第二个插件、残余功能项、性能基线 | F3「连接对话框字段显隐走能力表」完成（2026-12-27，分支 `feat/f-stage`）；F1 / F2 / F3 其余两项 / F4 未做 |
+| F | 生态与残余：市场一期、第二个插件、残余功能项、性能基线 | F1 / F2 完成（2026-12-27，`build-log/037.md`）；F3 连接对话框字段显隐完成（2026-12-27，`build-log/036.md`）；F3 三引擎服务端归因、跨控制台结果槽与 F4 性能基线完成（2026-12-31，`build-log/039.md`；归因仅验证到 DSN→驱动解析层，无真机监听） |
 
 ---
 
@@ -179,8 +179,8 @@
   验收：全新 profile 填 URL → 列出 → 下载 → 校验 → 安装 → 连接成功；篡改哈希被拒。
 - **F2 用第二个插件证明市场链路**：目前唯一的插件就是随包的 `vivastudio-sqlplugin`。
   验收：经目录安装、升级、卸载后零孤儿进程、注册表清空、用户数据可导出（AGENTS.md 规则 10）。
-- **F3 残余功能项**：~~连接对话框字段显隐走能力表~~（已完成，详见 [`build-log/036.md`](build-log/036.md)：按 dbcore `spec.go` / `tls.go` 源码裁剪 SSL 下拉模式、客户端证书、SSH/代理开关与可空用户名，并修通 Redis `Database → Params["db"]` 真生效）；MySQL / MSSQL / Oracle 的服务端归因（先探针后接线，本机暂无这三类服务端监听）；跨控制台结果槽。
-- **F4 性能基线**：vivastudio 在工作区 `PERF-BASELINE.json` 里零条目，把现有测试级指标登记进去。
+- **F3 残余功能项**：~~连接对话框字段显隐走能力表~~（已完成，详见 [`build-log/036.md`](build-log/036.md)：按 dbcore `spec.go` / `tls.go` 源码裁剪 SSL 下拉模式、客户端证书、SSH/代理开关与可空用户名，并修通 Redis `Database → Params["db"]` 真生效）；~~MySQL / MSSQL / Oracle 的服务端归因~~ 已完成（`build-log/039.md`：默认 `connectionAttributes` / `app name` / `PROGRAM`，用户显式设置优先；验证到 DSN→驱动解析层，本机无三类服务端监听，真机会话页未验）；~~跨控制台结果槽~~ 已完成（共享路径按 `consoleID` 路由结果、关闭控制台取消在途查询；并修复 `loadConsole` 恢复顺序导致切回控制台读不回结果）。
+- **F4 性能基线**：~~vivastudio 在工作区 `PERF-BASELINE.json` 里零条目~~ 已完成（`build-log/039.md`：登记 `BenchmarkViewOf5000x40` / `EagerProjection` / `LazyVisibleCells` / `TransposedView`，`--update-baseline` 保留该段）。
 
 ---
 

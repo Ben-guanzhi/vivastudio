@@ -96,6 +96,15 @@ func (m *model) paramRowsFor(names []string) []paramRow {
 	return rows
 }
 
+// retireSharedOwner clears the running flag of the console whose shared
+// (model-wide) run is about to be replaced by a new key on m.exec, since the
+// replaced effect is cancelled and its outcome never lands on that console.
+func (m *model) retireSharedOwner() {
+	if con := m.sessionByID(m.qKey.consoleID); con != nil {
+		con.running = false
+	}
+}
+
 // startRun arms a model-wide run (grid DML / non-console callers).
 func (m *model) startRun(sql, params string) {
 	conn := m.activeConn()
@@ -105,6 +114,7 @@ func (m *model) startRun(sql, params string) {
 	// A new statement may change the session's transaction state: the old
 	// read-back is stale until the run ends and re-arms the probe.
 	m.invalidateTxProbe(conn)
+	m.retireSharedOwner()
 	m.gen++
 	m.qKey = queryKey{conn: conn, sql: sql, params: params, ec: userExec(), gen: m.gen}
 	m.running = true
@@ -143,8 +153,10 @@ func (m *model) armConsoleRun(con *sqlConsole, sql, params string, explain bool)
 	// Containers that share the primary connection run through the
 	// model-wide m.exec so m.qKey observes the armed run (grid/tests/pickers).
 	if !openSession && con.sessionConn == nil {
+		m.retireSharedOwner()
 		m.gen++
-		m.qKey = queryKey{conn: container, sql: sql, params: params, explain: explain, ec: userExec(), gen: m.gen}
+		m.qKey = queryKey{conn: container, sql: sql, params: params, explain: explain, ec: userExec(), gen: m.gen, consoleID: con.sessionID}
+		con.running = true
 		m.running = true
 		m.beginRun(conn, sql)
 		m.runErr = ""
@@ -431,6 +443,7 @@ func (m *model) startBoundRun(stmts []boundStmt) {
 		return
 	}
 	display := boundDisplayScript(stmts)
+	m.retireSharedOwner()
 	m.gen++
 	m.qKey = queryKey{conn: conn, sql: display, bound: encodeBound(stmts), ec: userExec(), gen: m.gen}
 	m.running = true

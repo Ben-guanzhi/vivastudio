@@ -10,7 +10,7 @@
 |---|---|---|---|
 | 0 上游收口 | dbcore PR #12/#13/#14 合并发版后收敛绕行 | 2026-12-26 经 GitHub API 查询：#7、#8、#9、#10、#12、#13、#14 **全部 `state: open`、`merged_at: null`** | 整段阻塞（D） |
 | 1 能力声明表 | 12 引擎 × 全能力，表驱动 UI 显隐 | `capabilities.go` 12 引擎全覆盖 + `visibleTabs`/`visibleSessionView` 表驱动显隐 | 连接对话框字段显隐等次级入口未纳入（B1 残余） |
-| 2.1 执行用途 | effect ctx 挂 `executedBy/purpose`，历史只记用户查询 | 11 处 `WithExecContext`（app.go）；`execcontext.go:74-81` recorder 只放行 `user/user`；`ExecContextFrom` 由 `runPanel` 用途徽标消费；PG 默认 `application_name=vivastudio` | 其余引擎服务端侧自动归因仍用户手填（B2 残余） |
+| 2.1 执行用途 | effect ctx 挂 `executedBy/purpose`，历史只记用户查询 | 11 处 `WithExecContext`（app.go）；`execcontext.go:74-81` recorder 只放行 `user/user`；`ExecContextFrom` 由 `runPanel` 用途徽标消费；PG/MySQL/SQL Server/Oracle 默认归因（`build-log/039.md`，验证到 DSN→驱动解析层） | 三引擎真机会话页显示未验（无服务端监听） |
 | 2.2 catalog 版本化 | 服务端 schema 版本或本地 generation | `metacache.go:40` 内容哈希 + `metaslot.go` `setCatalogVersion` → `viva.closeSlot` 退休 | 内建 sqlite/redis 不生成版本；服务端版本明确不做（A） |
 | 3 查询/元数据双通道 | 双 slot + 并发上限背压 + 取消覆盖两通道 | `db.go:415` `metaSQL` 独立 slot；e2e `TestBundledPluginMetadataSlotContract` 真进程验证；插件 `main.go:79` sem 32；`plugin_longquery_live_test.go` PG/MySQL/CH 真机长查询并发 3/3 PASS（2026-12-26） | 仅剩 wire 取消三段断链（B3 第 3 段，D 桶） |
 | 4 会话/事务三档 | Multi/Dual/Single + 服务端事务探针 | Multi/Dual/Single 全落地（`sessionscope.go`、`app.go`）；`sessionProbes` 4 引擎实测；其余 4 引擎真机确认无可靠探针 | 插件线多引擎双事务并发未跑；MariaDB 无容器未验（B4 残余） |
@@ -30,7 +30,7 @@
 
 - **落地**：`execPurpose` 补 `browse`/`plan`/`search`/`design`/`tx` 与 `purposeLabel()`，所有 DB effect 均挂 `WithExecContext`；`runQueryFn` 与 `m.browse` worker 内调用 `ExecContextFrom(ctx)` 读回用途 → `runPanel` 显示用途徽标（`endRun` 清空）。详 `evolution-plan.md` §2.1.1。
 - **验收**：`TestRunningQueryPanelShowsExecPurpose`（真实面板显示「用户查询」「目录浏览」）、`TestPurposeLabelsCoverAllDeclaredPurposes`、`TestTranslationCoverage` 全绿。
-- **残余**：仅服务端侧自动归因（PG `application_name` 自动 SET）未做，仍只有手填参数 `driverparams.go:93`；用途标签未用于会话过滤。
+- **残余**：PG/MySQL/SQL Server/Oracle 默认归因已接（`build-log/039.md`），但除 PG 外仅验证到 DSN→驱动解析层；用途标签未用于会话过滤。
 
 ### B3 阶段 3：真机验收 + 取消三段断链
 
@@ -44,7 +44,7 @@
 
 - **已落地（2026-12-26）**：`sessionModeDual` 三档循环（Multi → Single → Dual），Dual 保留控制台独立会话与主连接事务并存，状态栏单独显示主连接事务并提供提交/回滚按钮，任一未提交事务存在时拒绝切换模式；`ddlImplicitCommitNote` 接入 `app.go` 消除内联副本；`probeTxState` 未验证引擎返回 `txUnknown` + 已翻译错误；`sessionscope.go` 入 i18n 覆盖清单。详 `evolution-plan.md` §4.1。
 - **服务端探针（2026-12-26 回填 4 引擎）**：经 WSL `docker exec` 真机验证，`sessionProbes` 已填 PostgreSQL（`pg_current_xact_id_if_assigned()`）、MySQL（`performance_schema.events_transactions_current`）、Oracle（`v$transaction` 自关联）、SQL Server（`@@TRANCOUNT`）；`docs/dialect-facts.md` §8.4 记录可用与实测排除项；`TestSessionProbesDecodeVerifiedResponses` 钉住 SQL 与回执解析（含 `NULLMark`）。
-- **残留**：DM8/CH/Trino 已真机探针确认无可靠无状态事务读回（2026-12-26，`dialect-facts.md` §8.4），MariaDB 无容器未验，四者 fail-closed `txUnknown`；PG/MySQL/CH 插件线长查询并发 live 验收已 3/3 PASS；`:memory:` SQLite 与桩驱动强制共享容器（`supportsIndependentSessions`）；跨控制台结果槽共享待细化。
+- **残留**：DM8/CH/Trino 已真机探针确认无可靠无状态事务读回（2026-12-26，`dialect-facts.md` §8.4），MariaDB 无容器未验，四者 fail-closed `txUnknown`；PG/MySQL/CH 插件线长查询并发 live 验收已 3/3 PASS；`:memory:` SQLite 与桩驱动强制共享容器（`supportsIndependentSessions`）；跨控制台结果槽共享已按 `consoleID` 路由（`build-log/039.md`，同一时刻仍只一条共享在途运行）。
 - **依赖**：WSL 内 Go 工具链或管理员权限端口转发（外部网络环境，非本仓代码问题）。
 
 ### B5 取消粒度：全表取消 vs 按控制台/运行代（✅ 2026-12-26 已收口）
