@@ -36,9 +36,9 @@
 
 1. **真机验收 ✅ 2026-12-26**：`plugin_longquery_live_test.go:TestPluginLiveLongQueryDoesNotBlockMetadata`（布防 `VIVASTUDIO_LIVE_CHANNELS=1`）在 PG 16 `pg_sleep(12)` / MySQL 8.4 `SLEEP(12)` / CH 24.8 `sleepEachRow(0.3) FROM numbers(30) SETTINGS max_threads=1, max_block_size=10` 占住主通道期间，同一 `dbConn` 的元数据通道 2s 内完成 `listSchemas`（含行数）、`COUNT(*)` 读回 200、会话列表与 `describeTable`；取消宿主 ctx 后 3s 内返回，兄弟连接仍可 `SELECT 1`。3/3 PASS，见 `evolution-plan.md` §3.2。
 2. **browse 不在取消表（✅ 2026-12-26 已收口）**：`m.browse` 现注册 `Kind=="browse"` 取消，翻页工具栏在 `m.browsing` 时显示「停止」按钮（`cancelBrowse`）；`cancelQuery` 连接 scope 兜底已删除（详见 `evolution-plan.md` §6.2 与 B5）。
-3. **wire 级按请求取消三段断链**：插件侧 `MethodConnCancel`（`cmd/viva-sqlplugin/main.go:403-424`）按 `requestId` 取消已实现，但**宿主侧零调用**（宿主源码 grep 无引用），且 dbcore v0.21.0 `abandonNotify` 只发 connId（插件注释自述）→ 插件请求在宿主 ctx 取消后继续跑完，只省宿主等待，不省服务端负载。
-- **验收**：✅ 第 1、2 段已由 `TestPluginLiveLongQueryDoesNotBlockMetadata` 与 `TestCancelBrowseOnlyStopsTheGrid` 收口；❌ 第 3 段（宿主调用 `MethodConnCancel` 端到端验证服务端语句终止）仍待上游 PR。
-- **依赖**：第 3 段依赖上游 PR（D 桶）；第 1、2 段收口于 `VIVASTUDIO_LIVE_CHANNELS=1` 真机布防。
+3. ~~**wire 级按请求取消三段断链**~~ ✅ 2026-12-31 已收口（dbcore v0.22.0 PR #15）：`abandonNotify` 随通知下发 `requestId`，宿主取消链为 `cancelQuery`/`cancelBrowse` → run ctx → `abandonNotify` → 插件 `cancel`/`connCancel` 按 `requestId` 取消；`TestPluginCancelQueryNotifiesPluginRequest` 绿（`build-log/038.md`）。
+- **验收**：✅ 第 1、2 段已由 `TestPluginLiveLongQueryDoesNotBlockMetadata` 与 `TestCancelBrowseOnlyStopsTheGrid` 收口；第 3 段由 `TestPluginCancelQueryNotifiesPluginRequest` 验证通知带 `requestId` 且插件只取消同名在途请求；服务端 `pg_stat_activity` 端到端复验仍待真机布防（`VIVASTUDIO_LIVE_CHANNELS=1`，环境项，非代码欠账）。
+- **依赖**：代码侧无上游阻塞；剩余为真机复验（环境）。
 
 ### B4 阶段 4：Dual 模式与服务端事务探针（Dual ✅ / 4 引擎探针 ✅ / 长查询并发 ✅）
 
@@ -118,5 +118,5 @@
 4. ~~**B4 真机批**（Dual 档 + `sessionProbes` 探针回填）~~ Dual 档 ✅；PG/MySQL/Oracle/MSSQL 探针 ✅；DM8/CH/Trino 真机确认无可用探针 ✅；MariaDB 无容器未验
 5. ~~**B3 第 1 段 + B4 剩余探针**（长查询并发真机 live 验收 + DM8/MariaDB/CH/Trino 探针）~~ ✅ 2026-12-26 已收口：长查询并发 PG/MySQL/CH 3/3 PASS；DM8/CH/Trino 真机确认无可用探针、fail-closed 正确；仅 MariaDB 因无容器/镜像未验（属环境，非代码欠账）
 6. ~~**B2**（purpose 消费者；B6 i18n 清单）~~ ✅ 2026-12-26 已收口
-7. **阶段 0 / B3 第 3 段**（等上游 PR 合并）
+7. ~~**阶段 0 / B3 第 3 段**（等上游 PR 合并）~~ ✅ 2026-12-31 已合入（dbcore v0.22.0）
 8. 本清单收口后的顺序、验收与回滚见 [`evolution-plan-2.md`](evolution-plan-2.md)（2026-12-26 起，带进度表）。

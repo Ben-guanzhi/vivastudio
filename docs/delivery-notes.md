@@ -55,7 +55,7 @@ re-pin、brotli 升级、govulncheck 转阻断）一并推送。
 | [`remaining-gaps-analysis.md`](remaining-gaps-analysis.md) | A / B / C / D 四桶盘点：B1–B7 已收口，剩余为上游合并与次级入口显隐 |
 | [`regression-report.md`](regression-report.md) | 最新一节为 2026-12-26 落盘收口回归 |
 
-**规模（2026-12-26）**：根 module 生产代码 151 个文件 / 43,966 行，测试 177 个文件 / 31,213 行、1,054 个测试函数；插件 module `cmd/viva-sqlplugin` 约 1,400 行。依赖：`dbcore v0.21.0`、`host-sdk v1.6.0`、`plugin-runtime v0.1.1`、`viva v0.6.5`（`replace` 到 `viva-local/`）。
+**规模（2026-12-30）**：根 module 生产代码 151 个文件 / 43,966 行，测试 177 个文件 / 31,213 行、1,054 个测试函数；插件 module `cmd/viva-sqlplugin` 约 1,400 行。依赖：`dbcore v0.22.0`、`host-sdk v1.6.0`、`plugin-runtime v0.1.1`、`viva v0.6.5`（`replace` 到 `viva-local/`）。
 
 **对下文的更正**
 - §4「剩余差距」：行色与粘贴块已落地；包 / 作业 / 同义词由内核 `PackageReader` / `JobReader` / `SynonymReader` 提供；书签、权限、快捷键、AI 助手已实现。现行清单见 `remaining-gaps-analysis.md`。

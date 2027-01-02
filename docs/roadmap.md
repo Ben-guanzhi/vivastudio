@@ -119,22 +119,23 @@ DBeaver CE 复刻计划的 M0–M8 主体全部完成，逐项四道验证，明
 **当时的结论**：没有任何一项红是客户端代码的证据，**也不许把它当作通过**。
 后续处置见上面的「M10 结果」——环境弄稳后 25 项 live 全绿。
 
-## M11 · 内核四条缺陷推进 —— 🟡 报告已成文并提交上游（2026-12-18），待上游处理
+## M11 · 内核四条缺陷推进 —— ✅ 2026-12-31 全部合入（dbcore v0.22.0，PR #7/#8/#9/#12/#13/#14/#15）
 
 来源：`docs/upstream-dbcore-issues.md` 跟踪表。**2026-12-18 更新**：五条缺陷（含
 M14 期间新增的缺陷 5）已全部建成上游 issue，链接登记进跟踪表：
 
 - 缺陷 1 DM8 列目录 `ToUpper`（`dm/catalog.go:34-35`）→ [dbcore#2](https://github.com/Ben-guanzhi/dbcore/issues/2) + [PR #7](https://github.com/Ben-guanzhi/dbcore/pull/7)（**已 push + 提 PR**，本地 `go build`/`vet`/`test` 通过）
 - 缺陷 2 MSSQL nvarchar 长度折半（`mssql/mssql.go:502`）→ [dbcore#3](https://github.com/Ben-guanzhi/dbcore/issues/3) + [PR #8](https://github.com/Ben-guanzhi/dbcore/pull/8)（**已 push + 提 PR**，含测试更正：旧测试把错误前提锁死，必须同步改）
-- 缺陷 3 插件连接 `ListIndexes`/`ListForeignKeys` 恒 `ErrNotSupported`（`plugindriver/conndriver.go:404-412`）→ [dbcore#4](https://github.com/Ben-guanzhi/dbcore/issues/4)，**待上游讨论方案后再附 patch**（需内核+插件+宿主三方同步）
+- 缺陷 3 插件连接 `ListIndexes`/`ListForeignKeys` 恒 `ErrNotSupported`（`plugindriver/conndriver.go:404-412`）→ [dbcore#4](https://github.com/Ben-guanzhi/dbcore/issues/4) + [PR #13](https://github.com/Ben-guanzhi/dbcore/pull/13)（**已合入 v0.22.0**，宿主改走内核 `Conn.ListIndexes`/`ListForeignKeys`）
 - 缺陷 4 连接态线协议不带 schema（宿主已用 `catalogScope` 绕过，内核修好后删除该映射）→ [dbcore#5](https://github.com/Ben-guanzhi/dbcore/issues/5) + [PR #9](https://github.com/Ben-guanzhi/dbcore/pull/9)（**已 push + 提 PR**，`ConnRef`/`ConnTableRef` 加 `Schema`，`omitempty` 向后兼容）
-- 缺陷 5 浏览线协议无翻页腿 + Trino 方言分页语法（`connproto.go:163-171`、`trino/dialect.go:36-44`）→ [dbcore#6](https://github.com/Ben-guanzhi/dbcore/issues/6)，**待上游讨论方案后再附 patch**（同上，三方同步）
+- 缺陷 5 浏览线协议无翻页腿 + Trino 方言分页语法（`connproto.go:163-171`、`trino/dialect.go:36-44`）→ [dbcore#6](https://github.com/Ben-guanzhi/dbcore/issues/6) + [PR #14](https://github.com/Ben-guanzhi/dbcore/pull/14)（**已合入 v0.22.0**，宿主删 `viva.browse` 通道改走 `Conn.BrowseRows`）
 
 中英双语的提交说明：`docs/upstream-patches/cover-email.md`（草稿），**已作为评论发在
 issue #2 下**（含 PR 对照表与复现环境说明）；#2/#3/#5 下各补了一条指向对应 PR 的评论。
 
-验收（部分达成）：上游 issue 链接已登记进表 ✅；三个 PR 已提出 ✅；**内核发版后**
-按各条「移除条件」清理宿主侧记录与测试注释（待上游）。
+验收（已达成的代码部分）：上游 issue 链接已登记进表 ✅；全部 PR 已合入 v0.22.0 ✅；
+宿主绕行已按各条「移除条件」清理（`build-log/038.md`）；服务端语句终止的真机端到端
+复验仍待容器布防（`VIVASTUDIO_LIVE_CHANNELS=1`，环境项）。
 **边界**：dbcore 是兄弟仓库——本次经用户授权 push 了三个分支并提 PR（#7/#8/#9），
 真机复跑（对活服务器读回验证）待容器环境可用后补。
 
@@ -394,8 +395,10 @@ Eclipse 式第三方扩展点生态、100+ 引擎、企业 Kerberos/LDAP/SSO、P
     自动归因未做。
   - **B3 取消链残留**：browse 翻页不注册 `queryCancels` 且无停止按钮、`cancelQuery` 空表兜底
     `target.cancel()` 取消连接 scope —— **两项 2026-12-26 已修**（`evolution-plan.md` §6.2）；
-    宿主从不调用 `MethodConnCancel`，插件侧 `requestId` 精确取消 handler 不可达（上游
-    `abandonNotify` 只发 connId，仍待上游 PR）。
+     ~~宿主从不调用 `MethodConnCancel`，插件侧 `requestId` 精确取消 handler 不可达（上游
+    `abandonNotify` 只发 connId，仍待上游 PR）。~~ —— 2026-12-31 收口：dbcore v0.22.0
+   PR #15 让 `abandonNotify` 带 `requestId`，宿主取消链 `cancelQuery`/`cancelBrowse` →
+   run ctx → `abandonNotify` → 插件按 `requestId` 取消，`TestPluginCancelQueryNotifiesPluginRequest` 绿。
   - **B4 死代码与重复逻辑**：`probeTxState`、`ddlImplicitCommitNote` 已接线并纳入
     `sessionscope.go` i18n 门禁（2026-12-26，`evolution-plan.md` §4.1）；DDL 隐式提交
     内联副本已消除；`sessionRegistry.get` 保留供测试与注册一致性使用。

@@ -74,7 +74,7 @@
 | 按控制台取消 | `queryCancels` 从 `map[int]CancelFunc` 升级为 `map[int]queryCancelEntry{Gen,ConsoleID,Kind,Cancel}`；`registerCancel`/`cancelMatching` 共用注册与注销；`cancelQuery` 只取消当前控制台 `Kind=="query"` 的 run，删除 `target.cancel()` 连接 scope 兜底，且保留执行用途 ctx 值 | `TestCancelQueryDoesNotCancelConnectionScope`（双控制台 + browse 隔离）、`TestRegisterCancelPreservesExecPurposeAndScope` |
 | browse 可停止 | `m.browse` effect 注册 `Kind=="browse"` 取消；`cancelBrowse` 只停当前翻页并写明确状态 `已停止翻页`；`page.go` 浏览工具栏在 `m.browsing` 时显示「停止」按钮（复用字典已有键） | `TestCancelBrowseOnlyStopsTheGrid`、`TestBrowseStopButtonCancelsOnlyBrowse`（真点击「停止」并断言仅 browse ctx 取消） |
 
-**已知限制与未做**：插件侧 `MethodConnCancel` 仍无宿主调用，dbcore v0.21.0 `abandonNotify` 只发 connId，故取消仍能传到插件线但服务端语句终止待上游 PR；翻页并发读 `m.browseAfter` 沿用既有 gen 机制，本轮未改。
+**已知限制与未做**：~~插件侧 `MethodConnCancel` 仍无宿主调用，dbcore v0.21.0 `abandonNotify` 只发 connId，故取消仍能传到插件线但服务端语句终止待上游 PR~~ —— 2026-12-31 已收口（dbcore v0.22.0 PR #15，见 `evolution-plan-2.md` §B 与 `build-log/038.md`）；翻页并发读 `m.browseAfter` 沿用既有 gen 机制，本轮未改。
 
 ### 4.1 实施记录（2026-12-26，Dual 档 + 探针框架 + 死代码收口）
 

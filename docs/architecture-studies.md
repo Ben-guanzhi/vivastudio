@@ -301,8 +301,8 @@ Agent Skills：`SKILL.md` = YAML frontmatter（`name`/`description`/`compatibili
 
 | 主题 | 外部共识 | VivaStudio 现状（2026-12-25） | 判断 |
 |---|---|---|---|
-| **插件进程隔离** | Beekeeper Utility、DbGate child processes、RustGrip Tauri、Codex App Server | `cmd/viva-sqlplugin` 独立进程 + `viva.*` 通道；`dbcore@v0.21.0/plugindriver` 启动 `Banner{Proto,Version,Kind}` 校验（`driver.go:108-113`、`cmd/viva-sqlplugin/main.go:62`）；`plugincatalog.go:319,361` 校验 `protocolVersion == 1` | 已对齐；**严格版本握手已存在** |
-| **统一接口 + 显式不支持** | Plan 9 9P、Chat2DB §9、`ErrNotSupported` | `viva.browse`/`viva.indexes`/`viva.foreignkeys` 统一 wire shape；Trino 外键返非 nil 错误而非空列表冒充 | 已对齐（铁律二） |
+| **插件进程隔离** | Beekeeper Utility、DbGate child processes、RustGrip Tauri、Codex App Server | `cmd/viva-sqlplugin` 独立进程 + 插件线（`close`/`closeConn`/`cancel`）；`dbcore@v0.22.0/plugindriver` 启动 `Banner{Proto,Version,Kind}` 校验（`driver.go:108-113`、`cmd/viva-sqlplugin/main.go:62`）；`plugincatalog.go:319,361` 校验 `protocolVersion == 1` | 已对齐；**严格版本握手已存在** |
+| **统一接口 + 显式不支持** | Plan 9 9P、Chat2DB §9、`ErrNotSupported` | 插件连接统一走内核连接态 wire（`Conn.BrowseRows`/`ListIndexes`/`ListForeignKeys`/`Close`；自有 `viva.*` 绕行已于 v0.22.0 收口删除）；Trino 外键返非 nil 错误而非空列表冒充 | 已对齐（铁律二） |
 | **内容哈希与不可变校验** | Git object ID、Nix store path、Prisma `contractHash`、Thompson | `plugincatalog.go:36,556` SHA-256 + `verifyFileHash`；`:423-442` attestation `sha256:<64 hex>`；`docs/plugin-market.md` 诚实声明 `directoryDigest` 不假装可复算 | 已对齐；保持不造假的边界声明 |
 | **拒绝时保留最后有效状态** | Envoy NACK 沿用旧配置 | `viva-local/ui/effects.go:217` `runID` 丢弃过期结果；`viva.*` `ErrNotSupported` 隐藏分支 | 已对齐 |
 | **两阶段写入 / 确定性前置闸门** | Git index、Claude `PreToolUse`、omp `ast_edit`→`resolve` | SQL 只入编辑器不自动执行（`ai_ui.go:1-4`）；`db.go:2113,2135` `writeGuard`；只读连接/两步确认；`syncdb.go:599` 无主键拒绝 | 已对齐（铁律一/三） |

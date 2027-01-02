@@ -43,7 +43,7 @@
 | `-race`（CI 有、本地 DoD 没有） | `ok 57.0s`，0 DATA RACE |
 | CI 门禁 | parity / build / vet / test / race / viva vet / 打包齐全；**无 gofmt、无 govulncheck** |
 | 版本控制 | `origin/main` 停在 12-23；此后 5 个提交未推送，另有 62 个未提交文件（阶段 1–4/6 的产物）；唯一 tag 是 `zz-backup-main-20261217` |
-| 上游 dbcore | PR #7–#14 全部 open，最新 tag v0.21.0，无一标注 `freeze-exception`；7 个 PR 的文件清单都含 #10 独有的 5 个文件（推断全部叠在 #10 之上） |
+| 上游 dbcore | ✅ 2026-12-31 更新：PR #7/#8/#9/#10/#12/#13/#14/#15 全部合入 main，tag `v0.22.0` 已发版（更早观测：#7–#14 全部 open、最新 tag v0.21.0、无一标注 `freeze-exception`） |
 | 上游 viva | 五个 PR 已全部合入 main（#646 于 12-22 以 `c59034a9` 合入）；最新发布 v0.7.1（12-16）不含它们 |
 | 凭据 | 数据库口令与 AI key 走 OS keyring；TLS 无 `InsecureSkipVerify` |
 | SSH | `ssh.go:99` `HostKeyCallback: ssh.InsecureIgnoreHostKey()` |
@@ -94,12 +94,12 @@
     `page` / `offset` 翻页（#14）、`closeConn` 优先于 `close`（#12）；或在 `DECISIONS` 里登记豁免。
 - **B2** 发版 v0.22.0（wire 加字段，走 minor）。
 - **B3** vivastudio 升级后按 [`upstream-dbcore-issues.md`](upstream-dbcore-issues.md) 的「移除条件」删三条绕行（Trino 分页尾部渲染、`catalogScope` 兜底、直发 `closeConn`）。宿主与插件同版本配对（`plugindriver.Banner`）不放松。
-- **B4** 宿主接上 `MethodConnCancel`（插件侧已实现、宿主零调用），收掉取消链最后一段。
+- **B4** ~~宿主接上 `MethodConnCancel`（插件侧已实现、宿主零调用），收掉取消链最后一段。~~ ✅ 2026-12-31 已收口（dbcore v0.22.0，PR #15）：取消链为 `cancelQuery`/`cancelBrowse` → run ctx → 内核 `abandonNotify`（带 `requestId`）→ 插件 `cancel`/`connCancel` 按 `requestId` 取消；`TestPluginCancelQueryNotifiesPluginRequest` 绿（`build-log/038.md`）。
 - **B5** 文档更正：上述「外部阻塞」表述改为「所有者决策门」。
 
 **验收**：绕行删除后 `TestPluginLiveBrowsePagingAndMetadata` / `TestTrinoLivePagingOverVivaBrowse` / `TestPluginLiveCloseOneKeepsSibling` 真机全绿；长查询取消后服务端 `pg_stat_activity` 中该语句消失。
 
-**回滚**：真机全绿前保留绕行；`go.mod` 回退 v0.21.0。
+**回滚**：真机复验前保留绕行；`go.mod` 回退 v0.21.0（B3 已按 `build-log/038.md` 删除绕行，回退须同时恢复 `pluginbrowse.go` / 插件 `browse.go` 与 `db.go` 分派）。
 
 ---
 
